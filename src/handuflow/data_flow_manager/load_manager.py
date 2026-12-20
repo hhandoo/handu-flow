@@ -4,10 +4,10 @@ from __future__ import annotations
 
 
 import yaml
-from pathlib import Path
 from typing import Any, cast
 from .dataclass.load_manifest import LoadManifest
 from ..platform.configurator import ConfigurationContext
+from ..platform.exceptions import DataFlowError, HanduflowError, ManifestErrors
 from ..platform.storage import StoragePath
 from .dataclass.feed_meta import FeedMeta
 from ..dataclasses.address import Address, normalize_catalog, normalize_namespace
@@ -32,8 +32,14 @@ class LoadManager:
 
         planner = LoadPlanner()
         plan = planner.build_plan(self.__generate_manifest_collection())
-        planner.print_execution_tree(plan)
+        self.__log_execution_tree(plan)
         dispatcher.dispatch_plan(plan)
+
+    def __log_execution_tree(self, plan: object) -> None:
+        """Write the plan's execution tree to the run log, one record per line."""
+        logger = self.config_context.logging.logger
+        for line in str(plan).splitlines():
+            logger.info(line)
 
     def __generate_manifest_collection(self) -> list[LoadManifest]:
         list_of_feed_ymls = self.config_context.list_of_feed_ymls
@@ -42,42 +48,55 @@ class LoadManager:
 
         for feed_yml in list_of_feed_ymls:
             current_feed_yml_dict = self.__read_yaml(feed_yml)
-            feed_meta_raw = current_feed_yml_dict["feed_meta"]
-            source_raw = current_feed_yml_dict["source"]
-            target_raw = current_feed_yml_dict["target"]
-            load_details_raw = current_feed_yml_dict["load_details"]
-            feed_specs_raw = current_feed_yml_dict["feed_specs"]
-
-            depends_on_raw: Any = feed_meta_raw.get("depends_on")
-            depends_on: list[str] = (
-                [str(dependency) for dependency in cast(list[object], depends_on_raw)]
-                if isinstance(depends_on_raw, list)
-                else []
-            )
-
-            print(source_raw)
-
-            feed_meta = FeedMeta(
-                unique_identifier=feed_meta_raw["unique_identifier"],
-                vacuum_hours=int(feed_meta_raw["vacuum_hours"]),
-                depends_on=depends_on,
-                pipeline=feed_meta_raw.get("pipeline"),
-            )
-
-            source_address = self.__parse_address(source_raw)
-            target_address = self.__parse_address(target_raw)
-
-            load_manifest_list.append(
-                LoadManifest(
-                    feed_meta=feed_meta,
-                    source_address=source_address,
-                    target_address=target_address,
-                    load_type=load_details_raw["type"],
-                    feed_specs=self.__parse_feed_specs(feed_specs_raw),
-                )
-            )
+            try:
+                load_manifest_list.append(self.__build_manifest(current_feed_yml_dict))
+            except HanduflowError:
+                raise
+            except KeyError as exc:
+                raise DataFlowError(
+                    ManifestErrors.MISSING_FEED_FIELD,
+                    cause=exc,
+                    file=feed_yml.uri,
+                    field=str(exc.args[0]) if exc.args else "",
+                ) from exc
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise DataFlowError(
+                    ManifestErrors.INVALID_FEED_FIELD,
+                    cause=exc,
+                    file=feed_yml.uri,
+                    reason=str(exc),
+                ) from exc
 
         return load_manifest_list
+
+    def __build_manifest(self, current_feed_yml_dict: dict[str, Any]) -> LoadManifest:
+        feed_meta_raw = current_feed_yml_dict["feed_meta"]
+        source_raw = current_feed_yml_dict["source"]
+        target_raw = current_feed_yml_dict["target"]
+        load_details_raw = current_feed_yml_dict["load_details"]
+        feed_specs_raw = current_feed_yml_dict["feed_specs"]
+
+        depends_on_raw: Any = feed_meta_raw.get("depends_on")
+        depends_on: list[str] = (
+            [str(dependency) for dependency in cast(list[object], depends_on_raw)]
+            if isinstance(depends_on_raw, list)
+            else []
+        )
+
+        feed_meta = FeedMeta(
+            unique_identifier=feed_meta_raw["unique_identifier"],
+            vacuum_hours=int(feed_meta_raw["vacuum_hours"]),
+            depends_on=depends_on,
+            pipeline=feed_meta_raw.get("pipeline"),
+        )
+
+        return LoadManifest(
+            feed_meta=feed_meta,
+            source_address=self.__parse_address(source_raw),
+            target_address=self.__parse_address(target_raw),
+            load_type=load_details_raw["type"],
+            feed_specs=self.__parse_feed_specs(feed_specs_raw),
+        )
 
     @staticmethod
     def __parse_address(address_raw: dict[str, Any]) -> Address:
@@ -167,10 +186,21 @@ class LoadManager:
         )
 
     def __read_yaml(self, file_path: StoragePath) -> dict[str, Any]:
-        """Read a YAML file and return its contents."""
-        path = Path(file_path.uri)
+        """Read a feed YAML file through the configured storage provider."""
+        try:
+            raw = self.config_context.storage_manager.provider.read(file_path)
+            data: Any = yaml.safe_load(raw.decode("utf-8"))
+        except HanduflowError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - any read or parse failure
+            raise DataFlowError(
+                ManifestErrors.FEED_READ_ERROR,
+                cause=exc,
+                file=file_path.uri,
+                reason=str(exc),
+            ) from exc
 
-        with path.open("r", encoding="utf-8") as file:
-            data: dict[str, Any] = yaml.safe_load(file) or {}
+        if not isinstance(data, dict):
+            raise DataFlowError(ManifestErrors.INVALID_FEED_DOCUMENT, file=file_path.uri)
 
-        return data
+        return cast(dict[str, Any], data)

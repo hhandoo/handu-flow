@@ -85,6 +85,9 @@ class LoadPlan:
     def print_execution_tree(self) -> None:
         print(self.format_execution_tree())
 
+    def __str__(self) -> str:
+        return self.format_execution_tree()
+
 
 def _deps(manifest: LoadManifest) -> list[str]:
     raw = getattr(manifest.feed_meta, "depends_on", None)
