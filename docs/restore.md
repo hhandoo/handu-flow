@@ -119,7 +119,8 @@ row is the only proof that a restore point exists, so feed rows without it are i
 
 ### `t_system_restore_history`: restore audit trail (append-only event log)
 
-Every step of every restore execution appends one row. Rows are never updated.
+Every step of every restore execution appends one row. Rows are never updated, so the
+audit trail of an execution is the ordered list of its rows.
 
 | Column | Meaning |
 |---|---|
@@ -129,19 +130,21 @@ Every step of every restore execution appends one row. Rows are never updated.
 | `event_seq` | 1, 2, 3, … within the execution |
 | `event_time` | When the event happened (UTC) |
 | `event_type` | `STARTED`, `VALIDATED`, `NO_OP`, `FEED_RESTORED`, `FEED_SKIPPED_ALREADY_RESTORED`, `FEED_FAILED`, `ROLLBACK_STARTED`, `FEED_ROLLED_BACK`, `FEED_ROLLBACK_FAILED`, `COMPLETED`, `ROLLED_BACK`, `FAILED_VALIDATION`, `FAILED_INCONSISTENT`, `RESUMED`, `HOLD_RELEASED`, `LOCK_FORCE_RELEASED` |
+| `execution_started_at` | When the execution started; the same on all its rows |
+| `execution_completed_at` | Set on the event that ends the execution (`NO_OP`, `COMPLETED`, `ROLLED_BACK`, `FAILED_VALIDATION`, `FAILED_INCONSISTENT`) |
+| `overall_status` | The execution's status once this event happened: `IN_PROGRESS`, `NO_OP`, `COMPLETED`, `ROLLED_BACK`, `FAILED_VALIDATION` or `FAILED_INCONSISTENT` |
 | `feed_id` | Set on feed events |
-| `details` | JSON (below) |
-| `initiated_by` | Who started the restore |
+| `feed_status` | On feed events: `RESTORED`, `ALREADY_AT_TARGET`, `FAILED`, `ROLLED_BACK` or `ROLLBACK_FAILED` |
+| `previous_state` | JSON, on `STARTED`: each feed's table, table id and current version before anything changed |
+| `target_state` | JSON, on `STARTED`: each feed's table, table id and version from the restore point |
+| `verification` | JSON, on feed events: what was compared (table id, schema, data files, `handuflow.*` properties) and whether each matched |
+| `failure_details` | On failures: the error code, message and cause, or every validation problem found |
+| `details` | JSON: anything else about the event, such as versions before and after a feed's restore |
+| `initiated_by` | Who started the restore (the `initiated_by` argument, or the OS user and host) |
 
-What the `details` JSON holds:
-
-- **`STARTED`:** the previous state (each feed's current version and table id) and the
-  target state (the versions in the restore point).
-- **Feed events:** the version before, the version requested, the version after,
-  whether verification passed, and the error if any.
-- **Final events:** the completion time and the overall result.
-
-The overall status of an execution is its last event.
+`restore_history()` returns one entry per execution, built from these rows. Each entry
+has the start and completion times, the overall status, each feed's last status and
+all the events.
 
 ### `t_system_lock`: one row per system
 
@@ -201,6 +204,18 @@ hf.resume_restore("HFRX-…")     # finish restoring to the requested restore po
 hf.rollback_restore("HFRX-…")   # put every feed back to its pre-restore version
 ```
 
+Both calls work on the execution that holds the lock: one in `RESTORE_INCONSISTENT`
+state, or one in `RESTORE_HOLD` state (`rollback_restore` undoes a completed restore
+before anything else has run). If the process running a restore died, the lock is still
+`RESTORE`. In that case pass `force=True` to confirm the process has stopped:
+
+```python
+hf.resume_restore("HFRX-…", force=True)
+```
+
+Both calls validate again before changing anything, and both are recorded in the audit
+trail.
+
 Recovering from a run that crashed while holding the lock (`RUN` locks only):
 
 ```python
@@ -244,9 +259,12 @@ no restore point. Existing fields keep their meaning.
    table id, same schema, same data files), it logs `NO_OP` and returns
    `status = NO_OP`. No table changes and no hold is set.
 
-   This checks the tables themselves, not just whether this is the newest restore
-   point. The newest restore point can still need restoring, for example when a later
-   run failed after changing some feeds.
+   Restoring the latest restore point right after the run that created it is therefore
+   a no-op, and the log says so: "no restoration is required". The check looks at the
+   tables themselves, not just at whether this is the newest restore point. The newest
+   restore point can still need restoring, for example when a later run failed after
+   changing some feeds. Reporting a no-op then would leave that failed run's partial
+   writes in place.
 6. **Record `STARTED`**, with the previous and target states, before any change.
 7. **Restore feed by feed**, in feed id order:
    - `RESTORE TABLE <target> TO VERSION AS OF <recorded version>`;
