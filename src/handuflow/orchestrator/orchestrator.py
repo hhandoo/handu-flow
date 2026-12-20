@@ -1,11 +1,14 @@
+from pyspark.sql import SparkSession
+
 from handuflow._version import __version__
 
+from ..data_flow_manager.load_manager import LoadManager
 from ..data_quality import DataQualityManager
+from ..data_quality.dataclass.result import CheckResult
 from ..platform.configurator import SystemConfigurator
 from ..platform.configurator.dataclasses.context import ConfigurationContext
 from ..platform.validation import ValidationResult, ValidationRunner
-from pyspark.sql import SparkSession
-from ..data_flow_manager.load_manager import LoadManager
+from .run_result import RunResult, RunStage
 
 
 class Orchestrator:
@@ -15,39 +18,73 @@ class Orchestrator:
         self.handu_flow_directory_path = handu_flow_directory_path
         self.run_id = None
 
-    def run(self):
+    def run(self) -> RunResult:
+        """Validate, run the pre-load checks, load, then run the post-load checks.
+
+        A failed validation or a failed data quality check stops the run and is
+        reported in the returned RunResult; nothing is loaded after a failed
+        validation or pre-load check, and loads are not undone after a failed
+        post-load check. An error raised while loading is logged and re-raised.
+        """
         config_context = self.__get_configuration_context()
-        config_context.logging.logger.info(
-            f"Welcome to HanduFLOW [v{__version__}]: Framework for Lakehouse Workflows and Orchestration."
+        logger = config_context.logging.logger
+        logger.info(
+            f"Welcome to HanduFLOW [v{__version__}]: "
+            "Framework for Lakehouse Workflows and Orchestration."
         )
-        config_context.logging.logger.info("Performing system validation...")
-        validation_result, all_passed = self.__run_validation(config_context)
 
-        # print(validation_result)
+        result = self.__run_stages(config_context)
 
-        if all_passed:
-            config_context.logging.logger.info(
-                "System validation completed and no issues have been detected."
-            )
-            pre_load_results_list = self.__enforce_data_quality(
-                configuration_context=config_context, run_type="PRE_LOAD"
-            )
-
-            for res in pre_load_results_list:
-                pass
-                # print(res)
-
-            # Load only once the configuration is known to be valid.
-            LoadManager(config_context=config_context).dispatch_load()
-
-            config_context.logging.logger.info(
-                f"Thank you for using HanduFLOW [v{__version__}]."
-            )
+        if result.success:
+            logger.info(f"Thank you for using HanduFLOW [v{__version__}].")
         else:
-            config_context.logging.logger.error(
+            logger.error(
+                "HanduFLOW run [%s] did not complete, stopped at stage [%s]: %s",
+                result.run_id,
+                result.stage,
+                result.reason,
+            )
+        return result
+
+    def __run_stages(self, config_context: ConfigurationContext) -> RunResult:
+        logger = config_context.logging.logger
+
+        logger.info("Performing system validation...")
+        _, all_passed = self.__run_validation(config_context)
+        if not all_passed:
+            logger.error(
                 "System validation failed, please check the configuration and try again, "
                 "terminating workflow."
             )
+            return self.__failed(RunStage.VALIDATION, "System validation failed.")
+        logger.info("System validation completed and no issues have been detected.")
+
+        failed_checks = self.__enforce_data_quality(
+            configuration_context=config_context, run_type="PRE_LOAD"
+        )
+        if failed_checks:
+            return self.__failed(
+                RunStage.PRE_LOAD_CHECKS,
+                f"[{len(failed_checks)}] pre-load data quality check(s) failed, "
+                "nothing was loaded.",
+            )
+
+        self.__load(config_context)
+
+        failed_checks = self.__enforce_data_quality(
+            configuration_context=config_context, run_type="POST_LOAD"
+        )
+        if failed_checks:
+            return self.__failed(
+                RunStage.POST_LOAD_CHECKS,
+                f"[{len(failed_checks)}] post-load data quality check(s) failed, "
+                "the loads are not undone.",
+            )
+
+        return RunResult(run_id=self.run_id, success=True, stage=RunStage.COMPLETED)
+
+    def __failed(self, stage: RunStage, reason: str) -> RunResult:
+        return RunResult(run_id=self.run_id, success=False, stage=stage, reason=reason)
 
     @staticmethod
     def __run_validation(
@@ -68,6 +105,34 @@ class Orchestrator:
     @staticmethod
     def __enforce_data_quality(
         configuration_context: ConfigurationContext, run_type: str
-    ):
-        my_data_quality_manager = DataQualityManager(configuration_context)
-        return my_data_quality_manager.run(run_type)
+    ) -> list[CheckResult]:
+        """Run the run_type checks; log each failed one at ERROR and return them."""
+        logger = configuration_context.logging.logger
+        results = DataQualityManager(configuration_context).run(run_type)
+
+        failed_checks = [result for result in results if not result.is_passed]
+        for result in failed_checks:
+            logger.error(
+                "[%s] data quality check failed: group [%s], check [%s], table [%s], "
+                "column [%s]: [%d] of [%d] row(s) failed (%.2f%%, threshold %.2f%%).",
+                run_type,
+                result.check_group_identifier,
+                result.check_name,
+                result.table_name,
+                result.column,
+                result.failed_rows,
+                result.total_rows,
+                result.fail_pct,
+                result.threshold_pct,
+            )
+        return failed_checks
+
+    @staticmethod
+    def __load(configuration_context: ConfigurationContext) -> None:
+        try:
+            LoadManager(config_context=configuration_context).dispatch_load()
+        except Exception as error:
+            configuration_context.logging.logger.exception(
+                "Loading failed, terminating workflow: %s", error
+            )
+            raise
