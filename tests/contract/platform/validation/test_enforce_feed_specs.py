@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from handuflow.platform.configurator.dataclasses.context import ConfigurationContext
+from handuflow.platform.exceptions.errors.validation import ValidationErrors
 from handuflow.platform.validation.validations.enforce_feed_specs import EnforceFeedSpecs
 
 
@@ -31,5 +32,5 @@ def test_missing_feed_specs(
     assert_validation_raises(
         enforce_feed_specs,
         make_validation_context("missing_feed_specs"),
-        error_code="HF-VALIDATION-039",
+        error=ValidationErrors.FEED_SPECS_MISSING,
     )

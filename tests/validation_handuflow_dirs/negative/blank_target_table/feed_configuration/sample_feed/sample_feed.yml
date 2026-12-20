@@ -6,16 +6,18 @@ load_details:
   type: "FULL_LOAD"
 
 source:
-  type: "hive_metastore"
+  catalog:
+  namespace:
+    - "demo"
+  name: "employee"
   format: "delta"
-  schema: "demo"
-  table: "employee"
 
 target:
-  type: "hive_metastore"
+  catalog:
+  namespace:
+    - "demo"
+  name: "   "
   format: "delta"
-  schema: "demo"
-  table: "   "
 
 feed_specs:
   primary_key: "id"

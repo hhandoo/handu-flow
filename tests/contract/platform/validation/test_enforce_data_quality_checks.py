@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from handuflow.platform.configurator.dataclasses.context import ConfigurationContext
+from handuflow.platform.exceptions.errors.validation import ValidationErrors
 from handuflow.platform.validation.validations.enforce_data_quality_checks import (
     EnforceDataQualityChecks,
 )
@@ -33,7 +34,7 @@ def test_missing_data_quality_checks(
     assert_validation_raises(
         enforce_data_quality_checks,
         make_validation_context("missing_data_quality_checks"),
-        error_code="HF-VALIDATION-029",
+        error=ValidationErrors.DATA_QUALITY_CHECKS_MISSING,
     )
 
 
@@ -47,7 +48,7 @@ def test_invalid_run_type(
     assert_validation_raises(
         enforce_data_quality_checks,
         make_validation_context("invalid_run_type"),
-        error_code="HF-VALIDATION-038",
+        error=ValidationErrors.DATA_QUALITY_CHECK_RUN_TYPE_INVALID,
     )
 
 
@@ -61,5 +62,5 @@ def test_invalid_dependency_datasets(
     assert_validation_raises(
         enforce_data_quality_checks,
         make_validation_context("invalid_dependency_datasets"),
-        error_code="HF-VALIDATION-039",
+        error=ValidationErrors.DATA_QUALITY_DEPENDENCY_DATASETS_INVALID,
     )

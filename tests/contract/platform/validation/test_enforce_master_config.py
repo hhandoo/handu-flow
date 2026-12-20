@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from handuflow.platform.configurator.dataclasses.context import ConfigurationContext
+from handuflow.platform.exceptions.errors.validation import ValidationErrors
 from handuflow.platform.validation.validations.enforce_master_config import (
     EnforceMasterConfig,
 )
@@ -33,7 +34,7 @@ def test_invalid_system_name(
     assert_validation_raises(
         enforce_master_config,
         make_validation_context("invalid_system_name"),
-        error_code="HF-VALIDATION-015",
+        error=ValidationErrors.CONFIGURATION_SYSTEM_NAME_INVALID,
     )
 
 
@@ -47,5 +48,5 @@ def test_missing_logging_section(
     assert_validation_raises(
         enforce_master_config,
         make_validation_context("missing_logging_section"),
-        error_code="HF-VALIDATION-017",
+        error=ValidationErrors.CONFIGURATION_LOGGING_TYPE_MISSING,
     )

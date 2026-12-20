@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from handuflow.platform.configurator.dataclasses.context import ConfigurationContext
+from handuflow.platform.exceptions.errors.validation import ValidationErrors
 from handuflow.platform.validation.validations.enforce_source_and_target import (
     EnforceSourceAndTarget,
 )
@@ -33,7 +34,7 @@ def test_missing_source(
     assert_validation_raises(
         enforce_source_and_target,
         make_validation_context("missing_source"),
-        error_code="HF-VALIDATION-033",
+        error=ValidationErrors.SOURCE_MISSING,
     )
 
 
@@ -47,5 +48,5 @@ def test_blank_target_table(
     assert_validation_raises(
         enforce_source_and_target,
         make_validation_context("blank_target_table"),
-        error_code="HF-VALIDATION-038",
+        error=ValidationErrors.TARGET_FIELD_MISSING,
     )
