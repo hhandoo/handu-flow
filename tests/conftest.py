@@ -13,6 +13,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font
 from openpyxl.worksheet.worksheet import Worksheet
 from openpyxl.cell.cell import Cell
+from delta import configure_spark_with_delta_pip
 from pyspark.sql import SparkSession
 from _pytest.tmpdir import TempPathFactory
 from pathlib import Path
@@ -226,10 +227,17 @@ def spark(
     root: Path = tmp_path_factory.mktemp("spark")
     warehouse: Path = root / "spark-warehouse"
     metastore: Path = root / "metastore_db"
-    spark = (
+    # Delta is configured the same way as sandbox/runner.py, so load strategies
+    # can be tested against real Delta tables.
+    builder = (
         SparkSession.builder.master("local[2]")
         .appName("HanduFLOW Data Quality Tests")
         .enableHiveSupport()
+        .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
+        .config(
+            "spark.sql.catalog.spark_catalog",
+            "org.apache.spark.sql.delta.catalog.DeltaCatalog",
+        )
         .config(
             "spark.sql.warehouse.dir",
             warehouse.as_uri(),
@@ -242,8 +250,8 @@ def spark(
             "derby.system.home",
             str(root),
         )
-        .getOrCreate()
     )
+    spark = configure_spark_with_delta_pip(builder).getOrCreate()
     yield spark
     spark.stop()
 
