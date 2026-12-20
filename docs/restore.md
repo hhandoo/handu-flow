@@ -37,16 +37,25 @@ is logged and the run result has no restore point, but the loads stay as they ar
 | Scenario | Restore point |
 |---|---|
 | **A.** Every feed loaded (or was unchanged) and every check passed | Yes |
-| **B.** Every feed loaded, and some post-load data quality checks failed | Yes. Those feeds are `SUCCESS_WITH_WARNINGS`, and the failed checks are in `data_quality_summary`. |
+| **B.** Every feed loaded, and some post-load data quality checks failed | Yes, with `restore_status` `SUCCESS_WITH_WARNINGS`. The failed checks are in `data_quality_summary`. `run()` still reports the failed checks (`success=False`, stage `POST_LOAD_CHECKS`), because the data did not pass its checks, but the loads themselves succeeded, so the state is recorded. |
 | **C.** Any feed failed, validation failed, or a pre-load check stopped the loads | **No.** Feeds that did load stay loaded, as before, but the run is not a successful system cycle. The log says why no restore point was created. |
 | **D.** Only some feeds ran (`run(feeds=…)` or `run(pipelines=…)`) | Yes, but only if every feed that did not run is untouched since the system's current baseline (below). Its `scope` is then `SUBSET_CARRIED_FORWARD`. Otherwise no restore point is created and the log names the feeds that changed. |
 
 Feed statuses recorded in a restore point:
 
-- `SUCCESS`: loaded, or source unchanged, and all checks passed.
-- `SUCCESS_WITH_WARNINGS`: loaded, but some post-load checks failed.
+- `SUCCESS`: loaded, or source unchanged, and no post-load check on its target failed.
+- `SUCCESS_WITH_WARNINGS`: loaded, but a post-load check on its target failed.
 - `CARRIED_FORWARD`: did not run in this subset run; its version is taken from the
   baseline.
+
+A check belongs to a feed when the check's table is that feed's target or source,
+compared by table identifier without backticks, ignoring case. A check that belongs
+to no feed still counts toward `restore_status` and is listed in the restore point's
+`data_quality_summary`.
+
+`data_quality_summary` lists every check that ran, pre-load and post-load, passed or
+failed. A check that passed with some failing rows below its threshold is listed with
+those rows.
 
 A failed pre-load check stops the run before loading, so it is scenario C, not B.
 
@@ -87,7 +96,7 @@ systems can share one staging schema.
 | `system_name` | string | `[DEFAULT] system_name` |
 | `run_id` | string | Run that created it |
 | `created_at` | timestamp | Creation time (UTC) |
-| `restore_status` | string | `COMMITTED` (rows are never updated; whether it can still be restored is checked live) |
+| `restore_status` | string | Outcome of the run: `SUCCESS`, or `SUCCESS_WITH_WARNINGS` when any post-load check failed. Rows are never updated; whether a restore point can still be restored is checked live (see Retention). |
 | `scope` | string | `FULL_RUN` or `SUBSET_CARRIED_FORWARD` |
 | `feed_count` | int | Feeds included |
 | `feed_versions` | map<string, bigint> | feed id → Delta version of its target |
@@ -205,6 +214,12 @@ calls above.
 Errors are raised as `RestoreError` (a `HanduflowError`) with codes from `RestoreErrors`
 (`HF-RESTORE-NNN`). Each message says what to do next.
 
+`run()` never raises because of the lock. When a restore, a restore hold, an
+inconsistent restore or another run holds the lock, `run()` validates nothing, loads
+nothing and returns `success=False` with stage `LOCKED` and a reason naming the holder.
+`RunResult` gains one field, `restore_point_id`, which is `None` when the run created
+no restore point. Existing fields keep their meaning.
+
 ## How a restore runs
 
 `restore(restore_point_id)`:
@@ -279,7 +294,7 @@ longer configured are still restored: the restore point records their tables.
 
 ## After a restore
 
-- **Processing is held.** `run()` returns a failed result with stage `lock` until you
+- **Processing is held.** `run()` loads nothing and returns `success=False` with stage `LOCKED` until you
   call `release_restore_hold()`. This stops a scheduled run from immediately reloading
   the data you just rolled back.
 - **The next run reprocesses.** Each target's `handuflow.sourceVersion` is restored
@@ -324,6 +339,6 @@ enabled = true
 run_lock_timeout_minutes = 720
 ```
 
-With `enabled = false`, runs neither create restore points nor take the lock, as before
-this feature existed. `restore()` and the other restore calls still work on existing
-restore points.
+With `enabled = false`, runs create no restore points. They still take the system lock,
+so a run never overlaps a restore. `restore()` and the other restore calls still work on
+existing restore points.
