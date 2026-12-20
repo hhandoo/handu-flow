@@ -26,7 +26,7 @@ class RangeCheck(BaseDataQualityCheck):
             )
 
         check_range = self.check_range or {}
-        spark_timestamp_format = self.check_obj.checks[0].spark_timestamp_format
+        spark_timestamp_format = self.spark_timestamp_format
         from_inc = check_range.get("from_inc", None)
         to_exc = check_range.get("to_exc", None)
         total_rows = dataframe.count()

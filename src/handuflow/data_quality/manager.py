@@ -201,14 +201,25 @@ class DataQualityManager:
 
                     raw_check = cast(dict[str, Any], raw_check)
 
+                    # Validation requires spark_timestamp_format inside range
+                    # (checks[].range.spark_timestamp_format), so read it there
+                    # and keep only the bounds in check_range.
+                    check_range_raw = raw_check.get("range") or {}
+                    check_range = (
+                        dict(cast(dict[str, Any], check_range_raw))
+                        if isinstance(check_range_raw, dict)
+                        else {}
+                    )
+                    spark_timestamp_format = check_range.pop(
+                        "spark_timestamp_format",
+                        None,
+                    )
+
                     checklist.append(
                         CheckDC(
                             name=raw_check.get("name", ""),
-                            check_range=raw_check.get("range", {}),
-                            spark_timestamp_format=raw_check.get(
-                                "spark_timestamp_format",
-                                None,
-                            ),
+                            check_range=check_range,
+                            spark_timestamp_format=spark_timestamp_format,
                             sql_query_full_dataset=raw_check.get(
                                 "sql_query_full_dataset",
                                 None,
@@ -226,7 +237,11 @@ class DataQualityManager:
 
                 dependency_datasets = dq_check.get("dependency_datasets")
 
-                if dependency_datasets is None:
+                # null and blank both mean "no dependencies", as in validation.
+                if dependency_datasets is None or (
+                    isinstance(dependency_datasets, str)
+                    and not dependency_datasets.strip()
+                ):
                     dependency_datasets = []
 
                 if not isinstance(dependency_datasets, list):
@@ -254,18 +269,7 @@ class DataQualityManager:
                             "run_type",
                             "",
                         ),
-                        dependency_datasets=(
-                            []
-                            if dq_check.get(
-                                "dependency_datasets",
-                                [],
-                            )
-                            is None
-                            else dq_check.get(
-                                "dependency_datasets",
-                                [],
-                            )
-                        ),
+                        dependency_datasets=cast(list[str], dependency_datasets),
                         column=dq_check.get("column", ""),
                         checks=checklist,
                     )
@@ -335,26 +339,29 @@ class DataQualityManager:
                 feed.dependency_datasets,
             )
 
-            dependency_missing = False
-
-            for dataset in feed.dependency_datasets:
+            missing_datasets = [
+                dataset
+                for dataset in feed.dependency_datasets
                 if not self.config_context.spark_config.spark.catalog.tableExists(
                     dataset
-                ):
-                    logger.error(
-                        "Dependency dataset [%s] does not exist.",
-                        dataset,
-                    )
+                )
+            ]
 
-                    dependency_missing = True
-
-            if dependency_missing:
-                logger.warning(
-                    "Skipping check group [%s] because dependency "
-                    "datasets are missing.",
+            if missing_datasets:
+                # The checks of this group cannot run: report it to the caller
+                # instead of silently returning no result for the group.
+                logger.error(
+                    "Dependency dataset(s) %s of check group [%s] do not exist.",
+                    missing_datasets,
                     feed.check_group_identifier,
                 )
-                continue
+
+                raise DataQualityError(
+                    DataQualityErrors.DEPENDENCY_DATASET_NOT_FOUND,
+                    file_path=feed.full_file_path,
+                    check_group=feed.check_group_identifier,
+                    dependency_datasets=", ".join(missing_datasets),
+                )
 
             for check in feed.checks:
                 logger.debug(
@@ -386,10 +393,26 @@ class DataQualityManager:
                     result = validator.validate()
                     results.append(result)
 
-                    logger.info(
-                        "Check [%s] completed successfully.",
-                        check.name,
-                    )
+                    if result.is_passed:
+                        logger.info(
+                            "Check [%s] in group [%s] on table [%s] passed.",
+                            check.name,
+                            feed.check_group_identifier,
+                            feed.full_table_path,
+                        )
+                    else:
+                        logger.warning(
+                            "Check [%s] in group [%s] on table [%s] failed: "
+                            "[%d] of [%d] row(s) failed (%.2f%% failed, "
+                            "threshold %.2f%%).",
+                            check.name,
+                            feed.check_group_identifier,
+                            feed.full_table_path,
+                            result.failed_rows,
+                            result.total_rows,
+                            result.fail_pct,
+                            result.threshold_pct,
+                        )
 
                 except Exception:
                     logger.exception(
