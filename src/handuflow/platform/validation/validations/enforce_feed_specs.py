@@ -31,9 +31,8 @@ VALID_SCHEMA_TYPES: frozenset[str] = frozenset(
         "interval year to month",
         "interval day to second",
         "void",
-        "array",
-        "map",
-        "struct",
+        # array, map and struct are not accepted: Spark cannot parse them as
+        # plain type strings, they need a nested JSON type definition.
     }
 )
 
@@ -255,9 +254,9 @@ class EnforceFeedSpecs(FeedConfigurationValidation):
         where = cast(dict[str, object], value)
 
         for column_name in where:
-            if not column_name.strip():
+            if not isinstance(column_name, str) or not column_name.strip():
                 logger.warning(
-                    "feed_specs.optimize_command.where contains a blank column: %s",
+                    "feed_specs.optimize_command.where contains an invalid column: %s",
                     yml_file.uri,
                 )
 

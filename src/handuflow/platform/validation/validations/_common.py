@@ -25,7 +25,11 @@ CONFIGURATION_FILE = "config.ini"
 def ignored_paths(
     configuration_context: ConfigurationContext,
 ) -> tuple[set[str], set[str]]:
-    """Return directory and file names excluded from feed-configuration scans."""
+    """Return directories and file names excluded from feed-configuration scans.
+
+    The log directory is returned as configured, which may be a relative path
+    such as ``var/logs``; see ``Validation._is_ignored_directory``.
+    """
 
     return (
         {configuration_context.logging.log_directory_name},
@@ -117,7 +121,7 @@ class FeedConfigurationValidation(Validation):
             )
 
             self._raise_validation_error(
-                ValidationErrors.FEED_CONFIGURATION_YML_MISSING,
+                ValidationErrors.FEED_CONFIGURATION_INVALID_ENCODING,
             )
 
         except yaml.YAMLError:
@@ -141,8 +145,13 @@ class FeedConfigurationValidation(Validation):
             [StorageProvider, StoragePath, logging.Logger],
             None,
         ],
+        finalize: Callable[[logging.Logger], None] | None = None,
     ) -> ValidationResult:
-        """Run a validation rule across all feed-configuration YAML files."""
+        """Run a validation rule across all feed-configuration YAML files.
+
+        ``finalize`` runs once after every file was validated, for checks that
+        span several feed files.
+        """
 
         logger = configuration_context.logging.logger
         provider = configuration_context.storage_manager.provider
@@ -177,6 +186,9 @@ class FeedConfigurationValidation(Validation):
                     yml_file,
                     logger,
                 )
+
+            if finalize is not None:
+                finalize(logger)
 
         except ValidationError as exc:
             logger.warning(

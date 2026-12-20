@@ -64,6 +64,37 @@ class Validation(ABC):
     ) -> str:
         return Path(path.uri).name
 
+    @classmethod
+    def _is_ignored_directory(
+        cls,
+        path: StoragePath,
+        ignored_directories: set[str],
+    ) -> bool:
+        """Return whether a directory matches an ignored name or relative path.
+
+        An entry without a separator (``logs``) matches any directory of that
+        name; an entry with separators (``var/logs``) matches a directory whose
+        path ends with it.
+        """
+
+        uri = path.uri.rstrip("/")
+
+        for entry in ignored_directories:
+            normalized = entry.strip("/")
+
+            if not normalized:
+                continue
+
+            if "/" not in normalized:
+                if cls._path_name(path) == normalized:
+                    return True
+                continue
+
+            if uri.endswith(f"/{normalized}"):
+                return True
+
+        return False
+
     @staticmethod
     def _read_text(
         provider: StorageProvider,
@@ -99,9 +130,7 @@ class Validation(ABC):
             if not provider.is_directory(child):
                 continue
 
-            directory_name = self._path_name(child)
-
-            if directory_name in ignored_directories:
+            if self._is_ignored_directory(child, ignored_directories):
                 if logger:
                     logger.info(
                         "Skipping ignored directory: %s",
@@ -145,7 +174,7 @@ class Validation(ABC):
 
             if provider.is_directory(child):
 
-                if child_name in ignored_directories:
+                if self._is_ignored_directory(child, ignored_directories):
                     if logger:
                         logger.info(
                             "Skipping ignored directory: %s",

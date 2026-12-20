@@ -131,13 +131,18 @@ class ValidationErrors:
     )
 
     FEED_CONFIGURATION_FILE_READ_FAILED = ErrorDefinition(
-        code="HF-VALIDATION-005",
+        code="HF-VALIDATION-064",
         message="Failed to read feed configuration YAML file.",
     )
 
     FEED_CONFIGURATION_INVALID_YML = ErrorDefinition(
-        code="HF-VALIDATION-006",
+        code="HF-VALIDATION-065",
         message="Feed configuration YAML file is invalid.",
+    )
+
+    FEED_CONFIGURATION_INVALID_ENCODING = ErrorDefinition(
+        code="HF-VALIDATION-099",
+        message="Feed configuration YAML file is not valid UTF-8.",
     )
 
     FEED_META_MISSING = ErrorDefinition(
@@ -153,6 +158,11 @@ class ValidationErrors:
     FEED_META_UNIQUE_IDENTIFIER_MISSING = ErrorDefinition(
         code="HF-VALIDATION-025",
         message="feed_meta.unique_identifier is mandatory.",
+    )
+
+    FEED_META_UNIQUE_IDENTIFIER_DUPLICATE = ErrorDefinition(
+        code="HF-VALIDATION-100",
+        message="feed_meta.unique_identifier must be unique across feeds.",
     )
 
     FEED_META_VACUUM_HOURS_MISSING = ErrorDefinition(
@@ -180,6 +190,11 @@ class ValidationErrors:
         message=(
             "feed_meta.depends_on must be a list of non-blank strings when provided."
         ),
+    )
+
+    FEED_META_DEPENDS_ON_UNKNOWN = ErrorDefinition(
+        code="HF-VALIDATION-101",
+        message="feed_meta.depends_on must name the unique_identifier of an existing feed.",
     )
 
     # ---------------------------------------------------------
@@ -347,92 +362,92 @@ class ValidationErrors:
     # ---------------------------------------------------------
 
     DATA_QUALITY_CHECKS_MISSING = ErrorDefinition(
-        code="HF-VALIDATION-029",
+        code="HF-VALIDATION-066",
         message="data_quality_checks section is missing.",
     )
 
     DATA_QUALITY_CHECKS_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-030",
+        code="HF-VALIDATION-067",
         message="data_quality_checks must be a non-empty list.",
     )
 
     DATA_QUALITY_CHECK_GROUP_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-031",
+        code="HF-VALIDATION-068",
         message="Data quality check group must be a mapping.",
     )
 
     DATA_QUALITY_CHECK_GROUP_IDENTIFIER_MISSING = ErrorDefinition(
-        code="HF-VALIDATION-032",
+        code="HF-VALIDATION-069",
         message="check_group_identifier is mandatory.",
     )
 
     DATA_QUALITY_CHECK_GROUP_IDENTIFIER_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-033",
+        code="HF-VALIDATION-070",
         message="check_group_identifier must be a non-blank string.",
     )
 
     DATA_QUALITY_CHECK_GROUP_IDENTIFIER_DUPLICATE = ErrorDefinition(
-        code="HF-VALIDATION-034",
+        code="HF-VALIDATION-071",
         message="check_group_identifier must be unique.",
     )
 
     DATA_QUALITY_CHECK_DESCRIPTION_MISSING = ErrorDefinition(
-        code="HF-VALIDATION-035",
+        code="HF-VALIDATION-072",
         message="description is mandatory.",
     )
 
     DATA_QUALITY_CHECK_DESCRIPTION_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-036",
+        code="HF-VALIDATION-073",
         message="description must be a non-blank string.",
     )
 
     DATA_QUALITY_CHECK_RUN_TYPE_MISSING = ErrorDefinition(
-        code="HF-VALIDATION-037",
+        code="HF-VALIDATION-074",
         message="run_type is mandatory.",
     )
 
     DATA_QUALITY_CHECK_RUN_TYPE_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-038",
+        code="HF-VALIDATION-075",
         message="run_type must be either PRE_LOAD or POST_LOAD.",
     )
 
     DATA_QUALITY_DEPENDENCY_DATASETS_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-039",
+        code="HF-VALIDATION-076",
         message="dependency_datasets must be a list of non-blank strings.",
     )
 
     DATA_QUALITY_CHECK_COLUMN_MISSING = ErrorDefinition(
-        code="HF-VALIDATION-040",
+        code="HF-VALIDATION-077",
         message="column is mandatory.",
     )
 
     DATA_QUALITY_CHECK_COLUMN_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-041",
+        code="HF-VALIDATION-078",
         message="column must be a non-blank string.",
     )
 
     DATA_QUALITY_CHECKS_LIST_MISSING = ErrorDefinition(
-        code="HF-VALIDATION-042",
+        code="HF-VALIDATION-079",
         message="checks is mandatory.",
     )
 
     DATA_QUALITY_CHECKS_LIST_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-043",
+        code="HF-VALIDATION-080",
         message="checks must be a non-empty list.",
     )
 
     DATA_QUALITY_CHECK_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-044",
+        code="HF-VALIDATION-081",
         message="Data quality check must be a mapping.",
     )
 
     DATA_QUALITY_CHECK_NAME_MISSING = ErrorDefinition(
-        code="HF-VALIDATION-045",
+        code="HF-VALIDATION-082",
         message="Data quality check name is mandatory.",
     )
 
     DATA_QUALITY_CHECK_NAME_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-046",
+        code="HF-VALIDATION-083",
         message=(
             "Data quality check name must be one of: "
             "range_check, duplicate_check, not_blank_check, "
@@ -441,7 +456,7 @@ class ValidationErrors:
     )
 
     DATA_QUALITY_CHECK_PARAMETER_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-047",
+        code="HF-VALIDATION-084",
         message="Data quality check contains an unsupported parameter.",
     )
 
@@ -450,37 +465,37 @@ class ValidationErrors:
     # ---------------------------------------------------------
 
     DATA_QUALITY_RANGE_MISSING = ErrorDefinition(
-        code="HF-VALIDATION-048",
+        code="HF-VALIDATION-085",
         message="range is mandatory for range_check.",
     )
 
     DATA_QUALITY_RANGE_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-049",
+        code="HF-VALIDATION-086",
         message="range must be a mapping.",
     )
 
     DATA_QUALITY_RANGE_FROM_INC_MISSING = ErrorDefinition(
-        code="HF-VALIDATION-050",
+        code="HF-VALIDATION-087",
         message="range.from_inc is mandatory.",
     )
 
     DATA_QUALITY_RANGE_FROM_INC_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-051",
+        code="HF-VALIDATION-088",
         message="range.from_inc must be a non-blank string.",
     )
 
     DATA_QUALITY_RANGE_TO_EXC_MISSING = ErrorDefinition(
-        code="HF-VALIDATION-052",
+        code="HF-VALIDATION-089",
         message="range.to_exc is mandatory.",
     )
 
     DATA_QUALITY_RANGE_TO_EXC_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-053",
+        code="HF-VALIDATION-090",
         message="range.to_exc must be a non-blank string.",
     )
 
     DATA_QUALITY_RANGE_TIMESTAMP_FORMAT_MISSING = ErrorDefinition(
-        code="HF-VALIDATION-054",
+        code="HF-VALIDATION-091",
         message=(
             "range.spark_timestamp_format is mandatory when "
             "range values are dates or timestamps."
@@ -488,7 +503,7 @@ class ValidationErrors:
     )
 
     DATA_QUALITY_RANGE_TIMESTAMP_FORMAT_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-055",
+        code="HF-VALIDATION-092",
         message="range.spark_timestamp_format must be a non-blank string.",
     )
 
@@ -497,12 +512,12 @@ class ValidationErrors:
     # ---------------------------------------------------------
 
     DATA_QUALITY_THRESHOLD_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-056",
+        code="HF-VALIDATION-093",
         message="threshold must be a numeric value.",
     )
 
     DATA_QUALITY_THRESHOLD_OUT_OF_RANGE = ErrorDefinition(
-        code="HF-VALIDATION-057",
+        code="HF-VALIDATION-094",
         message="threshold must be greater than or equal to 0 and less than 1.",
     )
 
@@ -535,21 +550,21 @@ class ValidationErrors:
     # ---------------------------------------------------------
 
     DATA_QUALITY_CUSTOM_SQL_QUERY_FULL_DATASET_MISSING = ErrorDefinition(
-        code="HF-VALIDATION-058",
+        code="HF-VALIDATION-095",
         message="sql_query_full_dataset is mandatory for custom_check.",
     )
 
     DATA_QUALITY_CUSTOM_SQL_QUERY_FULL_DATASET_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-059",
+        code="HF-VALIDATION-096",
         message="sql_query_full_dataset must be a non-blank string.",
     )
 
     DATA_QUALITY_CUSTOM_SQL_QUERY_FAIL_DATASET_MISSING = ErrorDefinition(
-        code="HF-VALIDATION-060",
+        code="HF-VALIDATION-097",
         message="sql_query_fail_dataset is mandatory for custom_check.",
     )
 
     DATA_QUALITY_CUSTOM_SQL_QUERY_FAIL_DATASET_INVALID = ErrorDefinition(
-        code="HF-VALIDATION-061",
+        code="HF-VALIDATION-098",
         message="sql_query_fail_dataset must be a non-blank string.",
     )

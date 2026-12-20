@@ -424,25 +424,28 @@ class EnforceDataQualityChecks(FeedConfigurationValidation):
             logger,
         )
 
-        from_inc = self.__require_non_blank_string(
+        from_inc = self.__require_range_bound(
             range_data.get("from_inc"),
             logger,
             yml_file,
-            "range.from_inc must be a string: %s",
+            "range.from_inc must be a number or a string: %s",
             ValidationErrors.DATA_QUALITY_RANGE_FROM_INC_INVALID,
             missing_error=ValidationErrors.DATA_QUALITY_RANGE_FROM_INC_MISSING,
         )
 
-        to_exc = self.__require_non_blank_string(
+        to_exc = self.__require_range_bound(
             range_data.get("to_exc"),
             logger,
             yml_file,
-            "range.to_exc must be a string: %s",
+            "range.to_exc must be a number or a string: %s",
             ValidationErrors.DATA_QUALITY_RANGE_TO_EXC_INVALID,
             missing_error=ValidationErrors.DATA_QUALITY_RANGE_TO_EXC_MISSING,
         )
 
-        if self.__is_date_value(from_inc) or self.__is_date_value(to_exc):
+        if any(
+            isinstance(bound, str) and self.__is_date_value(bound)
+            for bound in (from_inc, to_exc)
+        ):
             self.__require_non_blank_string(
                 range_data.get("spark_timestamp_format"),
                 logger,
@@ -626,6 +629,31 @@ class EnforceDataQualityChecks(FeedConfigurationValidation):
             self._raise_validation_error(invalid_error)
 
         return stripped
+
+    def __require_range_bound(
+        self,
+        value: object,
+        logger: logging.Logger,
+        yml_file: StoragePath,
+        invalid_message: str,
+        invalid_error: ErrorDefinition,
+        *,
+        missing_error: ErrorDefinition,
+    ) -> str | int | float:
+        """Validate a range bound: a number or a non-blank string."""
+
+        # bool is an int in Python, but it is not a valid range bound.
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            return value
+
+        return self.__require_non_blank_string(
+            value,
+            logger,
+            yml_file,
+            invalid_message,
+            invalid_error,
+            missing_error=missing_error,
+        )
 
     @staticmethod
     def __is_date_value(
