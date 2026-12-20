@@ -22,6 +22,7 @@ from .dataclasses import (
     SparkConfiguration,
 )
 
+from ...dataclasses.address import normalize_catalog, normalize_namespace
 from ...dataclasses.staging_layer import StagingLayerConfiguration
 
 from pyspark.sql import SparkSession
@@ -126,10 +127,9 @@ class SystemConfigurator:
 
         staging_section = self._config[STAGING_LAYER_SECTION]
         staging_layer_config = StagingLayerConfiguration(
-            catalog=staging_section["catalog"].strip() or None,
-            namespace=tuple(
-                part.strip()
-                for part in staging_section["namespace_comma_separated"].split(",")
+            catalog=normalize_catalog(staging_section["catalog"]),
+            namespace=normalize_namespace(
+                staging_section["namespace_comma_separated"].split(",")
             ),
             table_prefix=staging_section["table_prefix"],
             table_suffix=staging_section["table_suffix"],
