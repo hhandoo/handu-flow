@@ -29,6 +29,7 @@ from pyspark.sql import SparkSession
 CONFIG_FILE_NAME = "config.ini"
 DEFAULT_SECTION = "DEFAULT"
 LOGGING_SECTION = "LOGGING"
+STAGING_LAYER_SECTION = "STAGING_LAYER"
 ROTATING_LOG_TYPE = "rotating"
 DEFAULT_LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 
@@ -49,7 +50,7 @@ class SystemConfigurator:
         self._run_id = str(uuid.uuid4())
         self._context: ConfigurationContext | None = None
         self._spark: SparkSession = spark
-        self._list_of_feed_ymls: list[StoragePath] = []
+        self._list_of_feed_ymls: tuple[StoragePath, ...] = ()
 
     @property
     def run_id(self) -> str:
@@ -83,7 +84,8 @@ class SystemConfigurator:
             raise
         except (KeyError, TypeError, ValueError, OSError, configparser.Error) as exc:
             raise ConfigurationError(
-                ConfigurationErrors.LOGGER_ERROR,
+                ConfigurationErrors.READ_CONFIGURATION_ERROR,
+                path=self._config_path.uri,
                 cause=exc,
             ) from exc
 
@@ -102,9 +104,9 @@ class SystemConfigurator:
     def _config_path(self) -> StoragePath:
         return StoragePath(f"{self._base_directory.uri}/{CONFIG_FILE_NAME}")
 
-    def _read_list_of_feed_ymls(self) -> list[StoragePath]:
+    def _read_list_of_feed_ymls(self) -> tuple[StoragePath, ...]:
         feed_config_path = StoragePath(f"{self._base_directory.uri}/feed_configuration")
-        self._list_of_feed_ymls = (
+        self._list_of_feed_ymls = tuple(
             self._storage_manager.provider.read_all_files_by_extension_recursively(
                 feed_config_path,
                 ".yml",
@@ -114,7 +116,7 @@ class SystemConfigurator:
 
     def _read_configuration(self) -> None:
         raw_config = self._storage_manager.provider.read(self._config_path)
-        self._config.read_string(raw_config.decode())
+        self._config.read_string(raw_config.decode("utf-8-sig"))
 
     def _build_context(self) -> ConfigurationContext:
         default = DefaultConfiguration(
@@ -122,20 +124,32 @@ class SystemConfigurator:
             environment=self._config[DEFAULT_SECTION]["environment"],
         )
 
+        staging_section = self._config[STAGING_LAYER_SECTION]
         staging_layer_config = StagingLayerConfiguration(
-            catalog=self._config["STAGING_LAYER"]["catalog"],
+            catalog=staging_section["catalog"].strip() or None,
             namespace=tuple(
-                self._config["STAGING_LAYER"]["namespace_comma_separated"].split(",")
+                part.strip()
+                for part in staging_section["namespace_comma_separated"].split(",")
             ),
-            table_prefix=self._config["STAGING_LAYER"]["table_prefix"],
-            table_suffix=self._config["STAGING_LAYER"]["table_suffix"],
-            format=self._config["STAGING_LAYER"]["format"],
+            table_prefix=staging_section["table_prefix"],
+            table_suffix=staging_section["table_suffix"],
+            format=staging_section["format"],
         )
+        try:
+            logging_config = self._build_logging_configuration(default.system_name)
+        except HanduflowError:
+            raise
+        except (KeyError, TypeError, ValueError, OSError, configparser.Error) as exc:
+            raise ConfigurationError(
+                ConfigurationErrors.LOGGER_ERROR,
+                cause=exc,
+            ) from exc
+
         return ConfigurationContext(
             run_id=self._run_id,
             default=default,
             staging_layer=staging_layer_config,
-            logging=self._build_logging_configuration(default.system_name),
+            logging=logging_config,
             storage_path=self._base_directory,
             storage_manager=self._storage_manager,
             spark_config=self._build_spark_configuration(),
@@ -196,7 +210,7 @@ class SystemConfigurator:
     ) -> logging.Handler:
         storage = self._storage_manager.provider
 
-        if log_type == ROTATING_LOG_TYPE:
+        if log_type.strip().lower() == ROTATING_LOG_TYPE:
             log_path = StoragePath(f"{log_directory.uri}/{log_file_name}.log")
             return StorageRotatingFileHandler(
                 log_path, storage, max_bytes, backup_count

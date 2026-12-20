@@ -104,7 +104,7 @@ class LocalStorageProvider(StorageProvider):
 
         return [
             StoragePath(str(file_path))
-            for file_path in root.rglob(f"*{normalized_extension}")
+            for file_path in root.rglob(f"*{normalized_extension}", case_sensitive=False)
             if file_path.is_file()
         ]
 
