@@ -12,3 +12,4 @@ theme:
 nav:
   - Home: index.md
   - Load types: load-types.md
+  - System restore: restore.md

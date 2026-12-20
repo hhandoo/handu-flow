@@ -46,6 +46,9 @@ Every load type, every run, follows the same steps in this order:
 If a run stops between steps 6 and 7, the next run reads the same change range again.
 Every load type is safe to re-run in that case: see "Re-runs" below.
 
+A load also returns the target's Delta version after its commit (and after any
+optimize). The system restore point records it (see `restore.md`).
+
 ## Keys
 
 The business key is `feed_specs.composite_key` when that list is given, otherwise
@@ -113,6 +116,25 @@ Staging rows for `INCREMENTAL_CDC` and `SCD_TYPE_2` also carry `__x_change`
 The load time is captured once per load, so every row a load writes has the same
 timestamp.
 
+## When the change feed cannot be trusted
+
+A source's history can contain a `RESTORE` commit in the range `L+1 … V`. This happens
+when the source is another feed's target and a system restore rolled it back (see
+`restore.md`). It is not certain that the change feed represents a `RESTORE` correctly.
+
+In that case, `APPEND_LOAD`, `INCREMENTAL_CDC` and `SCD_TYPE_2` work out the changes by
+comparing the source snapshots at `L` and at `V` (time travel) instead of reading the
+change feed:
+
+- **`INCREMENTAL_CDC` and `SCD_TYPE_2`:** compare the two snapshots on the key and the
+  row hash. A key that is new or whose hash changed becomes an upsert; a key that is
+  gone becomes a delete.
+- **`APPEND_LOAD`:** rows present at `V` and not at `L` (`EXCEPT ALL` on the business
+  columns) are appended.
+
+The load logs at WARNING that it used a snapshot comparison, and why. If either snapshot
+is no longer readable, the load fails with `CHANGE_FEED_UNAVAILABLE`.
+
 ## Turning the change feed into one change per key
 
 `INCREMENTAL_CDC` and `SCD_TYPE_2` reduce the change feed for versions `L+1 … V` to at
@@ -145,9 +167,14 @@ source columns appear, dropped ones disappear and type changes apply.
   commit versions. That means the source is not append-only. An overwrite of the source
   shows up as a delete of every old row and an insert of every new row, so its rows are
   appended again.
-- **Writing the target:** staging rows are appended in one commit, using Delta
-  idempotent writes (`txnAppId = handuflow:<target>`, `txnVersion = V`). Re-running a
-  load that already committed `V` appends nothing.
+- **Writing the target:** staging rows are appended in one commit. Before appending,
+  the load checks whether the target already holds rows with `__x_source_version`
+  greater than `L`. If it does, an earlier attempt already appended this range, so the
+  load only records `handuflow.sourceVersion` and appends nothing.
+
+  This check reads the data itself, not Delta transaction ids. A system restore
+  (`RESTORE TABLE`) rolls back data and table properties but not transaction ids, so
+  only the data-based check stays correct after a restore.
 
 ### INCREMENTAL_CDC
 
@@ -209,8 +236,8 @@ The next run then applies the same change range again, and none of the load type
 duplicates or loses data:
 
 - **`FULL_LOAD`:** the overwrite produces the same table.
-- **`APPEND_LOAD`:** the Delta transaction id (`txnAppId`, `txnVersion = V`) skips the
-  append that was already committed.
+- **`APPEND_LOAD`:** target rows with `__x_source_version > L` show that the range was
+  already appended, so nothing is appended again.
 - **`INCREMENTAL_CDC`:** upserts with the same hash do nothing, and deletes of missing
   keys do nothing.
 - **`SCD_TYPE_2`:** upserts with the same hash as the current row do nothing, and deletes
