@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
+from ....dataclasses.address import normalize_catalog, normalize_namespace
 from ...configurator.dataclasses.context import ConfigurationContext
 from ...exceptions.definition import ErrorDefinition
 from ...exceptions.errors.validation import ValidationErrors
@@ -13,7 +15,9 @@ from ...storage.base import StorageProvider
 from ..dataclasses import ValidationResult
 from ._common import FeedConfigurationValidation, require_mapping
 
-_REQUIRED_FIELDS = ("catalog", "namespace", "name", "format")
+# Read the same way the load manager and the data quality manager read them:
+# catalog is optional, namespace is a list of names (or one name).
+_FIELDS = ("catalog", "namespace", "name", "format")
 
 _SECTION_ERRORS: dict[str, tuple[ErrorDefinition, ErrorDefinition]] = {
     "source": (
@@ -119,7 +123,7 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
             invalid_error,
         )
 
-        for field_name in _REQUIRED_FIELDS:
+        for field_name in _FIELDS:
             self.__validate_field(
                 section,
                 section_name,
@@ -136,12 +140,19 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
         yml_file: StoragePath,
         logger: logging.Logger,
     ) -> None:
-        """Validate a mandatory source or target field."""
+        """Validate one source or target field."""
 
         value = section.get(field_name)
         field_error = _FIELD_ERRORS[section_name]
 
-        if not isinstance(value, str) or not value.strip():
+        if field_name == "catalog":
+            valid = _is_valid(normalize_catalog, value)
+        elif field_name == "namespace":
+            valid = _is_valid(normalize_namespace, value)
+        else:
+            valid = isinstance(value, str) and bool(value.strip())
+
+        if not valid:
             logger.warning(
                 "%s.%s is missing or invalid: %s",
                 section_name,
@@ -150,3 +161,11 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
             )
 
             self._raise_validation_error(field_error)
+
+
+def _is_valid(normalize: Callable[[object], object], value: object) -> bool:
+    try:
+        normalize(value)
+    except ValueError:
+        return False
+    return True

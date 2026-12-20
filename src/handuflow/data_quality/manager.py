@@ -8,7 +8,7 @@ from ..platform.configurator.dataclasses.context import ConfigurationContext
 from .base import BaseDataQualityCheck
 from ..platform.exceptions.domains.data_quality import DataQualityError
 from ..platform.exceptions.errors.data_quality import DataQualityErrors
-from ..dataclasses.address import Address
+from ..dataclasses.address import Address, normalize_catalog, normalize_namespace
 
 CHECK_REGISTRY: dict[str, Type[BaseDataQualityCheck]] = {
     "custom_check": CustomCheck,
@@ -98,46 +98,36 @@ class DataQualityManager:
             # Build Address
             # ------------------------------------------------------------------
 
-            source_catalog = source.get("catalog")
-            source_namespace = source.get("namespace")
-            source_table = source.get("table")
+            # Read the source address the same way validation and the load
+            # manager do: optional catalog, namespace as a list of names.
+            source_table = source.get("name")
             source_format = source.get("format")
 
             feed_identifier = feed_meta.get("unique_identifier")
 
-            if source_catalog is not None and (
-                not isinstance(source_catalog, str) or not source_catalog
-            ):
+            try:
+                source_catalog = normalize_catalog(source.get("catalog"))
+            except ValueError:
                 raise DataQualityError(
                     DataQualityErrors.INVALID_FEED_SOURCE_CONFIGURATION,
                     file_path=current_feed.uri,
                     field="source.catalog",
-                )
+                ) from None
 
-            if not isinstance(source_namespace, list) or not source_namespace:
+            try:
+                source_namespace = normalize_namespace(source.get("namespace"))
+            except ValueError:
                 raise DataQualityError(
                     DataQualityErrors.INVALID_FEED_SOURCE_CONFIGURATION,
                     file_path=current_feed.uri,
                     field="source.namespace",
-                )
-
-            if not all(
-                isinstance(namespace, str) and namespace
-                for namespace in cast(list[object], source_namespace)
-            ):
-                raise DataQualityError(
-                    DataQualityErrors.INVALID_FEED_SOURCE_CONFIGURATION,
-                    file_path=current_feed.uri,
-                    field="source.namespace",
-                )
-
-            typed_namespace = cast(list[str], source_namespace)
+                ) from None
 
             if not isinstance(source_table, str) or not source_table:
                 raise DataQualityError(
                     DataQualityErrors.INVALID_FEED_SOURCE_CONFIGURATION,
                     file_path=current_feed.uri,
-                    field="source.table",
+                    field="source.name",
                 )
 
             if not isinstance(source_format, str) or not source_format:
@@ -156,8 +146,8 @@ class DataQualityManager:
 
             source_address = Address(
                 catalog=source_catalog,
-                namespace=tuple(typed_namespace),
-                table=source_table,
+                namespace=source_namespace,
+                name=source_table,
                 format=source_format,
             )
 
@@ -170,7 +160,7 @@ class DataQualityManager:
                 f"`{part}`"
                 for part in (
                     *source_address.namespace,
-                    source_address.table,
+                    source_address.name,
                 )
             )
 

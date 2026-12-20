@@ -10,7 +10,7 @@ from .dataclass.load_manifest import LoadManifest
 from ..platform.configurator import ConfigurationContext
 from ..platform.storage import StoragePath
 from .dataclass.feed_meta import FeedMeta
-from ..dataclasses.address import Address
+from ..dataclasses.address import Address, normalize_catalog, normalize_namespace
 from .dataclass.feed_specs import FeedSpecs
 from .dataclass.optimize_command import OptimizeCommand
 from .dataclass.custom_selection import CustomSelection
@@ -64,19 +64,8 @@ class LoadManager:
                 pipeline=feed_meta_raw.get("pipeline"),
             )
 
-            source_address = Address(
-                catalog=source_raw["catalog"],
-                namespace=tuple(source_raw["namespace"]),
-                name=source_raw["name"],
-                format=source_raw["format"],
-            )
-
-            target_address = Address(
-                catalog=target_raw["catalog"],
-                namespace=tuple(target_raw["namespace"]),
-                name=target_raw["name"],
-                format=target_raw["format"],
-            )
+            source_address = self.__parse_address(source_raw)
+            target_address = self.__parse_address(target_raw)
 
             load_manifest_list.append(
                 LoadManifest(
@@ -89,6 +78,20 @@ class LoadManager:
             )
 
         return load_manifest_list
+
+    @staticmethod
+    def __parse_address(address_raw: dict[str, Any]) -> Address:
+        """Build an Address the way validation reads it.
+
+        catalog is optional; namespace is a list of names, and a single
+        string is a one-part namespace (never split into characters).
+        """
+        return Address(
+            catalog=normalize_catalog(address_raw.get("catalog")),
+            namespace=normalize_namespace(address_raw["namespace"]),
+            name=address_raw["name"],
+            format=address_raw["format"],
+        )
 
     def __parse_feed_specs(self, feed_specs_raw: dict[str, Any]) -> FeedSpecs:
         optimize_command = None

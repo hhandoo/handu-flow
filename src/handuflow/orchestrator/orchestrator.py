@@ -37,6 +37,9 @@ class Orchestrator:
                 pass
                 # print(res)
 
+            # Load only once the configuration is known to be valid.
+            LoadManager(config_context=config_context).dispatch_load()
+
             config_context.logging.logger.info(
                 f"Thank you for using HanduFLOW [v{__version__}]."
             )
@@ -45,10 +48,6 @@ class Orchestrator:
                 "System validation failed, please check the configuration and try again, "
                 "terminating workflow."
             )
-
-        mmm = LoadManager(config_context=config_context)
-
-        mmm.dispatch_load()
 
     @staticmethod
     def __run_validation(
