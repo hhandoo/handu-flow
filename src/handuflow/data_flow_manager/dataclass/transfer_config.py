@@ -11,3 +11,4 @@ class TransferConfig:
     source_data_frame: DataFrame
     staging_layer_identifier: str
     is_source_changed: bool
+    source_version: int = -1
