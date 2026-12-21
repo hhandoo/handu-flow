@@ -16,6 +16,8 @@ from handuflow.platform.exceptions.domains.storage import StorageError
 from handuflow.platform.storage.base import StorageProvider
 from handuflow.platform.storage.path import StoragePath
 
+from ._paths import parent_of
+
 DEFAULT_LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 
 _EMIT_ERRORS = (
@@ -157,6 +159,6 @@ class StorageFileHandler(logging.Handler):
         return b""
 
     def _ensure_parent_exists(self) -> None:
-        parent = StoragePath(str(Path(self.path.uri).parent))
+        parent = parent_of(self.path)
         if not self._storage.exists(parent):
             self._storage.create_directory(parent, parents=True)

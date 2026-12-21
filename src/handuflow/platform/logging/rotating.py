@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import logging
 import threading
-from pathlib import Path
 
 from handuflow.platform.storage.base import StorageProvider
 from handuflow.platform.storage.path import StoragePath
 from handuflow.platform.exceptions.domains.configuration import ConfigurationError
 from handuflow.platform.exceptions.domains.storage import StorageError
+
+from ._paths import parent_of
 
 
 _EMIT_ERRORS = (
@@ -77,7 +78,7 @@ class StorageRotatingFileHandler(logging.Handler):
         return b""
 
     def _ensure_parent_exists(self) -> None:
-        parent = StoragePath(str(Path(self.path.uri).parent))
+        parent = parent_of(self.path)
         if not self._storage.exists(parent):
             self._storage.create_directory(parent, parents=True)
 
