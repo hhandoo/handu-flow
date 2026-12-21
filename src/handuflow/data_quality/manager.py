@@ -215,9 +215,14 @@ class DataQualityManager:
                         None,
                     )
 
+                    # Validation strips the name before matching it, so do the same.
+                    check_name = raw_check.get("name", "")
+                    if isinstance(check_name, str):
+                        check_name = check_name.strip()
+
                     checklist.append(
                         CheckDC(
-                            name=raw_check.get("name", ""),
+                            name=check_name,
                             check_range=check_range,
                             spark_timestamp_format=spark_timestamp_format,
                             sql_query_full_dataset=raw_check.get(
@@ -372,11 +377,19 @@ class DataQualityManager:
                 check_cls = CHECK_REGISTRY.get(check.name)
 
                 if check_cls is None:
+                    # Never skip an unknown check silently: the load would go
+                    # ahead as if it had passed.
                     logger.error(
-                        "No validator registered for check [%s].",
+                        "No validator registered for check [%s] in group [%s].",
                         check.name,
+                        feed.check_group_identifier,
                     )
-                    continue
+                    raise DataQualityError(
+                        DataQualityErrors.UNKNOWN_CHECK_TYPE,
+                        file_path=feed.full_file_path,
+                        check_group=feed.check_group_identifier,
+                        check_name=check.name,
+                    )
 
                 try:
                     validator = check_cls(
