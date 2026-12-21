@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from handuflow.platform.configurator.dataclasses.context import ConfigurationContext
+from handuflow.platform.exceptions.errors.validation import ValidationErrors
 from handuflow.platform.validation.validations.enforce_HFdir_structure import (
     EnforceHFDirStructure,
 )
@@ -33,7 +34,7 @@ def test_missing_config_ini(
     assert_validation_raises(
         enforce_hfdir_structure,
         make_validation_context("missing_config_ini"),
-        error_code="HF-VALIDATION-003",
+        error=ValidationErrors.CONFIGURATION_FILE_MISSING,
     )
 
 
@@ -47,7 +48,7 @@ def test_missing_feed_configuration(
     assert_validation_raises(
         enforce_hfdir_structure,
         make_validation_context("missing_feed_configuration"),
-        error_code="HF-VALIDATION-008",
+        error=ValidationErrors.FEED_CONFIGURATION_DIR_MISSING,
     )
 
 
@@ -61,7 +62,7 @@ def test_invalid_directory_name(
     assert_validation_raises(
         enforce_hfdir_structure,
         make_validation_context("invalid_directory_name"),
-        error_code="HF-VALIDATION-012",
+        error=ValidationErrors.DIRECTORY_NAME_INVALID,
     )
 
 
@@ -75,5 +76,5 @@ def test_leaf_without_yml(
     assert_validation_raises(
         enforce_hfdir_structure,
         make_validation_context("leaf_without_yml"),
-        error_code="HF-VALIDATION-011",
+        error=ValidationErrors.FEED_CONFIGURATION_LEAF_YML_MISSING,
     )

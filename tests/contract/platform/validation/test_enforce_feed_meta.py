@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from handuflow.platform.configurator.dataclasses.context import ConfigurationContext
+from handuflow.platform.exceptions.errors.validation import ValidationErrors
 from handuflow.platform.validation.validations.enforce_feed_meta import EnforceFeedMeta
 
 
@@ -31,7 +32,7 @@ def test_missing_feed_meta(
     assert_validation_raises(
         enforce_feed_meta,
         make_validation_context("missing_feed_meta"),
-        error_code="HF-VALIDATION-023",
+        error=ValidationErrors.FEED_META_MISSING,
     )
 
 
@@ -45,7 +46,7 @@ def test_vacuum_hours_out_of_range(
     assert_validation_raises(
         enforce_feed_meta,
         make_validation_context("vacuum_hours_out_of_range"),
-        error_code="HF-VALIDATION-028",
+        error=ValidationErrors.FEED_META_VACUUM_HOURS_OUT_OF_RANGE,
     )
 
 
@@ -59,7 +60,7 @@ def test_invalid_pipeline(
     assert_validation_raises(
         enforce_feed_meta,
         make_validation_context("invalid_pipeline"),
-        error_code="HF-VALIDATION-062",
+        error=ValidationErrors.FEED_META_PIPELINE_INVALID,
     )
 
 
@@ -73,5 +74,5 @@ def test_invalid_depends_on(
     assert_validation_raises(
         enforce_feed_meta,
         make_validation_context("invalid_depends_on"),
-        error_code="HF-VALIDATION-063",
+        error=ValidationErrors.FEED_META_DEPENDS_ON_INVALID,
     )

@@ -6,16 +6,18 @@ load_details:
   type: "FULL_LOAD"
 
 source:
-  type: "hive_metastore"
+  catalog:
+  namespace:
+    - "demo"
+  name: "employee5"
   format: "delta"
-  schema: "demo"
-  table: "employee5"
 
 target:
-  type: "hive_metastore"
+  catalog:
+  namespace:
+    - "test"
+  name: "test1"
   format: "delta"
-  schema: "test"
-  table: "test1"
 
 feed_specs:
   primary_key: "id"
@@ -35,8 +37,8 @@ feed_specs:
       - customer_id
       - order_date
   custom_selection:
-    - enabled: true
-    - sql_file: test.sql
+    enabled: true
+    sql_file: test.sql
   enforce_schema:
     type: struct
     fields:

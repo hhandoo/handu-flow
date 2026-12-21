@@ -6,16 +6,18 @@ load_details:
   type: "FULL_LOAD"
 
 source:
-  type: "hive_metastore"
+  catalog:
+  namespace:
+    - "demo"
+  name: "employee13"
   format: "delta"
-  schema: "demo"
-  table: "employee13"
 
 target:
-  type: "hive_metastore"
+  catalog:
+  namespace:
+    - "test"
+  name: "test1"
   format: "delta"
-  schema: "test"
-  table: "test1"
 
 feed_specs:
   primary_key: "id"
@@ -35,8 +37,8 @@ feed_specs:
       - customer_id
       - order_date
   custom_selection:
-    - enabled: true
-    - sql_file: test.sql
+    enabled: true
+    sql_file: test.sql
   enforce_schema:
     type: struct
     fields:
@@ -66,8 +68,8 @@ data_quality_checks:
     checks:
       - name: range_check
         range:
-          from_inc: "2026-07-01 00:00:00+05:30"
-          to_exc: "2026-08-01 00:00:00+05:30"
+          from_inc: "2026-07-01 00:00:00.000+05:30"
+          to_exc: "2026-08-01 00:00:00.000+05:30"
           spark_timestamp_format: "yyyy-MM-dd HH:mm:ss.SSSXXX"
 
   - check_group_identifier: UNIQUE_GROUP_ID_2

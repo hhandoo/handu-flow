@@ -265,8 +265,6 @@ def configuration_context(
         Path(__file__).resolve().parents[0] / "test_handuflow_dir"  # tests/
     )
 
-    print(TEST_HANDUFLOW_DIR)
-
     configuration = SystemConfigurator(str(TEST_HANDUFLOW_DIR), spark)
     configuration.configure()
     return configuration.get_configuration_context()

@@ -10,10 +10,12 @@ from pathlib import Path
 import pytest
 from pyspark.sql import SparkSession
 
+from handuflow.dataclasses.staging_layer import StagingLayerConfiguration
 from handuflow.platform.configurator.dataclasses.context import ConfigurationContext
 from handuflow.platform.configurator.dataclasses.default import DefaultConfiguration
 from handuflow.platform.configurator.dataclasses.logging import LoggingConfiguration
 from handuflow.platform.configurator.dataclasses.spark import SparkConfiguration
+from handuflow.platform.exceptions.definition import ErrorDefinition
 from handuflow.platform.exceptions.domains.validation import ValidationError
 from handuflow.platform.storage import StorageManager, StoragePath
 from handuflow.platform.storage.providers.local import LocalStorageProvider
@@ -76,6 +78,13 @@ def build_validation_test_context(
             default_log_level=10,
             log_retention_days=7,
             logger=logger,
+        ),
+        staging_layer=StagingLayerConfiguration(
+            catalog="spark_catalog",
+            namespace=("staging",),
+            table_prefix="t_stg__",
+            table_suffix="__DO_NOT_DELETE",
+            format="delta",
         ),
         storage_path=StoragePath(str(handuflow_dir.resolve())),
         storage_manager=storage_manager,
@@ -197,17 +206,24 @@ def assert_validation_passes() -> Callable[..., None]:
 
 @pytest.fixture
 def assert_validation_raises() -> Callable[..., None]:
-    """Return a helper that asserts a validation rule raises ValidationError."""
+    """Return a helper that asserts a validation rule raises the expected error.
+
+    The ErrorDefinition itself is compared, not only its code, so the check
+    does not depend on how the validation error codes are numbered.
+    """
 
     def _assert(
         validation: Validation,
         configuration_context: ConfigurationContext,
         *,
-        error_code: str,
+        error: ErrorDefinition,
     ) -> None:
         with pytest.raises(ValidationError) as exc_info:
             validation.validate(configuration_context)
 
-        assert exc_info.value.code == error_code
+        actual = exc_info.value.error
+        assert actual is error, (
+            f"expected {error.code} ({error.message}), got {actual.code} ({actual.message})"
+        )
 
     return _assert
