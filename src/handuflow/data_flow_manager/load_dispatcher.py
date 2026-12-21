@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from logging import Logger
 
-from .load_strategy.base import LoadStrategy
-from .load_strategy import STRATEGIES
-from .dataclass.load_plan import LoadPlan, LoadWave
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from .dataclass.load_manifest import LoadManifest
 from ..platform.configurator import ConfigurationContext
-
-# from .dataclass.plan_result import PlanResult
-# from .dataclass.feed_load_result import FeedLoadResult
+from ..platform.exceptions import DataFlowError, DispatchErrors
+from .dataclass.feed_load_result import FeedLoadResult
+from .dataclass.load_manifest import LoadManifest
+from .dataclass.load_plan import LoadPlan, LoadWave
+from .dataclass.load_result import LoadResult
+from .dataclass.plan_result import PlanResult
+from .exceptions import LoadExecutionError
+from .load_strategy import STRATEGIES
+from .load_strategy.base import LoadStrategy
 
 
 class LoadDispatcher:
@@ -22,67 +26,112 @@ class LoadDispatcher:
         self._strategies: dict[str, type[LoadStrategy]] = dict(STRATEGIES)
         self._context = context
 
-    def dispatch_plan(self, plan: LoadPlan) -> None:
-        """Dispatch a load plan wave by wave."""
+    @property
+    def _logger(self) -> Logger:
+        return self._context.logging.logger
+
+    def dispatch_plan(self, plan: LoadPlan) -> PlanResult:
+        """
+        Dispatch a load plan wave by wave.
+
+        Every feed of a wave runs to completion. If any feed of the wave failed,
+        LoadExecutionError is raised with the results of all failed feeds and
+        no later wave starts.
+        """
+        self._check_load_types(plan)
+
+        plan_result = PlanResult(success=True)
 
         for wave in plan:
-            print(f"Dispatching wave {wave.index} " f"with {len(wave)} feed(s)...")
+            self._logger.info(f"Dispatching wave {wave.index} with {len(wave)} feed(s)...")
 
             if wave.is_parallel:
-                self._run_parallel_wave(wave)
+                wave_results = self._run_parallel_wave(wave)
             else:
-                self._run_sequential_wave(wave)
+                wave_results = self._run_sequential_wave(wave)
 
-    def _run_sequential_wave(self, wave: LoadWave) -> None:
+            plan_result.results.extend(wave_results)
+
+            failed = [result for result in wave_results if not result.success]
+            if failed:
+                cause = next((result.error for result in failed if result.error), None)
+                raise LoadExecutionError(
+                    failed_results=failed,
+                    cause=cause,
+                    wave=wave.index,
+                    feeds=[result.unique_identifier for result in failed],
+                ) from cause
+
+        return plan_result
+
+    def _check_load_types(self, plan: LoadPlan) -> None:
+        """Ensure every manifest of the plan has a registered strategy before loading."""
+        for wave in plan:
+            for manifest in wave:
+                if manifest.load_type not in self._strategies:
+                    raise DataFlowError(
+                        DispatchErrors.UNSUPPORTED_LOAD_TYPE,
+                        feed=manifest.feed_meta.unique_identifier,
+                        load_type=manifest.load_type,
+                    )
+
+    def _run_sequential_wave(self, wave: LoadWave) -> list[FeedLoadResult]:
         """Execute all manifests in a wave sequentially."""
+        return [self._run_feed(manifest, wave.index) for manifest in wave]
 
-        for manifest in wave:
-            self._run_feed(
-                manifest=manifest,
-                wave_index=wave.index,
-            )
-
-    def _run_parallel_wave(self, wave: LoadWave) -> None:
-        """Execute all manifests in a wave concurrently."""
-
-        futures: dict[Future[None], LoadManifest] = {}
-
+    def _run_parallel_wave(self, wave: LoadWave) -> list[FeedLoadResult]:
+        """Execute all manifests in a wave concurrently and wait for all of them."""
         with ThreadPoolExecutor(
             max_workers=len(wave),
             thread_name_prefix=f"handuflow-wave-{wave.index}",
         ) as executor:
-            for manifest in wave:
-                future: Future[None] = executor.submit(
-                    self._run_feed,
-                    manifest,
-                    wave.index,
-                )
-                futures[future] = manifest
+            futures = [executor.submit(self._run_feed, manifest, wave.index) for manifest in wave]
+            return [future.result() for future in futures]
 
-            for future in as_completed(futures):
-                manifest: LoadManifest = futures[future]
-
-                try:
-                    future.result()
-                except Exception:
-                    feed_id: str = manifest.feed_meta.unique_identifier
-
-                    print(f"[Wave {wave.index}] " f"Feed failed: {feed_id}")
-
-                    raise
-
-    def _run_feed(
-        self,
-        manifest: LoadManifest,
-        wave_index: int,
-    ) -> None:
-        """Execute a single feed manifest."""
-
+    def _run_feed(self, manifest: LoadManifest, wave_index: int) -> FeedLoadResult:
+        """Execute a single feed manifest; never raises, failures go in the result."""
         feed_id: str = manifest.feed_meta.unique_identifier
+        self._logger.info(f"[Wave {wave_index}] Starting feed: {feed_id}")
 
-        print(f"[Wave {wave_index}] " f"Starting feed: {feed_id}")
+        started_at = datetime.now()
+        try:
+            result = self._strategies[manifest.load_type](
+                load_manifest=manifest, configuration_context=self._context
+            ).execute()
+        except Exception as error:  # noqa: BLE001 - reported in the wave's LoadExecutionError
+            self._logger.error(
+                f"[Wave {wave_index}] Feed failed: {feed_id}: {error!r}", exc_info=error
+            )
+            return FeedLoadResult(
+                unique_identifier=feed_id,
+                wave_index=wave_index,
+                result=LoadResult(
+                    success=False,
+                    load_type=manifest.load_type,
+                    started_at=started_at,
+                    completed_at=datetime.now(),
+                    error_message=str(error),
+                ),
+                error=error,
+            )
 
-        # Strategy execution will be added here.
-        self._strategies[manifest.load_type](
-            load_manifest=manifest, configuration_context=self._context
-        ).execute()
+        if not isinstance(result, LoadResult):
+            self._logger.warning(
+                f"[Wave {wave_index}] Strategy for feed {feed_id} returned "
+                f"{type(result).__name__}, not a LoadResult; treating the load as successful."
+            )
+            result = LoadResult(
+                success=True,
+                load_type=manifest.load_type,
+                started_at=started_at,
+                completed_at=datetime.now(),
+            )
+
+        if result.success:
+            self._logger.info(f"[Wave {wave_index}] Feed succeeded: {feed_id}")
+        else:
+            self._logger.error(
+                f"[Wave {wave_index}] Feed failed: {feed_id}: {result.error_message}"
+            )
+
+        return FeedLoadResult(unique_identifier=feed_id, wave_index=wave_index, result=result)
