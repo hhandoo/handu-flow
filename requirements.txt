@@ -1,0 +1,7 @@
+# Runtime and test dependencies (the versions the test suite was run with).
+# Also needs Java 17 or 21 on PATH (or JAVA_HOME) for Spark.
+pyspark==4.3.0
+delta-spark==4.5.0
+PyYAML==6.0.5
+openpyxl==3.1.5
+pytest==9.2.0
