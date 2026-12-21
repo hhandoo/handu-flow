@@ -1,0 +1,170 @@
+# Configuration reference
+
+A handu-flow project is a directory with one `config.ini` and a `feed_configuration/`
+folder holding one YAML file (`.yml`) per feed, in any sub-folder layout:
+
+```text
+handuflow_dir/
+├── config.ini
+└── feed_configuration/
+    ├── sales/
+    │   ├── orders.yml
+    │   └── order_lines.yml
+    └── customers/
+        └── customers.yml
+```
+
+`Orchestrator.run()` validates the directory, `config.ini` and every feed before it reads
+any data. Each rule below is enforced by a validation in
+`src/handuflow/platform/validation/validations/`; a violation stops the run with stage
+`VALIDATION` and an `HF-VALIDATION-*` code ([ERROR_CODES.md](ERROR_CODES.md)).
+
+## config.ini
+
+### [DEFAULT]
+
+| Key | Required | Meaning |
+|---|---|---|
+| `system_name` | yes | Letters and digits only (`^[A-Za-z0-9]+$`). Also the logger name. |
+| `environment` | yes | Free text, for example `dev`, `prod`. |
+
+### [STAGING_LAYER]
+
+Where the staging table of each feed is written. The staging table's name is
+`<table_prefix><target namespace>_<hash>__<target name><table_suffix>` in the given
+catalog and namespace.
+
+| Key | Required | Meaning |
+|---|---|---|
+| `catalog` | yes | Catalog of the staging tables, for example `spark_catalog`. |
+| `namespace_comma_separated` | yes | Namespace (schema/database) parts, comma separated. |
+| `table_prefix` | yes | Prefix of every staging table name. |
+| `table_suffix` | yes | Suffix of every staging table name. |
+| `format` | yes | Table format of the staging tables, for example `delta`. |
+
+### [LOGGING]
+
+| Key | Required | Default | Meaning |
+|---|---|---|---|
+| `type` | yes | | `standard` (one file per run) or `rotating` (size-based rotation). |
+| `log_directory_name` | yes | | Folder under the project directory for logs. |
+| `log_file_name` | yes | | File name stem; the run id is appended. |
+| `default_log_level` | yes | | Numeric Python level: `10` DEBUG, `20` INFO, `30` WARNING, `40` ERROR. |
+| `log_format` | no | `%(asctime)s - %(name)s - %(levelname)s - %(message)s` | Python `logging` format string. |
+| `max_bytes` | no | `1048576` | `rotating` only: size at which the file rotates. |
+| `backup_count` | no | `5` | `rotating` only: rotated files kept. |
+| `log_retention_days` | no | `10` | Day folders older than this are removed. `0` or less keeps everything. |
+
+Log files are written to
+`<project>/<log_directory_name>/YYYY/MM/DD/<log_file_name>_<run_id>.log`.
+
+## Feed YAML
+
+```yaml
+feed_meta:
+  unique_identifier: "orders"          # required, unique across the project
+  vacuum_hours: 168                    # required, 168 – 26280
+  pipeline: "nightly"                  # optional label
+  depends_on: ["customers"]            # optional: feeds that must load first
+
+load_details:
+  type: "INCREMENTAL_CDC"              # FULL_LOAD | APPEND_LOAD | INCREMENTAL_CDC | SCD_TYPE_2
+
+source:
+  catalog:                             # optional; empty = session default catalog
+  namespace: ["raw"]                   # list of namespace parts
+  name: "orders"
+  format: "delta"
+
+target:
+  catalog:
+  namespace: ["curated"]
+  name: "orders"
+  format: "delta"
+
+feed_specs:
+  primary_key: "order_id"              # required
+  composite_key: ["order_id", "line"]  # optional; replaces primary_key as the key
+  partition_columns: ["order_date"]    # optional
+  optimize_command:                    # optional
+    enabled: true
+    where: { order_date: "2026-01-01" }
+    zorder_by: ["customer_id"]
+  custom_selection:                    # optional; FULL_LOAD only
+    enabled: false
+    sql_file: "sql/orders.sql"
+  enforce_schema:                      # optional: select and cast to these fields
+    type: struct
+    fields:
+      - { name: order_id, type: long, nullable: false, metadata: {} }
+      - { name: amount, type: "decimal(18,2)", nullable: true, metadata: {} }
+
+data_quality_checks:                   # see below
+  - check_group_identifier: "orders_ids"
+    description: "order ids are present"
+    run_type: "PRE_LOAD"
+    column: "order_id"
+    checks:
+      - name: "null_check"
+```
+
+### feed_meta
+
+| Key | Required | Rule |
+|---|---|---|
+| `unique_identifier` | yes | Non-empty, unique across all feeds. |
+| `vacuum_hours` | yes | Integer from 168 (7 days) to 26280 (3 years); `VACUUM` retention for the target. |
+| `pipeline` | no | Label for grouping feeds. |
+| `depends_on` | no | List of `unique_identifier`s that must finish before this feed loads. Unknown ids and cycles are rejected. |
+
+### load_details
+
+`type` is one of `FULL_LOAD`, `APPEND_LOAD`, `INCREMENTAL_CDC`, `SCD_TYPE_2`
+([load-types.md](load-types.md)). For the three change-feed types:
+
+- `source.format` and `target.format` must be `delta`;
+- `feed_specs.custom_selection.enabled` must not be `true`;
+- no two feeds may write the same target table;
+- the source table needs `delta.enableChangeDataFeed = true`.
+
+### source and target
+
+`catalog` (optional), `namespace` (list of parts) and `name` identify the table;
+`format` is the table format. Identifiers are normalised (backticks removed, compared
+case-insensitively).
+
+### feed_specs
+
+| Key | Rule |
+|---|---|
+| `primary_key` | Required column name. |
+| `composite_key` | Optional list of columns. When given it is the business key instead of `primary_key`. |
+| `partition_columns` | Optional list; the target is partitioned by these columns. |
+| `optimize_command` | Optional: `enabled` (bool), `where` (map of column → value), `zorder_by` (list). Runs `OPTIMIZE` after the load. |
+| `custom_selection` | Optional: `enabled` (bool) and `sql_file`. The SQL file's query replaces reading the source table. A relative path is relative to the project directory. `FULL_LOAD` only. |
+| `enforce_schema` | Optional Spark struct: `type: struct` and `fields` with `name`, `type`, `nullable`, `metadata`. Types: `string`, `binary`, `boolean`, `byte`, `short`, `integer`, `long`, `float`, `double`, `date`, `timestamp`, `timestamp_ntz`, `interval` and `decimal(p,s)`. |
+
+### data_quality_checks
+
+A list of check groups. Each group runs its checks on one column of the feed's source
+(`PRE_LOAD`) or target (`POST_LOAD`).
+
+| Key | Required | Rule |
+|---|---|---|
+| `check_group_identifier` | yes | Unique id of the group. |
+| `description` | yes | Free text. |
+| `run_type` | yes | `PRE_LOAD` or `POST_LOAD`. |
+| `column` | yes | Column the checks apply to. |
+| `dependency_datasets` | no | List of datasets the group depends on; empty or null means none. |
+| `checks` | yes | List of checks below. |
+
+| Check | Parameters |
+|---|---|
+| `null_check` | `threshold` (optional) |
+| `not_blank_check` | `threshold` (optional) |
+| `duplicate_check` | `threshold` (optional) |
+| `range_check` | `range` with `from_inc`, `to_exc` and, for timestamps, `spark_timestamp_format`; `threshold` (optional) |
+| `custom_check` | `sql_query_full_dataset`, `sql_query_fail_dataset`, `threshold` (optional) |
+
+`threshold` is the tolerated fraction of failing rows (`0.1` = 10%). Without it, one
+failing row fails the check. Unknown parameters are rejected.

@@ -1,6 +1,9 @@
 # System restore points
 
-HanduFLOW can roll every feed's target table back to the state it had at the end of an
+> **Status: design only. Not implemented.** Nothing on this page exists in the released
+> code yet; the API, tables and settings below are the planned design.
+
+The planned feature lets handu-flow roll every feed's target table back to the state it had at the end of an
 earlier successful run. This page explains:
 
 - how restore points are created;
@@ -20,7 +23,7 @@ earlier successful run. This page explains:
 
 A restore point covers the **target tables** of feeds, and only those. It does not cover:
 
-- **Sources:** they belong to the systems that feed HanduFLOW. A source that is another
+- **Sources:** they belong to the systems that feed handu-flow. A source that is another
   feed's target is covered as that feed's target.
 - **Staging tables:** they are rebuilt on every load.
 - **The restore metadata tables** themselves.
@@ -290,9 +293,9 @@ longer configured are still restored: the restore point records their tables.
 ### Consistency guarantees and limits
 
 - **No atomicity across tables.** Delta Lake has no transaction spanning several
-  tables, and HanduFLOW does not claim one. Each feed's restore is atomic on its own,
+  tables, and handu-flow does not claim one. Each feed's restore is atomic on its own,
   because it is a single Delta commit.
-- **What HanduFLOW guarantees instead:**
+- **What handu-flow guarantees instead:**
   - everything is validated before the first change;
   - nothing else runs meanwhile (the lock);
   - a midway failure is rolled back automatically;
@@ -303,7 +306,7 @@ longer configured are still restored: the restore point records their tables.
   - the state before the restore stays reachable (`rollback_restore`, or restoring a
     later restore point);
   - later restore points stay restorable until their files are vacuumed.
-- **The lock only binds HanduFLOW.** It is honoured by HanduFLOW processes using the
+- **The lock only binds handu-flow.** It is honoured by handu-flow processes using the
   same staging schema and `system_name`. Other writers to the target tables are not
   stopped, but the table id and file checks detect what they did to a table.
 - **The lock relies on Delta's optimistic concurrency.** Your storage must support safe
@@ -332,7 +335,7 @@ A recorded version can only be restored while two things are still true:
 1. **Its log entry still exists.** Delta keeps log entries for
    `delta.logRetentionDuration` (default 30 days).
 2. **Its data files still exist.** VACUUM deletes files that later commits replaced
-   once they are older than the retention period. HanduFLOW vacuums each target after
+   once they are older than the retention period. handu-flow vacuums each target after
    every load with `feed_meta.vacuum_hours` (default 168, i.e. 7 days).
 
 So a restore point stays restorable for at least the **smallest `vacuum_hours`** among

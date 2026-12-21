@@ -1,6 +1,5 @@
-site_name: HanduFLOW
-site_description: Framework for Lakehouse Workflows and Orchestration
-site_author: Harsh Handoo
+site_name: handu-flow
+site_description: Configuration-driven Spark and Delta Lake load workflows
 site_url: https://github.com/hhandoo/handuflow
 
 repo_url: https://github.com/hhandoo/handuflow
@@ -11,5 +10,15 @@ theme:
 
 nav:
   - Home: index.md
+  - Installation: INSTALLATION.md
+  - Configuration: CONFIGURATION.md
   - Load types: load-types.md
-  - System restore: restore.md
+  - Architecture: ARCHITECTURE.md
+  - API reference: API_REFERENCE.md
+  - Error codes: ERROR_CODES.md
+  - Development: DEVELOPMENT.md
+  - Testing: TESTING.md
+  - Release process: RELEASE_PROCESS.md
+  - Security: SECURITY.md
+  - Changelog: CHANGELOG.md
+  - System restore (design, not implemented): restore.md

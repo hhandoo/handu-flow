@@ -1,6 +1,6 @@
 # Load types
 
-Every feed names one load type in `load_details.type`. HanduFLOW has four:
+Every feed names one load type in `load_details.type`. handu-flow has four:
 
 | Load type | What the target holds | How changes are found |
 |---|---|---|
@@ -10,7 +10,7 @@ Every feed names one load type in `load_details.type`. HanduFLOW has four:
 | `SCD_TYPE_2` | The current state plus the full history of every key | Delta Change Data Feed: inserts, updates and deletes |
 
 This page is the contract for all four. The tests under
-`tests/contract/data_flow_manager/` check it.
+`tests/integration/data_flow_manager/` check it.
 
 ## The standard load sequence
 

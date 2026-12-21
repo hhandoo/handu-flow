@@ -1,0 +1,62 @@
+name: CI (dev)
+
+# Lightweight checks for every push to dev and every pull request into dev.
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-dev-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.13"
+
+jobs:
+  quality:
+    name: Format, lint, types, imports
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: pip install -e ".[dev]"
+      - name: Formatting
+        run: ruff format --check src tests examples scripts
+      - name: Lint
+        run: ruff check src tests examples scripts
+      - name: Type check
+        run: mypy
+      - name: Import validation
+        run: python -c "import handuflow; print(handuflow.__version__, len(handuflow.__all__))"
+
+  tests:
+    name: Unit tests and end-to-end smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: python -m pip install --upgrade pip
+      - run: pip install -e ".[test]"
+      - name: Unit tests
+        run: pytest -p no:cacheprovider -q tests/unit
+      - name: End-to-end smoke (tiny Delta tables)
+        run: pytest -p no:cacheprovider -q tests/integration/orchestrator/end_to_end
