@@ -442,6 +442,20 @@ class EnforceDataQualityChecks(FeedConfigurationValidation):
             missing_error=ValidationErrors.DATA_QUALITY_RANGE_TO_EXC_MISSING,
         )
 
+        # The range check needs both bounds to have the same type (int and
+        # float differ), so mixed bounds would only fail during the DQ run.
+        if type(from_inc) is not type(to_exc):
+            logger.warning(
+                "range.from_inc (%s) and range.to_exc (%s) must have the same type: %s",
+                type(from_inc).__name__,
+                type(to_exc).__name__,
+                yml_file.uri,
+            )
+
+            self._raise_validation_error(
+                ValidationErrors.DATA_QUALITY_RANGE_BOUND_TYPES_MISMATCH,
+            )
+
         if any(
             isinstance(bound, str) and self.__is_date_value(bound)
             for bound in (from_inc, to_exc)

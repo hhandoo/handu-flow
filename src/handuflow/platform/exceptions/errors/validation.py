@@ -219,8 +219,8 @@ class ValidationErrors:
     FEED_META_LOAD_DETAILS_TYPE_INVALID = ErrorDefinition(
         code="HF-VALIDATION-032",
         message=(
-            "load_details.type must be one of FULL_LOAD, "
-            "INCREMENTAL_CDC, APPEND_LOAD, or SCD_TYPE_2."
+            "load_details.type must be FULL_LOAD; APPEND_LOAD, "
+            "INCREMENTAL_CDC and SCD_TYPE_2 are not implemented yet."
         ),
     )
 
@@ -481,7 +481,7 @@ class ValidationErrors:
 
     DATA_QUALITY_RANGE_FROM_INC_INVALID = ErrorDefinition(
         code="HF-VALIDATION-088",
-        message="range.from_inc must be a non-blank string.",
+        message="range.from_inc must be a number or a non-blank string.",
     )
 
     DATA_QUALITY_RANGE_TO_EXC_MISSING = ErrorDefinition(
@@ -491,7 +491,15 @@ class ValidationErrors:
 
     DATA_QUALITY_RANGE_TO_EXC_INVALID = ErrorDefinition(
         code="HF-VALIDATION-090",
-        message="range.to_exc must be a non-blank string.",
+        message="range.to_exc must be a number or a non-blank string.",
+    )
+
+    DATA_QUALITY_RANGE_BOUND_TYPES_MISMATCH = ErrorDefinition(
+        code="HF-VALIDATION-102",
+        message=(
+            "range.from_inc and range.to_exc must have the same type: "
+            "both integers, both decimals or both strings."
+        ),
     )
 
     DATA_QUALITY_RANGE_TIMESTAMP_FORMAT_MISSING = ErrorDefinition(
