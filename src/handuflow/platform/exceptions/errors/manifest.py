@@ -25,5 +25,10 @@ class ManifestErrors:
 
     INVALID_FEED_FIELD = ErrorDefinition(
         code="HF-MANIFEST-004",
-        message="The feed file has an invalid value: {reason}",
+        message="The feed file has an invalid value for '{field}': {reason}",
+    )
+
+    INVALID_FEED_SECTION = ErrorDefinition(
+        code="HF-MANIFEST-005",
+        message="The feed file section '{field}' must be a mapping.",
     )
