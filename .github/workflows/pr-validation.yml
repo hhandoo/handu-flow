@@ -1,0 +1,104 @@
+name: Release readiness
+
+# Full validation of a pull request into main: quality gates, the whole test suite on
+# small datasets, and the built distributions installed in clean environments.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Format, lint, types, security lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: pip install -e ".[dev]"
+      - run: ruff format --check src tests examples scripts
+      - run: ruff check src tests examples scripts
+      - run: mypy
+      - run: bandit -c pyproject.toml -r src -q
+
+  tests:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.13"]
+        include:
+          # Not yet a supported version: reported, but does not block the merge.
+          - python-version: "3.14"
+            experimental: true
+    continue-on-error: ${{ matrix.experimental == true }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          allow-prereleases: true
+          cache: pip
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: python -m pip install --upgrade pip
+      - name: Install (validates dependency resolution)
+        run: pip install -e ".[test]"
+      - name: Unit tests
+        run: pytest -p no:cacheprovider -q tests/unit
+      - name: Integration tests (small local Delta tables)
+        run: pytest -p no:cacheprovider -q tests/integration
+
+  package:
+    name: Build and verify distributions
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # setuptools-scm needs the tags
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: python -m pip install --upgrade pip build twine pytest
+      - name: Build wheel and sdist
+        run: python -m build
+      - name: Validate metadata
+        run: python -m twine check --strict dist/*
+      - name: Distribution contents
+        run: python -m pytest -p no:cacheprovider -q --confcutdir=tests/packaging tests/packaging
+      - name: Install the wheel in a clean environment and smoke test
+        run: |
+          python -m venv /tmp/wheel-env
+          /tmp/wheel-env/bin/pip install --quiet "$(ls dist/*.whl)[spark]"
+          cd /tmp && /tmp/wheel-env/bin/python "$GITHUB_WORKSPACE/scripts/smoke_installed.py"
+      - name: Install the sdist in a clean environment
+        run: |
+          python -m venv /tmp/sdist-env
+          /tmp/sdist-env/bin/pip install --quiet "$(ls dist/*.tar.gz)"
+          cd /tmp && /tmp/sdist-env/bin/python -c "import importlib.metadata as m; print('sdist install OK', m.version('handu-flow'))"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          retention-days: 7

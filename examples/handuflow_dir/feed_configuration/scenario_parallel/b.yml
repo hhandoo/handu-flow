@@ -1,0 +1,35 @@
+feed_meta:
+  unique_identifier: "b"
+  pipeline: nightly_ingest
+  vacuum_hours: 168
+  depends_on:
+    - "c"
+load_details:
+  type: "FULL_LOAD"
+
+source:
+  catalog:
+  namespace:
+    - "demo"
+  name: "employee"
+  format: "delta"
+
+target:
+  catalog:
+  namespace:
+    - "target_test"
+  name: "parallel_orders"
+  format: "delta"
+
+feed_specs:
+  primary_key: "id"
+  custom_selection:
+    enabled: false
+
+data_quality_checks:
+  - check_group_identifier: "parallel_orders_dq"
+    description: "Pre-load null check for parallel orders raw feed"
+    run_type: "PRE_LOAD"
+    column: "event_ts"
+    checks:
+      - name: "null_check"

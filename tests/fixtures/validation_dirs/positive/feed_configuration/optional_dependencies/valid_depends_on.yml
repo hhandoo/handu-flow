@@ -1,0 +1,36 @@
+feed_meta:
+  unique_identifier: "valid_depends_on_feed"
+  vacuum_hours: 168
+  depends_on:
+    - "sample_feed_001"
+
+load_details:
+  type: "FULL_LOAD"
+
+source:
+  catalog:
+  namespace:
+    - "demo"
+  name: "employee"
+  format: "delta"
+
+target:
+  catalog:
+  namespace:
+    - "demo"
+  name: "employee_target_valid_depends_on"
+  format: "delta"
+
+feed_specs:
+  primary_key: "id"
+  custom_selection:
+    enabled: false
+
+data_quality_checks:
+  - check_group_identifier: "group_depends_on"
+    description: "Check with a valid depends_on list"
+    run_type: "PRE_LOAD"
+    dependency_datasets:
+    column: "event_ts"
+    checks:
+      - name: "null_check"

@@ -1,0 +1,23 @@
+feed_meta:
+  unique_identifier: "negative_feed"
+  vacuum_hours: 168
+
+load_details:
+  type: "FULL_LOAD"
+
+source:
+  catalog:
+  namespace:
+    - "demo"
+  name: "employee"
+  format: "delta"
+
+target:
+  catalog:
+  namespace:
+    - "demo"
+  name: "employee_target"
+  format: "delta"
+
+feed_specs:
+  primary_key: "id"

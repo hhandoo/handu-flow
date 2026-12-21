@@ -1,0 +1,48 @@
+# Changelog
+
+All notable changes to handu-flow are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/).
+
+Releases are cut by `.github/workflows/release.yml`, which requires a
+`## [MAJOR.MINOR.PATCH]` section below and uses it as the GitHub Release notes. Before
+starting a release, rename `Unreleased` to the version and date.
+
+## [Unreleased]
+
+## [1.0.0] - 2026-12-21
+
+First release under the name `handu-flow` (import package `handuflow`).
+
+### Added
+
+- Load types `APPEND_LOAD`, `INCREMENTAL_CDC` and `SCD_TYPE_2`, driven by the Delta
+  Change Data Feed, with re-run safety, schema evolution and handling of source
+  restores ([docs/load-types.md](docs/load-types.md)).
+- Load results report `source_version`, `target_version` and `load_mode`; targets record
+  `handuflow.loadType`, `handuflow.sourceVersion` and `handuflow.sourceTableId`.
+- Packaging: `spark`, `test`, `dev` and `docs` extras; `py.typed`; MIT licence metadata.
+- Documentation: architecture, configuration, API, error codes, installation,
+  development, testing and release process. Governance files and GitHub templates.
+- CI/CD: dev checks, release-readiness validation, manual release with PyPI Trusted
+  Publishing, security scanning and Dependabot.
+- Unit and packaging test suites; opt-in scale tests (`tests/scale`).
+
+### Changed
+
+- Distribution renamed from `handuflow` to `handu-flow`. The import package stays
+  `handuflow`, so `from handuflow import Orchestrator` keeps working.
+- PySpark and delta-spark moved to the `spark` extra; importing without PySpark now
+  explains how to install it.
+- `FULL_LOAD` keeps the target's table id and properties when it applies partitioning.
+- The orchestrator does not start loads when validation fails, and runs `POST_LOAD`
+  checks after the loads.
+- Validation, data quality, planning, dispatch and configuration fixes from the
+  contract test effort (each covered by tests under `tests/integration`).
+- Top-level exports are explicit; `DataFlowError` and the `*Errors` catalogs that were
+  reachable through `import *` are now listed in `handuflow.__all__`.
+
+### Removed
+
+- IDE settings (`.idea/`, `.vscode/`) and scratch files from the repository.
+  `sandbox/` became `examples/`.

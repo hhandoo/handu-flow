@@ -1,0 +1,34 @@
+feed_meta:
+  unique_identifier: "sample_feed_001"
+  vacuum_hours: 168
+
+load_details:
+  type: "FULL_LOAD"
+
+source:
+  catalog:
+  namespace:
+    - "demo"
+  name: "employee"
+  format: "delta"
+
+target:
+  catalog:
+  namespace:
+    - "demo"
+  name: "employee_target"
+  format: "delta"
+
+feed_specs:
+  primary_key: "id"
+  custom_selection:
+    enabled: false
+
+data_quality_checks:
+  - check_group_identifier: "group_1"
+    description: "Null check on event_ts"
+    run_type: "PRE_LOAD"
+    dependency_datasets:
+    column: "event_ts"
+    checks:
+      - name: "null_check"

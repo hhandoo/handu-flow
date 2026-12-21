@@ -1,0 +1,35 @@
+feed_meta:
+  unique_identifier: "null_pipeline_feed"
+  vacuum_hours: 168
+  pipeline:
+
+load_details:
+  type: "FULL_LOAD"
+
+source:
+  catalog:
+  namespace:
+    - "demo"
+  name: "employee"
+  format: "delta"
+
+target:
+  catalog:
+  namespace:
+    - "demo"
+  name: "employee_target_null_pipeline"
+  format: "delta"
+
+feed_specs:
+  primary_key: "id"
+  custom_selection:
+    enabled: false
+
+data_quality_checks:
+  - check_group_identifier: "group_null_pipeline"
+    description: "Check with a null pipeline"
+    run_type: "PRE_LOAD"
+    dependency_datasets:
+    column: "event_ts"
+    checks:
+      - name: "null_check"

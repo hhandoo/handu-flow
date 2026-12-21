@@ -1,0 +1,171 @@
+name: Release
+
+# Started by hand from the Actions tab (or `gh workflow run release.yml -f version=X.Y.Z`)
+# on main. Nothing is tagged or published until a reviewer approves the `pypi`
+# environment. Publishing uses PyPI Trusted Publishing (OIDC): no API token is stored.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, MAJOR.MINOR.PATCH (no leading v)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate version and changelog
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Only from main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Releases run from main only (got $GITHUB_REF)."
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Version is MAJOR.MINOR.PATCH
+        run: |
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::'$VERSION' is not MAJOR.MINOR.PATCH"
+            exit 1
+          fi
+      - name: Tag does not exist yet
+        run: |
+          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            echo "::error::Tag v$VERSION already exists."
+            exit 1
+          fi
+      - name: Version is not on PyPI yet
+        run: |
+          status=$(curl -s -o /dev/null -w "%{http_code}" "https://pypi.org/pypi/handu-flow/$VERSION/json")
+          if [ "$status" = "200" ]; then
+            echo "::error::handu-flow $VERSION is already on PyPI."
+            exit 1
+          fi
+      - name: Changelog has a section for this version
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+          version = os.environ["VERSION"]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          match = re.search(rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.S | re.M)
+          if not match or not match.group(1).strip():
+              raise SystemExit(f"::error::CHANGELOG.md has no '## [{version}]' section with notes.")
+          pathlib.Path("release-notes.md").write_text(match.group(1).strip() + "\n", encoding="utf-8")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+
+  build:
+    name: Build and verify
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ inputs.version }}
+      SETUPTOOLS_SCM_PRETEND_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: python -m pip install --upgrade pip build twine pytest
+      - run: python -m build
+      - name: Built files carry exactly this version
+        run: |
+          ls dist
+          test -f "dist/handu_flow-${VERSION}-py3-none-any.whl"
+          test -f "dist/handu_flow-${VERSION}.tar.gz"
+          test "$(ls dist | wc -l)" -eq 2
+      - run: python -m twine check --strict dist/*
+      - run: python -m pytest -p no:cacheprovider -q --confcutdir=tests/packaging tests/packaging
+      - name: Smoke test the wheel in a clean environment
+        run: |
+          python -m venv /tmp/wheel-env
+          /tmp/wheel-env/bin/pip install --quiet "dist/handu_flow-${VERSION}-py3-none-any.whl[spark]"
+          cd /tmp && /tmp/wheel-env/bin/python "$GITHUB_WORKSPACE/scripts/smoke_installed.py" "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          retention-days: 30
+
+  release:
+    name: Tag, GitHub Release and PyPI (needs approval)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/project/handu-flow/${{ inputs.version }}/
+    permissions:
+      contents: write # tag and GitHub Release
+      id-token: write # PyPI Trusted Publishing
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+      - name: Create tag v${{ inputs.version }} and the GitHub Release
+        run: |
+          # Re-running this job after a failed upload keeps the existing release.
+          if gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release v${VERSION} already exists; keeping it."
+          else
+            gh release create "v${VERSION}" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "handu-flow ${VERSION}" \
+              --notes-file release-notes.md
+          fi
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  verify:
+    name: Install the published package
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: pip install handu-flow==${{ inputs.version }}
+        run: |
+          python -m venv /tmp/pypi-env
+          for attempt in 1 2 3 4 5 6; do
+            if /tmp/pypi-env/bin/pip install --quiet --no-cache-dir "handu-flow[spark]==${VERSION}"; then
+              break
+            fi
+            echo "not on the index yet (attempt $attempt); waiting"
+            sleep 30
+          done
+          /tmp/pypi-env/bin/python -c "import handuflow, importlib.metadata as m; assert m.version('handu-flow') == '${VERSION}'; print('installed', handuflow.__version__)"

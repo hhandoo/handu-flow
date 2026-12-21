@@ -1,0 +1,44 @@
+name: Bug report
+description: Something in handu-flow does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report security vulnerabilities here; see SECURITY.md.
+        Remove credentials, hostnames and real data from anything you paste.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: A minimal config.ini and feed YAML, and the code that runs them.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error and log output
+      description: The error code (HF-...), traceback and relevant log lines.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: handu-flow version
+      placeholder: python -c "import handuflow; print(handuflow.__version__)"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: Python 3.13, PySpark 4.3.0, delta-spark 4.5.0, Java 21, Linux / Databricks / ...
+    validations:
+      required: true

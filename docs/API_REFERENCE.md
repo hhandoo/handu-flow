@@ -1,0 +1,127 @@
+# API reference
+
+The import package is `handuflow`. Everything listed under **Public API** is exported
+from the top level (`from handuflow import …`) and follows semantic versioning.
+Modules not re-exported there are internal and may change in a minor release.
+
+## Public API
+
+### Orchestrator
+
+```python
+Orchestrator(spark_session: SparkSession, handu_flow_directory_path: str)
+Orchestrator.run() -> RunResult
+```
+
+Runs the full lifecycle on a project directory ([ARCHITECTURE.md](ARCHITECTURE.md)).
+Validation and data quality failures are returned as `RunResult(success=False, …)`. A
+load failure is logged and raised as `DataFlowError` (`HF-DISPATCH-002`) with the
+failing feed's exception as `__cause__`.
+
+### RunResult, RunStage
+
+```python
+@dataclass(frozen=True)
+class RunResult:
+    run_id: str | None      # UUID4 of the run; None if configuration failed first
+    success: bool
+    stage: RunStage         # where the run stopped
+    reason: str | None = None
+
+class RunStage(StrEnum):
+    VALIDATION, PRE_LOAD_CHECKS, POST_LOAD_CHECKS, COMPLETED
+```
+
+### SystemConfigurator, ConfigurationContext
+
+```python
+configurator = SystemConfigurator(handu_flow_directory_path: str, spark: SparkSession)
+configurator.configure()                       # reads config.ini, sets up logging
+context = configurator.get_configuration_context()
+configurator.run_id                            # the run's UUID4
+```
+
+`ConfigurationContext` bundles the run id, storage path, default, staging, logging and
+Spark configuration and the list of feed YAML files. A missing or invalid `config.ini`
+raises `ConfigurationError`.
+
+### ValidationRunner, Validation, ValidationResult
+
+```python
+runner = ValidationRunner(context)
+results: list[ValidationResult] = runner.run(raise_on_failure=False)
+runner.all_passed()  # True when every validation passed
+
+@dataclass
+class ValidationResult:
+    validation_key: int
+    validation_name: str
+    passed: bool
+    message: str = ""
+```
+
+`Validation` is the base class of the rule sets. With `raise_on_failure=True` the first
+failure is raised as `ValidationError` instead of returned.
+
+### DataQualityManager
+
+```python
+DataQualityManager(context).run(run_type: str = "PRE_LOAD") -> list[CheckResult]
+```
+
+Runs every check group of the given `run_type` (`PRE_LOAD` or `POST_LOAD`) and returns
+one result per check, with the counts and whether it passed.
+
+### Storage
+
+`StorageManager`, `StoragePath` and `StorageProvider` give file access independent of
+the backing store. `StorageFileHandler` and `StorageRotatingFileHandler` are
+`logging.Handler`s that write through it.
+
+### Errors
+
+```python
+class HanduflowError(Exception):
+    code: str            # e.g. "HF-LOAD-004"
+    message: str
+    recoverable: bool
+    context: dict        # keyword context given when raised
+    cause: Exception | None
+    def to_dict(self) -> dict: ...
+```
+
+| Class | Raised for |
+|---|---|
+| `ConfigurationError` | `config.ini` and directory problems (`ConfigurationErrors`) |
+| `StorageError` | file access problems (`StorageErrors`) |
+| `DataQualityError` | check configuration problems (`DataQualityErrors`) |
+| `DataFlowError` | manifests, planning, dispatch and load failures (`ManifestErrors`, `PlanningErrors`, `DispatchErrors`, `LoadErrors`) |
+| `ValidationError` | validation with `raise_on_failure=True` (`handuflow.platform.exceptions.domains.validation`) |
+
+All codes: [ERROR_CODES.md](ERROR_CODES.md).
+
+```python
+from handuflow import HanduflowError, Orchestrator
+
+try:
+    result = Orchestrator(spark, "handuflow_dir").run()
+except HanduflowError as error:
+    log.error("handu-flow failed: %s", error.to_dict())
+    raise
+```
+
+### Version
+
+`handuflow.__version__` is the installed version string.
+
+## Lower-level API (advanced)
+
+These are importable from their modules and used by the orchestrator. They are stable
+enough to use, but not part of the top-level export list.
+
+| Name | Module | Use |
+|---|---|---|
+| `STRATEGIES` | `handuflow.data_flow_manager.load_strategy` | load type → strategy class |
+| `FullLoadStrategy`, `AppendLoadStrategy`, `IncrementalCDCStrategy`, `SCDType2Strategy` | same | `Strategy(load_manifest, context).execute() -> LoadResult` loads one feed |
+| `LoadManager` | `handuflow.data_flow_manager.load_manager` | `dispatch_load() -> PlanResult` for all feeds |
+| `LoadResult` | `handuflow.data_flow_manager.dataclass.load_result` | counts (`records_read`, `records_inserted`, `records_updated`, `records_deleted`, `records_written`), `source_version`, `target_version`, `load_mode` |

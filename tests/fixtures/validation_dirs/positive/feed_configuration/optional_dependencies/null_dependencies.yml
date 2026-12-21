@@ -1,0 +1,32 @@
+feed_meta:
+  unique_identifier: "null_dependencies_feed"
+  vacuum_hours: 168
+
+load_details:
+  type: "FULL_LOAD"
+
+source:
+  catalog:
+  namespace:
+    - "demo"
+  name: "employee"
+  format: "delta"
+
+target:
+  catalog:
+  namespace:
+    - "demo"
+  name: "employee_target_null_dependencies"
+  format: "delta"
+
+feed_specs:
+  primary_key: "id"
+
+data_quality_checks:
+  - check_group_identifier: "group_null_deps"
+    description: "Check with null dependency_datasets"
+    run_type: "PRE_LOAD"
+    dependency_datasets:
+    column: "event_ts"
+    checks:
+      - name: "null_check"

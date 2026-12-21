@@ -1,0 +1,97 @@
+# Release process
+
+handu-flow follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`.
+
+- **MAJOR**: incompatible change to the public API (`handuflow.__all__`), configuration
+  format or load-type contract.
+- **MINOR**: new backwards-compatible functionality.
+- **PATCH**: backwards-compatible fixes.
+
+The version is not written in any file. `setuptools-scm` takes it from the Git tag
+`vMAJOR.MINOR.PATCH`; the release workflow pins it with `SETUPTOOLS_SCM_PRETEND_VERSION`
+so the built files carry exactly the requested version. Builds off a tag get a
+development version (`0.1.devN+g<sha>`) that the release workflow refuses to publish.
+
+## Lifecycle
+
+```text
+feature branch ──PR──▶ dev        ci-dev.yml: format, lint, mypy, imports, unit tests, e2e smoke
+dev ──PR──▶ main                  pr-validation.yml: quality, bandit, full tests, build,
+                                  twine check, wheel + sdist installed in clean venvs
+main ──Run workflow──▶ release.yml
+     validate   version format, tag and PyPI version unused, CHANGELOG section present
+     build      wheel + sdist with the exact version, twine check, packaging tests,
+                clean-venv smoke test with the example project
+     release    ⏸ waits for approval of the `pypi` environment, then:
+                tag vX.Y.Z + GitHub Release (with the dist files), publish to PyPI (OIDC)
+     verify     pip install handu-flow==X.Y.Z from PyPI and import it
+```
+
+Merging into `main` never publishes anything; a release is always started by hand and
+approved.
+
+## One-time setup (GitHub and PyPI)
+
+These cannot be done from the repository and must be set up by a maintainer.
+
+1. **Protect `main`** (Settings → Branches → Add rule, or a ruleset):
+   - require a pull request before merging, with at least one approval;
+   - require status checks: `Format, lint, types, security lint`,
+     `Tests (Python 3.13)` and `Build and verify distributions` (from
+     `pr-validation.yml`);
+   - block force pushes and deletions.
+2. **Create the `pypi` environment** (Settings → Environments → New environment):
+   - required reviewers: the maintainers allowed to release;
+   - deployment branches: `main` only.
+3. **Register the Trusted Publisher on PyPI**
+   (pypi.org → Account → Publishing → Add a new pending publisher):
+   - PyPI project name: `handu-flow`
+   - Owner: `hhandoo`, repository: `handu-flow`
+   - Workflow: `release.yml`, environment: `pypi`
+4. Optional: enable **Private vulnerability reporting** (Settings → Code security) for
+   [SECURITY.md](../SECURITY.md), and **Dependabot alerts**.
+
+> **Name check.** PyPI refuses new project names that are too similar to an existing
+> project. A project called `handuflow` already exists on PyPI (published from
+> `hhandoo/handuflow-core`). If PyPI rejects `handu-flow` as a pending publisher or at
+> upload, either publish under the existing `handuflow` project (change `name` in
+> `pyproject.toml` and the workflow) or ask PyPI support about the name.
+
+## Cutting a release
+
+1. Merge the release pull request `dev` → `main`.
+2. On `main`, in `CHANGELOG.md`, rename `## [Unreleased]` to
+   `## [X.Y.Z] - YYYY-MM-DD` and add a new empty `## [Unreleased]` above it. This change
+   goes through a pull request like any other.
+3. Start the workflow:
+
+   ```bash
+   gh workflow run release.yml --ref main -f version=X.Y.Z
+   ```
+
+   or Actions → Release → Run workflow → branch `main`, version `X.Y.Z`.
+4. Check the `validate` and `build` jobs, then approve the `pypi` deployment.
+5. When `verify` passes, the release is complete:
+   - tag `vX.Y.Z` and a GitHub Release with the wheel and sdist;
+   - `pip install handu-flow==X.Y.Z` works.
+
+## If something fails
+
+- **Before approval:** nothing was tagged or published. Fix on `dev`, merge to `main`
+  again and re-run.
+- **Tag and GitHub Release created, PyPI upload failed:** fix the cause (usually the
+  Trusted Publisher settings) and re-run the failed jobs; the existing tag and release
+  are kept and the same files are uploaded. To abandon the version instead, delete them:
+  `gh release delete vX.Y.Z --cleanup-tag`.
+- **Published with a defect:** PyPI files cannot be replaced. Yank the version on PyPI
+  and release `X.Y.(Z+1)`.
+
+## Building locally
+
+```bash
+python -m build
+python -m twine check --strict dist/*
+pytest tests/packaging
+python -m venv /tmp/try && /tmp/try/bin/pip install "$(ls dist/*.whl)[spark]"
+(cd /tmp && /tmp/try/bin/python "$OLDPWD/scripts/smoke_installed.py")
+```

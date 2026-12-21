@@ -2,10 +2,11 @@
 __pycache__/
 *.py[codz]
 *$py.class
-
+metastore_db/
+spark-warehouse/
 # C extensions
 *.so
-
+logs/
 # Distribution / packaging
 .Python
 build/
@@ -216,3 +217,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local tooling and run artefacts
+.idea/
+.vscode/
+derby.log
+tests/reports/
+src/handuflow/_version.py
