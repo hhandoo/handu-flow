@@ -97,7 +97,7 @@ jobs:
           python -m venv /tmp/sdist-env
           /tmp/sdist-env/bin/pip install --quiet "$(ls dist/*.tar.gz)"
           cd /tmp && /tmp/sdist-env/bin/python -c "import importlib.metadata as m; print('sdist install OK', m.version('handu-flow'))"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
