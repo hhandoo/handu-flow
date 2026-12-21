@@ -22,7 +22,13 @@ from handuflow.dataclasses.staging_layer import StagingLayerConfiguration
 
 LOGGER_PREFIX = "HFFull"
 RUN_ID = "run-0001"
-METADATA_COLUMNS = ["__x_run_id", "__x_row_hash", "__x_load_type", "__x_ingestion_date"]
+METADATA_COLUMNS = [
+    "__x_run_id",
+    "__x_row_hash",
+    "__x_load_type",
+    "__x_ingestion_date",
+    "__x_source_version",
+]
 
 __all__ = [
     "CustomSelection",

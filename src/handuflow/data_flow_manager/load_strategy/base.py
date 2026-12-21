@@ -1,25 +1,35 @@
-"""Base class for HanduFLOW load strategies."""
+"""Base class for HanduFLOW load strategies.
+
+It holds what every load type shares (see docs/load-types.md): reading the
+source, pinning its version, reading the target's ``handuflow.*`` properties,
+the metadata columns, the staging table, recording progress, maintenance
+(partitioning, OPTIMIZE, VACUUM) and the LoadResult.
+"""
 
 from __future__ import annotations
+
 import os
 import re
-from typing import Any
 from abc import ABC, abstractmethod
-from ..dataclass.load_manifest import LoadManifest
-from ..dataclass.transfer_config import TransferConfig
-from ..dataclass.load_result import LoadResult
-from ...dataclasses.address import Address
-from ..dataclass.enforce_schema import EnforceSchema
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, cast
+
+from delta.tables import DeltaTable
 from pyspark.errors import AnalysisException
-from pyspark.sql import DataFrame
-from pyspark.sql import SparkSession
+from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import StructType
+
+from ...dataclasses.address import Address
 from ...platform.configurator import ConfigurationContext
 from ...platform.exceptions import DataFlowError, LoadErrors
 from ...platform.storage.path import StoragePath
 from ...platform.storage.providers.local import LocalStorageProvider
-from delta.tables import DeltaTable
+from ..dataclass.enforce_schema import EnforceSchema
+from ..dataclass.load_manifest import LoadManifest
+from ..dataclass.load_result import LoadResult
+from ..dataclass.transfer_config import TransferConfig
 
 # Delta's default minimum VACUUM retention (delta.deletedFileRetentionDuration).
 MIN_VACUUM_RETENTION_HOURS = 168
@@ -28,12 +38,115 @@ MIN_VACUUM_RETENTION_HOURS = 168
 # Windows drive letter is not taken for a scheme).
 _URI_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+:")
 
-# Spark error conditions that mean the source table, or its namespace, does not exist.
+# Spark error conditions that mean a table, or its namespace, does not exist.
 _NOT_FOUND_CONDITIONS = ("TABLE_OR_VIEW_NOT_FOUND", "SCHEMA_NOT_FOUND")
+
+# Target table properties.
+LOAD_TYPE_PROPERTY = "handuflow.loadType"
+SOURCE_VERSION_PROPERTY = "handuflow.sourceVersion"
+SOURCE_TABLE_ID_PROPERTY = "handuflow.sourceTableId"
+
+# Metadata columns carried by staging rows and kept in the target.
+RUN_ID_COLUMN = "__x_run_id"
+ROW_HASH_COLUMN = "__x_row_hash"
+LOAD_TYPE_COLUMN = "__x_load_type"
+INGESTION_DATE_COLUMN = "__x_ingestion_date"
+SOURCE_VERSION_COLUMN = "__x_source_version"
+METADATA_COLUMNS = (
+    RUN_ID_COLUMN,
+    ROW_HASH_COLUMN,
+    LOAD_TYPE_COLUMN,
+    INGESTION_DATE_COLUMN,
+    SOURCE_VERSION_COLUMN,
+)
+
+# Column prefix and change feed column names no source column may use.
+RESERVED_PREFIX = "__x_"
+CHANGE_FEED_COLUMNS = ("_change_type", "_commit_version", "_commit_timestamp")
+
+# The row hash serializes timestamps with microseconds and in UTC, so the hash
+# neither misses a sub-millisecond change nor depends on the session time zone.
+_HASH_JSON_OPTIONS = {
+    "timeZone": "UTC",
+    "timestampFormat": "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX",
+    "timestampNTZFormat": "yyyy-MM-dd'T'HH:mm:ss.SSSSSS",
+}
+
+# LoadResult.load_mode values.
+MODE_INITIAL = "INITIAL"
+MODE_INCREMENTAL = "INCREMENTAL"
+MODE_SNAPSHOT_COMPARISON = "SNAPSHOT_COMPARISON"
+MODE_RELOAD = "RELOAD"
+MODE_UNCHANGED = "UNCHANGED"
+
+
+def quote(name: str) -> str:
+    """Return a column or identifier part as a back-quoted SQL name."""
+
+    return f"`{name.replace('`', '``')}`"
+
+
+def col(name: str) -> Column:
+    """Return a column reference that is safe for any column name."""
+
+    return F.col(quote(name))
+
+
+def is_reserved_column(name: str) -> bool:
+    """Return whether a source column name is reserved by HanduFLOW."""
+
+    lowered = name.lower()
+    return lowered.startswith(RESERVED_PREFIX) or lowered in CHANGE_FEED_COLUMNS
+
+
+def row_hash(columns: list[str]) -> Column:
+    """SHA-256 of the business columns, in sorted column-name order, as JSON.
+
+    Sorting makes the hash independent of the column order, and to_json leaves
+    out null fields, so a newly added column that is null does not change it.
+    """
+
+    ordered = sorted(columns)
+    return F.sha2(F.to_json(F.struct(*[col(name) for name in ordered]), _HASH_JSON_OPTIONS), 256)
+
+
+@dataclass(frozen=True, slots=True)
+class TableState:
+    """What DESCRIBE DETAIL says about an existing table."""
+
+    format: str
+    table_id: str | None
+    partition_columns: list[str] = field(default_factory=lambda: list[str]())
+    properties: dict[str, str] = field(default_factory=lambda: dict[str, str]())
+
+    @property
+    def is_delta(self) -> bool:
+        return self.format.lower() == "delta"
+
+    @property
+    def load_type(self) -> str | None:
+        return self.properties.get(LOAD_TYPE_PROPERTY)
+
+    @property
+    def source_version(self) -> int | None:
+        """The handuflow.sourceVersion property, or None when it is unset or not a number."""
+
+        value = self.properties.get(SOURCE_VERSION_PROPERTY)
+        try:
+            return int(value) if value is not None else None
+        except ValueError:
+            return None
+
+    @property
+    def source_table_id(self) -> str | None:
+        return self.properties.get(SOURCE_TABLE_ID_PROPERTY)
 
 
 class LoadStrategy(ABC):
     """Abstract base class for all load strategies."""
+
+    #: The load_details.type this strategy implements.
+    LOAD_TYPE: str = ""
 
     def __init__(
         self, load_manifest: LoadManifest, configuration_context: ConfigurationContext
@@ -41,6 +154,35 @@ class LoadStrategy(ABC):
         self.load_manifest = load_manifest
         self.configuration_context = configuration_context
         self.spark_session: SparkSession = configuration_context.spark_config.spark
+
+    @abstractmethod
+    def execute(self) -> LoadResult:
+        raise NotImplementedError
+
+    # ------------------------------------------------------------ identity
+
+    @property
+    def feed_id(self) -> str:
+        return self.load_manifest.feed_meta.unique_identifier
+
+    @property
+    def staging_identifier(self) -> str:
+        """The staging table of this feed's target, as the staging layer names it."""
+
+        target = self.load_manifest.target_address
+        return self.configuration_context.staging_layer.get_table_identifier(
+            target.namespace_str, target.name
+        )
+
+    def business_key(self) -> list[str]:
+        """feed_specs.composite_key when given, otherwise [feed_specs.primary_key]."""
+
+        specs = self.load_manifest.feed_specs
+        if specs.composite_key:
+            return list(specs.composite_key)
+        return [specs.primary_key] if specs.primary_key else []
+
+    # ---------------------------------------------------- table properties
 
     def _set_table_property(
         self,
@@ -50,18 +192,20 @@ class LoadStrategy(ABC):
     ) -> bool:
         """Set a property on a Delta table if it exists."""
 
+        return self._set_table_properties(table, {key: value})
+
+    def _set_table_properties(self, table: Address, properties: dict[str, str]) -> bool:
+        """Set several properties on a Delta table in one commit, if the table exists."""
+
         if self._read_delta_version(table) == -1:
             return False
 
+        assignments = ", ".join(
+            f"'{_sql_string(key)}' = '{_sql_string(value)}'" for key, value in properties.items()
+        )
         self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
-            f""" 
-            ALTER TABLE {table.table_identifier}
-            SET TBLPROPERTIES (
-                '{key}' = '{value}'
-            )
-            """
-        )  # pyright: ignore[reportUnknownMemberType]
-
+            f"ALTER TABLE {table.table_identifier} SET TBLPROPERTIES ({assignments})"
+        )
         return True
 
     def _get_table_property(
@@ -74,10 +218,8 @@ class LoadStrategy(ABC):
         if self._read_delta_version(table) == -1:
             return None
 
-        properties_df = (
-            self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
-                f"SHOW TBLPROPERTIES {table.table_identifier} ('{key}')"
-            )
+        properties_df = self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
+            f"SHOW TBLPROPERTIES {table.table_identifier} ('{key}')"
         )
 
         row = properties_df.first()
@@ -86,6 +228,30 @@ class LoadStrategy(ABC):
             return None
 
         return str(row["value"])
+
+    def _describe_table(self, table: Address) -> TableState | None:
+        """Return the table's format, Delta id, partitioning and properties, or None if missing."""
+
+        try:
+            row = self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
+                f"DESCRIBE DETAIL {table.table_identifier}"
+            ).first()
+        except AnalysisException as error:
+            if (error.getCondition() or "").startswith(_NOT_FOUND_CONDITIONS):
+                return None
+            raise
+        if row is None:
+            return None
+        properties = cast(dict[str, str] | None, row["properties"]) or {}
+        partition_columns = cast(list[str] | None, row["partitionColumns"]) or []
+        return TableState(
+            format=str(row["format"] or ""),
+            table_id=row["id"],
+            partition_columns=list(partition_columns),
+            properties=dict(properties),
+        )
+
+    # -------------------------------------------------------- source reads
 
     def _to_spark_schema_json(self, schema: EnforceSchema) -> dict[str, Any]:
         """Convert an EnforceSchema to Spark StructType JSON representation."""
@@ -103,16 +269,16 @@ class LoadStrategy(ABC):
             ],
         }
 
-    def _generate_source_data_frame(self) -> DataFrame:
+    def _generate_source_data_frame(self, version: int | None = None) -> DataFrame:
         """Generate the DataFrame of rows to load.
 
-        Without custom selection this is the source table; with it, the result
-        of the feed's custom selection SQL. A configured enforce_schema is then
-        applied in both cases.
+        Without custom selection this is the source table (at ``version`` when
+        given); with it, the result of the feed's custom selection SQL. A
+        configured enforce_schema is then applied in both cases.
         """
         custom_selection = self.load_manifest.feed_specs.custom_selection
         if custom_selection is None or not custom_selection.enabled:
-            source_df = self._read_source_table()
+            source_df = self._read_source_table(version)
         else:
             source_df = self._run_custom_selection(custom_selection.sql_file)
 
@@ -122,8 +288,8 @@ class LoadStrategy(ABC):
 
         return source_df
 
-    def _read_source_table(self) -> DataFrame:
-        """Return the source table.
+    def _read_source_table(self, version: int | None = None) -> DataFrame:
+        """Return the source table, as of ``version`` when one is given.
 
         Raises SOURCE_NOT_FOUND when the table (or its namespace) does not exist,
         and SOURCE_UNREADABLE for any other analysis error (permissions, a broken
@@ -132,6 +298,12 @@ class LoadStrategy(ABC):
 
         source_address = self.load_manifest.source_address
         try:
+            if version is not None and version >= 0:
+                return (
+                    self.spark_session.read.format("delta")
+                    .option("versionAsOf", version)
+                    .table(source_address.table_identifier)
+                )
             return self.spark_session.table(source_address.table_identifier)
         except AnalysisException as error:
             condition = error.getCondition() or ""
@@ -139,7 +311,7 @@ class LoadStrategy(ABC):
             raise DataFlowError(
                 LoadErrors.SOURCE_NOT_FOUND if not_found else LoadErrors.SOURCE_UNREADABLE,
                 cause=error,
-                feed=self.load_manifest.feed_meta.unique_identifier,
+                feed=self.feed_id,
                 source=source_address.table_identifier,
             ) from error
 
@@ -170,7 +342,7 @@ class LoadStrategy(ABC):
     def _run_custom_selection(self, sql_file: str | None) -> DataFrame:
         """Return the rows selected by the feed's custom selection SQL file."""
 
-        feed = self.load_manifest.feed_meta.unique_identifier
+        feed = self.feed_id
         if sql_file is None or not sql_file.strip():
             raise DataFlowError(LoadErrors.CUSTOM_SELECTION_SQL_FILE_MISSING, feed=feed)
 
@@ -195,24 +367,45 @@ class LoadStrategy(ABC):
                 sql_file=path.uri,
             ) from error
 
-    def _apply_enforce_schema(self, source_df: DataFrame, schema: EnforceSchema) -> DataFrame:
-        """Select the schema's fields, in its order, cast to the schema's types."""
+    def _apply_enforce_schema(
+        self,
+        source_df: DataFrame,
+        schema: EnforceSchema,
+        keep: tuple[str, ...] = (),
+    ) -> DataFrame:
+        """Select the schema's fields, in its order, cast to the schema's types.
+
+        Columns named in ``keep`` (such as the change feed columns) follow unchanged.
+        """
 
         struct = StructType.fromJson(self._to_spark_schema_json(schema))
         columns = [
-            F.col(f"`{field.name.replace('`', '``')}`").cast(field.dataType).alias(field.name)
-            for field in struct.fields
+            col(field.name).cast(field.dataType).alias(field.name) for field in struct.fields
         ]
         try:
-            return source_df.select(*columns)
+            return source_df.select(*columns, *[col(name) for name in keep])
         except AnalysisException as error:
             raise DataFlowError(
                 LoadErrors.ENFORCE_SCHEMA_MISMATCH,
                 cause=error,
-                feed=self.load_manifest.feed_meta.unique_identifier,
+                feed=self.feed_id,
                 expected=[field.name for field in struct.fields],
                 found=source_df.columns,
             ) from error
+
+    def _check_reserved_columns(self, columns: list[str]) -> None:
+        """Raise RESERVED_COLUMN when a source column uses a reserved name."""
+
+        reserved = [name for name in columns if is_reserved_column(name)]
+        if reserved:
+            raise DataFlowError(
+                LoadErrors.RESERVED_COLUMN,
+                feed=self.feed_id,
+                source=self.load_manifest.source_address.table_identifier,
+                columns=reserved,
+            )
+
+    # ------------------------------------------------- legacy change check
 
     def _detect_source_target_change(
         self,
@@ -228,9 +421,7 @@ class LoadStrategy(ABC):
         if source_version == -1:
             return True
 
-        target_version = self._get_table_property(
-            target_address, "handuflow.sourceVersion"
-        )
+        target_version = self._get_table_property(target_address, SOURCE_VERSION_PROPERTY)
 
         if target_version is not None:
             return str(source_version) != target_version
@@ -240,23 +431,18 @@ class LoadStrategy(ABC):
     def _generate_transfer_config(
         self, source_address: Address, target_address: Address
     ) -> TransferConfig:
-        """Perform any necessary activities before executing the load."""
+        """Pin the source version and describe what a load would transfer."""
         source_version = self._read_delta_version(source_address)
         return TransferConfig(
-            source_data_frame=self._generate_source_data_frame(),
-            staging_layer_identifier=self.configuration_context.staging_layer.get_table_identifier(
-                target_address.namespace_str,
-                target_address.name,
-            ),
+            source_data_frame=self._generate_source_data_frame(source_version),
+            staging_layer_identifier=self.staging_identifier,
             is_source_changed=self._detect_source_target_change(
                 source_address, target_address, source_version
             ),
             source_version=source_version,
         )
 
-    @abstractmethod
-    def execute(self) -> LoadResult:
-        raise NotImplementedError
+    # ------------------------------------------------------------- staging
 
     def _target_prep(self) -> Address:
         """Create the target namespace, in the target's catalog, if it is missing."""
@@ -267,11 +453,53 @@ class LoadStrategy(ABC):
 
         return self.load_manifest.target_address
 
-    @abstractmethod
     def _build_staging_layer(self) -> str:
+        """Create the staging namespace if it is missing; return the staging table name."""
+
+        namespace = self.configuration_context.staging_layer.staging_layer_namespace
         self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
-            f"CREATE SCHEMA IF NOT EXISTS {self.configuration_context.staging_layer.staging_layer_namespace};"
+            f"CREATE SCHEMA IF NOT EXISTS {namespace};"
         )
+        return self.staging_identifier
+
+    def _add_metadata(
+        self,
+        frame: DataFrame,
+        business_columns: list[str],
+        load_time: datetime,
+        source_version: Column,
+        extra: tuple[Column, ...] = (),
+    ) -> DataFrame:
+        """Select the business columns and append the metadata columns."""
+
+        return frame.select(
+            *[col(name) for name in business_columns],
+            F.lit(self.configuration_context.run_id).cast("string").alias(RUN_ID_COLUMN),
+            row_hash(business_columns).alias(ROW_HASH_COLUMN),
+            F.lit(self.LOAD_TYPE).alias(LOAD_TYPE_COLUMN),
+            F.lit(load_time).cast("timestamp").alias(INGESTION_DATE_COLUMN),
+            source_version.cast("bigint").alias(SOURCE_VERSION_COLUMN),
+            *extra,
+        )
+
+    def _write_staging(self, frame: DataFrame) -> DataFrame:
+        """Drop and rewrite this target's staging table with ``frame``; return the staged rows."""
+
+        staging = self._build_staging_layer()
+        self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
+            f"DROP TABLE IF EXISTS {staging}"
+        )
+        frame.write.format("delta").mode("overwrite").saveAsTable(staging)
+        return self.spark_session.table(staging)
+
+    # --------------------------------------------------------- maintenance
+
+    def _maintain(self, table: Address) -> None:
+        """Apply partition_columns, run optimize_command when enabled, then VACUUM."""
+
+        self._enforce_partitioning(table)
+        self._optimize_table(table)
+        self._enforce_vacuum_on_table(table)
 
     def _enforce_vacuum_on_table(self, table_address: Address):
         """Enforce the configured Delta vacuum retention on the target dataset.
@@ -295,7 +523,7 @@ class LoadStrategy(ABC):
             raise DataFlowError(
                 LoadErrors.VACUUM_FAILED,
                 cause=error,
-                feed=self.load_manifest.feed_meta.unique_identifier,
+                feed=self.feed_id,
                 target=table_identifier,
                 vacuum_hours=vacuum_hours,
             ) from error
@@ -307,7 +535,7 @@ class LoadStrategy(ABC):
         if vacuum_hours < MIN_VACUUM_RETENTION_HOURS:
             raise DataFlowError(
                 LoadErrors.VACUUM_RETENTION_TOO_SHORT,
-                feed=self.load_manifest.feed_meta.unique_identifier,
+                feed=self.feed_id,
                 vacuum_hours=vacuum_hours,
                 minimum=MIN_VACUUM_RETENTION_HOURS,
             )
@@ -315,12 +543,10 @@ class LoadStrategy(ABC):
     def _address_to_dataframe(self, table_address: Address) -> DataFrame:
         """Read source data from a catalog table."""
         table_identifier = table_address.table_identifier
-        return self.spark_session.read.format(table_address.format).table(
-            table_identifier
-        )
+        return self.spark_session.read.format(table_address.format).table(table_identifier)
 
     def _read_delta_version(self, table: Address) -> int:
-        """Read the latest Delta table version."""
+        """Read the latest Delta table version, or -1 when it has none."""
 
         if table.format.lower() != "delta":
             return -1
@@ -341,6 +567,20 @@ class LoadStrategy(ABC):
         except Exception:
             return -1
 
+    def _last_commit(self, table: Address) -> tuple[int, dict[str, str]]:
+        """Return the latest commit's version and operation metrics."""
+
+        row = (
+            DeltaTable.forName(self.spark_session, table.table_identifier)
+            .history(1)
+            .select("version", "operationMetrics")
+            .first()
+        )
+        if row is None:
+            return -1, {}
+        metrics = cast(dict[str, str] | None, row["operationMetrics"]) or {}
+        return int(row["version"]), dict(metrics)
+
     def _optimize_table(self, table: Address) -> None:
         """Optimize the target Delta table."""
 
@@ -351,8 +591,7 @@ class LoadStrategy(ABC):
 
         if table.format != "delta":
             raise ValueError(
-                f"OPTIMIZE is only supported for Delta tables. "
-                f"Got format={table.format!r}."
+                f"OPTIMIZE is only supported for Delta tables. Got format={table.format!r}."
             )
 
         command = f"OPTIMIZE {table.table_identifier}"
@@ -377,17 +616,21 @@ class LoadStrategy(ABC):
             raise DataFlowError(
                 LoadErrors.OPTIMIZE_FAILED,
                 cause=error,
-                feed=self.load_manifest.feed_meta.unique_identifier,
+                feed=self.feed_id,
                 target=table.table_identifier,
             ) from error
 
     def _enforce_partitioning(self, table: Address) -> None:
-        """Enforce the configured partitioning on a Delta table."""
+        """Enforce the configured partitioning on a Delta table.
+
+        A change of partitioning rewrites the table with an overwrite that keeps
+        its Delta table id and its table properties (CREATE OR REPLACE would
+        drop both, and with them handuflow.sourceVersion).
+        """
 
         if table.format != "delta":
             raise ValueError(
-                f"Partitioning is only supported for Delta tables. "
-                f"Got format={table.format}."
+                f"Partitioning is only supported for Delta tables. Got format={table.format}."
             )
         requested_partition_columns = self.load_manifest.feed_specs.partition_columns
         if len(requested_partition_columns) != len(set(requested_partition_columns)):
@@ -401,27 +644,58 @@ class LoadStrategy(ABC):
         )
         detail = detail_df.select("partitionColumns").first()
         if detail is None:
-            raise ValueError(
-                f"Unable to retrieve table details for {table_identifier}."
-            )
+            raise ValueError(f"Unable to retrieve table details for {table_identifier}.")
         current_partition_columns = list(detail["partitionColumns"])
         # No partitioning change is required.
         if current_partition_columns == requested_partition_columns:
             return
-        # Build the PARTITIONED BY clause only when partitioning
-        # has been requested. An empty list means unpartitioned.
-        partition_clause = ""
+
+        writer = (
+            self.spark_session.table(table_identifier)
+            .write.format("delta")
+            .mode("overwrite")
+            .option("overwriteSchema", "true")
+        )
         if requested_partition_columns:
-            columns = ", ".join(f"`{column}`" for column in requested_partition_columns)
-            partition_clause = f"PARTITIONED BY ({columns})"
+            writer = writer.partitionBy(*requested_partition_columns)
+        writer.saveAsTable(table_identifier)
 
-        sql_str = f"""  
-            CREATE OR REPLACE TABLE {table_identifier} 
-            USING DELTA
-            {partition_clause}
-            AS
-            SELECT *
-            FROM {table_identifier}
-            """
+    # -------------------------------------------------------------- result
 
-        self.spark_session.sql(sql_str)  # pyright: ignore[reportUnknownMemberType]
+    def _result(
+        self,
+        started_at: datetime,
+        *,
+        mode: str,
+        source_version: int | None,
+        target_version: int | None,
+        read: int = 0,
+        inserted: int = 0,
+        updated: int = 0,
+        deleted: int = 0,
+        written: int = 0,
+    ) -> LoadResult:
+        return LoadResult(
+            success=True,
+            load_type=self.LOAD_TYPE,
+            started_at=started_at,
+            completed_at=datetime.now(),
+            records_read=read,
+            records_written=written,
+            records_updated=updated,
+            records_inserted=inserted,
+            records_deleted=deleted,
+            source_version=source_version,
+            target_version=target_version,
+            load_mode=mode,
+        )
+
+
+def load_timestamp() -> datetime:
+    """The load time: captured once per load, so every row a load writes has the same time."""
+
+    return datetime.now(UTC)
+
+
+def _sql_string(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("'", "\\'")

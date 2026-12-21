@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
-
-import yaml
 from collections.abc import Callable
 from typing import Any, cast
-from .dataclass.load_manifest import LoadManifest
+
+import yaml
+
+from ..dataclasses.address import Address, normalize_catalog, normalize_namespace
 from ..platform.configurator import ConfigurationContext
 from ..platform.exceptions import DataFlowError, HanduflowError, ManifestErrors
 from ..platform.storage import StoragePath
-from .dataclass.feed_meta import FeedMeta
-from ..dataclasses.address import Address, normalize_catalog, normalize_namespace
-from .dataclass.feed_specs import FeedSpecs
-from .dataclass.optimize_command import OptimizeCommand
 from .dataclass.custom_selection import CustomSelection
 from .dataclass.enforce_schema import EnforceSchema
+from .dataclass.feed_meta import FeedMeta
+from .dataclass.feed_specs import FeedSpecs
+from .dataclass.load_manifest import LoadManifest
+from .dataclass.optimize_command import OptimizeCommand
+from .dataclass.plan_result import PlanResult
 from .dataclass.schema_field import SchemaField
 from .load_dispatcher import LoadDispatcher
 from .load_planner import LoadPlanner
@@ -28,13 +30,14 @@ class LoadManager:
         """Initialize the load manager."""
         self.config_context = config_context
 
-    def dispatch_load(self):
+    def dispatch_load(self) -> PlanResult:
+        """Plan and run every configured feed; return each feed's LoadResult."""
         dispatcher = LoadDispatcher(self.config_context)
 
         planner = LoadPlanner()
         plan = planner.build_plan(self.__generate_manifest_collection())
         self.__log_execution_tree(plan)
-        dispatcher.dispatch_plan(plan)
+        return dispatcher.dispatch_plan(plan)
 
     def __log_execution_tree(self, plan: object) -> None:
         """Write the plan's execution tree to the run log, one record per line."""

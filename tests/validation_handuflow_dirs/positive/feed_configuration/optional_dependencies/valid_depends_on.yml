@@ -18,7 +18,7 @@ target:
   catalog:
   namespace:
     - "demo"
-  name: "employee_target"
+  name: "employee_target_valid_depends_on"
   format: "delta"
 
 feed_specs:

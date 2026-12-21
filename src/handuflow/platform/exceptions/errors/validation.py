@@ -219,8 +219,23 @@ class ValidationErrors:
     FEED_META_LOAD_DETAILS_TYPE_INVALID = ErrorDefinition(
         code="HF-VALIDATION-032",
         message=(
-            "load_details.type must be FULL_LOAD; APPEND_LOAD, "
-            "INCREMENTAL_CDC and SCD_TYPE_2 are not implemented yet."
+            "load_details.type must be FULL_LOAD, APPEND_LOAD, INCREMENTAL_CDC or SCD_TYPE_2."
+        ),
+    )
+
+    LOAD_TYPE_REQUIRES_DELTA = ErrorDefinition(
+        code="HF-VALIDATION-103",
+        message=(
+            "APPEND_LOAD, INCREMENTAL_CDC and SCD_TYPE_2 need source.format and "
+            "target.format to be delta."
+        ),
+    )
+
+    LOAD_TYPE_CUSTOM_SELECTION_UNSUPPORTED = ErrorDefinition(
+        code="HF-VALIDATION-104",
+        message=(
+            "feed_specs.custom_selection.enabled cannot be true for APPEND_LOAD, "
+            "INCREMENTAL_CDC or SCD_TYPE_2."
         ),
     )
 
@@ -256,6 +271,11 @@ class ValidationErrors:
     TARGET_FIELD_MISSING = ErrorDefinition(
         code="HF-VALIDATION-038",
         message="A mandatory target field is missing or blank.",
+    )
+
+    TARGET_WRITTEN_BY_SEVERAL_FEEDS = ErrorDefinition(
+        code="HF-VALIDATION-105",
+        message="Each target table must be written by only one feed; several feeds name it.",
     )
 
     # ---------------------------------------------------------
@@ -294,7 +314,10 @@ class ValidationErrors:
 
     FEED_SPECS_OPTIMIZE_WHERE_INVALID = ErrorDefinition(
         code="HF-VALIDATION-045",
-        message="feed_specs.optimize_command.where must be a non-empty mapping of column names to values.",
+        message=(
+            "feed_specs.optimize_command.where must be a non-empty mapping of column names "
+            "to values."
+        ),
     )
 
     FEED_SPECS_ZORDER_BY_INVALID = ErrorDefinition(
@@ -314,7 +337,9 @@ class ValidationErrors:
 
     FEED_SPECS_CUSTOM_SELECTION_SQL_FILE_MISSING = ErrorDefinition(
         code="HF-VALIDATION-049",
-        message="feed_specs.custom_selection.sql_file is mandatory when custom selection is enabled.",
+        message=(
+            "feed_specs.custom_selection.sql_file is mandatory when custom selection is enabled."
+        ),
     )
 
     FEED_SPECS_ENFORCE_SCHEMA_INVALID = ErrorDefinition(

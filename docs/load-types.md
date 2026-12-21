@@ -261,3 +261,55 @@ ALTER TABLE <source> SET TBLPROPERTIES (delta.enableChangeDataFeed = true)
 Change data is only recorded from that point on. A target can only be loaded
 incrementally from versions after the change feed was enabled. Otherwise the load stops
 with `CHANGE_FEED_UNAVAILABLE`; drop the target to start again with an initial load.
+
+## Reference
+
+### Table properties
+
+| Property | Set on | Meaning |
+|---|---|---|
+| `handuflow.loadType` | target | Load type that manages the target |
+| `handuflow.sourceVersion` | target | Source version `V` the target holds (`L` for the next run) |
+| `handuflow.sourceTableId` | target | Delta table id of the source. If it changes, the source was recreated: `FULL_LOAD` reloads, the other load types fail with `SOURCE_VERSION_REGRESSED`. |
+
+An initial load creates the target with these properties in the same commit as its
+data. Later loads set them in one `ALTER TABLE` commit right after the data commit.
+
+### APPEND_LOAD re-runs when the source moved on
+
+The `__x_source_version` check above also covers a re-run that pins a newer `V` than
+the attempt that stopped. Let `M` be the highest `__x_source_version` above `L` in the
+target. That attempt appended every insert up to `M`, so the re-run reads the changes
+after `M` instead of after `L`. With an unchanged source (`M = V`) nothing is appended,
+as described above; otherwise only the later inserts are appended.
+
+### LoadResult
+
+| Field | Meaning |
+|---|---|
+| `records_read` | Rows read from the source: the snapshot (initial load and `FULL_LOAD`), the change feed rows, or both snapshots (snapshot comparison) |
+| `records_inserted`, `records_updated`, `records_deleted` | What the target commit did. For `SCD_TYPE_2`, `records_updated` counts versions closed because their key changed, and `records_deleted` versions closed because their key was deleted |
+| `records_written` | Rows written to the target: inserted plus updated |
+| `source_version` | The pinned source version `V` (`-1` for a `FULL_LOAD` source without a Delta version) |
+| `target_version` | The target's Delta version after the load and its maintenance |
+| `load_mode` | `INITIAL`, `INCREMENTAL`, `SNAPSHOT_COMPARISON`, `RELOAD` (`FULL_LOAD`) or `UNCHANGED` |
+
+### Error codes
+
+| Error | Code |
+|---|---|
+| `SOURCE_VERSION_REGRESSED` | `HF-LOAD-010` |
+| `CHANGE_FEED_NOT_ENABLED` | `HF-LOAD-011` |
+| `CHANGE_FEED_UNAVAILABLE` | `HF-LOAD-012` |
+| `LOAD_TYPE_MISMATCH` | `HF-LOAD-013` |
+| `TARGET_NOT_MANAGED` | `HF-LOAD-014` |
+| `RESERVED_COLUMN` | `HF-LOAD-015` |
+| `KEY_COLUMN_MISSING` | `HF-LOAD-016` |
+| `NULL_KEY` | `HF-LOAD-017` |
+| `DUPLICATE_KEY` | `HF-LOAD-018` |
+| `SCHEMA_CHANGE_INCOMPATIBLE` | `HF-LOAD-019` |
+| `CUSTOM_SELECTION_NOT_SUPPORTED` (custom selection enabled on a change-feed load type that skipped validation) | `HF-LOAD-020` |
+
+The validation errors are `LOAD_TYPE_REQUIRES_DELTA` (`HF-VALIDATION-103`),
+`LOAD_TYPE_CUSTOM_SELECTION_UNSUPPORTED` (`HF-VALIDATION-104`) and
+`TARGET_WRITTEN_BY_SEVERAL_FEEDS` (`HF-VALIDATION-105`).

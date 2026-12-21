@@ -53,6 +53,9 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
     ) -> ValidationResult:
         """Validate source and target in all feed configuration YAML files."""
 
+        # Target table -> the feed file that writes it, for the cross-feed check.
+        targets: dict[tuple[str | None, tuple[str, ...], str], StoragePath] = {}
+
         return self._run_feed_configuration_validation(
             configuration_context,
             scope_label="source and target",
@@ -60,7 +63,12 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
             unexpected_error_message=(
                 "Unexpected error during source and target validation."
             ),
-            validate_file=self.__validate_file,
+            validate_file=lambda provider, yml_file, logger: self.__validate_file(
+                provider,
+                yml_file,
+                logger,
+                targets,
+            ),
         )
 
     def __validate_file(
@@ -68,6 +76,7 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
         provider: StorageProvider,
         yml_file: StoragePath,
         logger: logging.Logger,
+        targets: dict[tuple[str | None, tuple[str, ...], str], StoragePath],
     ) -> None:
         """Validate source and target in one YAML file."""
 
@@ -93,10 +102,52 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
                 logger,
             )
 
+        self.__validate_target_has_one_feed(
+            data["target"],
+            yml_file,
+            logger,
+            targets,
+        )
+
         logger.info(
             "Source and target are valid: %s",
             yml_file.uri,
         )
+
+    def __validate_target_has_one_feed(
+        self,
+        target: dict[str, Any],
+        yml_file: StoragePath,
+        logger: logging.Logger,
+        targets: dict[tuple[str | None, tuple[str, ...], str], StoragePath],
+    ) -> None:
+        """Reject a target table that another feed file already writes.
+
+        Tables are compared by catalog, namespace and name, ignoring case and
+        surrounding blanks, as Spark resolves them.
+        """
+
+        catalog = normalize_catalog(target.get("catalog"))
+        identity = (
+            catalog.lower() if catalog is not None else None,
+            tuple(part.lower() for part in normalize_namespace(target.get("namespace"))),
+            str(target.get("name")).strip().lower(),
+        )
+        existing = targets.get(identity)
+
+        if existing is not None:
+            logger.warning(
+                "Target table %s is written by both %s and %s",
+                ".".join(part for part in (identity[0], *identity[1], identity[2]) if part),
+                existing.uri,
+                yml_file.uri,
+            )
+
+            self._raise_validation_error(
+                ValidationErrors.TARGET_WRITTEN_BY_SEVERAL_FEEDS,
+            )
+
+        targets[identity] = yml_file
 
     def __validate_section(
         self,

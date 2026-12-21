@@ -1,134 +1,170 @@
-"""Full load strategy."""
+"""Full load strategy: the target is an exact copy of the source."""
 
 from __future__ import annotations
 
 from datetime import datetime
 
-from .base import LoadStrategy
-from ..dataclass.load_result import LoadResult
-from ..dataclass.load_manifest import LoadManifest
-from ...platform.configurator import ConfigurationContext
-
-
 from pyspark.sql import functions as F
-from pyspark.sql import DataFrame
+
+from ...platform.configurator import ConfigurationContext
+from ...platform.exceptions import DataFlowError, LoadErrors
+from ..dataclass.load_manifest import LoadManifest
+from ..dataclass.load_result import LoadResult
+from .base import (
+    LOAD_TYPE_PROPERTY,
+    MODE_INITIAL,
+    MODE_RELOAD,
+    MODE_UNCHANGED,
+    SOURCE_TABLE_ID_PROPERTY,
+    SOURCE_VERSION_PROPERTY,
+    LoadStrategy,
+    TableState,
+    load_timestamp,
+)
 
 
 class FullLoadStrategy(LoadStrategy):
-    """Strategy for performing a full load."""
+    """Replace the target, data and schema, with the source whenever its version changed."""
+
+    LOAD_TYPE = "FULL_LOAD"
 
     def __init__(
         self, load_manifest: LoadManifest, configuration_context: ConfigurationContext
     ) -> None:
-        super().__init__(
-            load_manifest=load_manifest, configuration_context=configuration_context
-        )
-        self.load_manifest = load_manifest
-        self.transfer_config = self._generate_transfer_config(
-            self.load_manifest.source_address, self.load_manifest.target_address
-        )
-
-        self.__load_type = "FULL_LOAD"
-
-    def add_staging_metadata(self, df: DataFrame, run_id: str) -> DataFrame:
-        """Add HanduFLOW enterprise staging metadata columns to a DataFrame."""
-
-        return (
-            df.withColumn("__x_run_id", F.lit(run_id))
-            .withColumn(
-                "__x_row_hash",
-                F.sha2(
-                    F.to_json(
-                        F.struct(*[F.col(column_name) for column_name in df.columns])
-                    ),
-                    256,
-                ),
-            )
-            .withColumn("__x_load_type", F.lit(self.__load_type))
-            .withColumn("__x_ingestion_date", F.current_timestamp())
-        )
-
-    def _build_staging_layer(self) -> str:
-        super()._build_staging_layer()
-        staging_table_name = self.transfer_config.staging_layer_identifier
-        raw_incoming_df = self.transfer_config.source_data_frame
-        decorated_incoming_df = self.add_staging_metadata(
-            df=raw_incoming_df, run_id=self.configuration_context.run_id
-        )
-
-        self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
-            f"DROP TABLE IF EXISTS {staging_table_name};"
-        )
-        decorated_incoming_df.write.format("delta").mode("overwrite").saveAsTable(
-            staging_table_name
-        )
-
-        return staging_table_name
+        super().__init__(load_manifest=load_manifest, configuration_context=configuration_context)
 
     def execute(self) -> LoadResult:
-        """Replace the target, data and schema, with the source dataset."""
+        """Run the standard load sequence with an overwrite of the target."""
 
         started_at = datetime.now()
+        load_time = load_timestamp()
         logger = self.configuration_context.logging.logger
-        feed_id = self.load_manifest.feed_meta.unique_identifier
-
-        if not self.transfer_config.is_source_changed:
-            logger.info("Feed %s: the source is unchanged, the target is not reloaded.", feed_id)
-            return LoadResult(
-                success=True,
-                load_type=self.__load_type,
-                started_at=started_at,
-                completed_at=datetime.now(),
-            )
+        source = self.load_manifest.source_address
+        target = self.load_manifest.target_address
 
         self._check_vacuum_retention()
-        incoming_table_name = self._build_staging_layer()
-        target_table = self._target_prep()
+
+        # 1. Pin the source version; every read of the source uses it.
+        source_version = self._read_delta_version(source)
+        source_df = self._generate_source_data_frame(source_version)
+        source_table_id = self._source_table_id() if source_version >= 0 else None
+
+        # 2. and 3. The last loaded version, and the preconditions.
+        target_state = self._describe_table(target)
+        if target_state is not None and target_state.load_type not in (None, self.LOAD_TYPE):
+            raise DataFlowError(
+                LoadErrors.LOAD_TYPE_MISMATCH,
+                feed=self.feed_id,
+                target=target.table_identifier,
+                target_load_type=target_state.load_type,
+                load_type=self.LOAD_TYPE,
+            )
+        business_columns = list(source_df.columns)
+        self._check_reserved_columns(business_columns)
+
+        # 4. Decide what to do.
+        mode = self._decide(target_state, source_version, source_table_id)
+        if mode == MODE_UNCHANGED:
+            logger.info(
+                "Feed %s: the source is unchanged, the target is not reloaded.", self.feed_id
+            )
+            return self._result(
+                started_at,
+                mode=mode,
+                source_version=source_version,
+                target_version=self._read_delta_version(target),
+            )
+
+        # 5. Write the staging table.
+        staged = self._write_staging(
+            self._add_metadata(
+                source_df,
+                business_columns,
+                load_time,
+                F.lit(source_version if source_version >= 0 else None),
+            )
+        )
+        records = staged.count()
+
+        # 6. Load the target from staging in one commit: data, schema and partitioning.
+        self._target_prep()
         logger.info(
             "Feed %s: full load of %s into %s.",
-            feed_id,
-            self.load_manifest.source_address.table_identifier,
-            target_table.table_identifier,
+            self.feed_id,
+            source.table_identifier,
+            target.table_identifier,
         )
-        incoming_df = self.spark_session.table(incoming_table_name)
-        records = incoming_df.count()
-
-        # A full load replaces the target including its schema and partitioning.
-        writer = (
-            incoming_df.write.format("delta")
-            .mode("overwrite")
-            .option("overwriteSchema", "true")
-        )
+        writer = staged.write.format("delta").mode("overwrite").option("overwriteSchema", "true")
         partition_columns = self.load_manifest.feed_specs.partition_columns
         if partition_columns:
             writer = writer.partitionBy(*partition_columns)
-        writer.saveAsTable(target_table.table_identifier)
+        writer.saveAsTable(target.table_identifier)
 
-        self._set_table_property(
-            target_table, "handuflow.loadType", self.__load_type
-        )
+        # 7. Record progress.
+        properties = {
+            LOAD_TYPE_PROPERTY: self.LOAD_TYPE,
+            SOURCE_VERSION_PROPERTY: str(source_version),
+        }
+        if source_table_id is not None:
+            properties[SOURCE_TABLE_ID_PROPERTY] = source_table_id
+        self._set_table_properties(target, properties)
 
-        self._optimize_table(target_table)
-        self._enforce_vacuum_on_table(target_table)
+        # 8. Maintain.
+        self._optimize_table(target)
+        self._enforce_vacuum_on_table(target)
 
-        # Recorded last: if OPTIMIZE or VACUUM fails, the source still looks changed
-        # on the next run, so the load and its maintenance are retried.
-        self._set_table_property(
-            target_table,
-            "handuflow.sourceVersion",
-            str(self.transfer_config.source_version),
-        )
-
-        completed_at = datetime.now()
         logger.info(
-            "Feed %s: %d rows written to %s.", feed_id, records, target_table.table_identifier
+            "Feed %s: %d rows written to %s.", self.feed_id, records, target.table_identifier
         )
-        return LoadResult(
-            success=True,
-            load_type=self.__load_type,
-            started_at=started_at,
-            completed_at=completed_at,
-            records_read=records,
-            records_written=records,
-            records_inserted=records,
+        return self._result(
+            started_at,
+            mode=mode,
+            source_version=source_version,
+            target_version=self._read_delta_version(target),
+            read=records,
+            inserted=records,
+            written=records,
         )
+
+    def _decide(
+        self,
+        target_state: TableState | None,
+        source_version: int,
+        source_table_id: str | None,
+    ) -> str:
+        """INITIAL, RELOAD or UNCHANGED; SOURCE_VERSION_REGRESSED when the source went back."""
+
+        if target_state is None:
+            return MODE_INITIAL
+        last_version = target_state.source_version
+        if last_version is None:
+            return MODE_INITIAL
+        if source_version < 0:
+            # A source without a Delta version cannot be compared: always reload.
+            return MODE_RELOAD
+        if last_version > source_version:
+            raise DataFlowError(
+                LoadErrors.SOURCE_VERSION_REGRESSED,
+                feed=self.feed_id,
+                source=self.load_manifest.source_address.table_identifier,
+                source_version=source_version,
+                last_loaded_version=last_version,
+            )
+        recorded_id = target_state.source_table_id
+        if (
+            recorded_id is not None
+            and source_table_id is not None
+            and recorded_id != source_table_id
+        ):
+            # The source was recreated: its versions say nothing about the target.
+            return MODE_RELOAD
+        if last_version == source_version:
+            return MODE_UNCHANGED
+        return MODE_RELOAD
+
+    def _source_table_id(self) -> str | None:
+        try:
+            state = self._describe_table(self.load_manifest.source_address)
+        except Exception:  # noqa: BLE001 - the id is only an extra safety check
+            return None
+        return state.table_id if state is not None else None
