@@ -47,3 +47,8 @@ class LoadErrors:
         code="HF-LOAD-008",
         message="VACUUM of the target table failed.",
     )
+
+    SOURCE_UNREADABLE = ErrorDefinition(
+        code="HF-LOAD-009",
+        message="The source table of the feed could not be read.",
+    )

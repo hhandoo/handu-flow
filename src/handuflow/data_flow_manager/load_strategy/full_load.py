@@ -105,16 +105,19 @@ class FullLoadStrategy(LoadStrategy):
         writer.saveAsTable(target_table.table_identifier)
 
         self._set_table_property(
-            target_table,
-            "handuflow.sourceVersion",
-            str(self.transfer_config.source_version),
-        )
-        self._set_table_property(
             target_table, "handuflow.loadType", self.__load_type
         )
 
         self._optimize_table(target_table)
         self._enforce_vacuum_on_table(target_table)
+
+        # Recorded last: if OPTIMIZE or VACUUM fails, the source still looks changed
+        # on the next run, so the load and its maintenance are retried.
+        self._set_table_property(
+            target_table,
+            "handuflow.sourceVersion",
+            str(self.transfer_config.source_version),
+        )
 
         completed_at = datetime.now()
         logger.info(

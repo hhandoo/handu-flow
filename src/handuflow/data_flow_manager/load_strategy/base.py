@@ -28,6 +28,9 @@ MIN_VACUUM_RETENTION_HOURS = 168
 # Windows drive letter is not taken for a scheme).
 _URI_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+:")
 
+# Spark error conditions that mean the source table, or its namespace, does not exist.
+_NOT_FOUND_CONDITIONS = ("TABLE_OR_VIEW_NOT_FOUND", "SCHEMA_NOT_FOUND")
+
 
 class LoadStrategy(ABC):
     """Abstract base class for all load strategies."""
@@ -120,14 +123,21 @@ class LoadStrategy(ABC):
         return source_df
 
     def _read_source_table(self) -> DataFrame:
-        """Return the source table, or raise SOURCE_NOT_FOUND when it does not exist."""
+        """Return the source table.
+
+        Raises SOURCE_NOT_FOUND when the table (or its namespace) does not exist,
+        and SOURCE_UNREADABLE for any other analysis error (permissions, a broken
+        view definition, a catalog failure), so a missing table is never misreported.
+        """
 
         source_address = self.load_manifest.source_address
         try:
             return self.spark_session.table(source_address.table_identifier)
         except AnalysisException as error:
+            condition = error.getCondition() or ""
+            not_found = condition.startswith(_NOT_FOUND_CONDITIONS)
             raise DataFlowError(
-                LoadErrors.SOURCE_NOT_FOUND,
+                LoadErrors.SOURCE_NOT_FOUND if not_found else LoadErrors.SOURCE_UNREADABLE,
                 cause=error,
                 feed=self.load_manifest.feed_meta.unique_identifier,
                 source=source_address.table_identifier,
