@@ -1,6 +1,8 @@
 """Base class for HanduFLOW load strategies."""
 
 from __future__ import annotations
+import os
+import re
 from typing import Any
 from abc import ABC, abstractmethod
 from ..dataclass.load_manifest import LoadManifest
@@ -8,11 +10,26 @@ from ..dataclass.transfer_config import TransferConfig
 from ..dataclass.load_result import LoadResult
 from ...dataclasses.address import Address
 from ..dataclass.enforce_schema import EnforceSchema
+from pyspark.errors import AnalysisException
 from pyspark.sql import DataFrame
 from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
 from pyspark.sql.types import StructType
 from ...platform.configurator import ConfigurationContext
+from ...platform.exceptions import DataFlowError, LoadErrors
+from ...platform.storage.path import StoragePath
+from ...platform.storage.providers.local import LocalStorageProvider
 from delta.tables import DeltaTable
+
+# Delta's default minimum VACUUM retention (delta.deletedFileRetentionDuration).
+MIN_VACUUM_RETENTION_HOURS = 168
+
+# A URI such as s3://bucket/x.sql or dbfs:/x.sql (two letters at least, so a
+# Windows drive letter is not taken for a scheme).
+_URI_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+:")
+
+# Spark error conditions that mean the source table, or its namespace, does not exist.
+_NOT_FOUND_CONDITIONS = ("TABLE_OR_VIEW_NOT_FOUND", "SCHEMA_NOT_FOUND")
 
 
 class LoadStrategy(ABC):
@@ -87,36 +104,129 @@ class LoadStrategy(ABC):
         }
 
     def _generate_source_data_frame(self) -> DataFrame:
-        """Generate a DataFrame from the source address."""
+        """Generate the DataFrame of rows to load.
+
+        Without custom selection this is the source table; with it, the result
+        of the feed's custom selection SQL. A configured enforce_schema is then
+        applied in both cases.
+        """
         custom_selection = self.load_manifest.feed_specs.custom_selection
         if custom_selection is None or not custom_selection.enabled:
-            return self.spark_session.table(
-                self.load_manifest.source_address.table_identifier
-            )
+            source_df = self._read_source_table()
+        else:
+            source_df = self._run_custom_selection(custom_selection.sql_file)
 
-        sql_file = custom_selection.sql_file
-        if sql_file is None:
-            raise ValueError("Custom selection SQL file must be configured.")
+        enforce_schema = self.load_manifest.feed_specs.enforce_schema
+        if enforce_schema is not None:
+            source_df = self._apply_enforce_schema(source_df, enforce_schema)
 
-        elif self.load_manifest.feed_specs.enforce_schema is not None:
-            schema_json = self._to_spark_schema_json(
-                self.load_manifest.feed_specs.enforce_schema
-            )
-            return self.spark_session.read.schema(
-                StructType.fromJson(schema_json)
-            ).table(self.load_manifest.source_address.table_identifier)
+        return source_df
 
-        return self.spark_session.table(
-            self.load_manifest.source_address.table_identifier
+    def _read_source_table(self) -> DataFrame:
+        """Return the source table.
+
+        Raises SOURCE_NOT_FOUND when the table (or its namespace) does not exist,
+        and SOURCE_UNREADABLE for any other analysis error (permissions, a broken
+        view definition, a catalog failure), so a missing table is never misreported.
+        """
+
+        source_address = self.load_manifest.source_address
+        try:
+            return self.spark_session.table(source_address.table_identifier)
+        except AnalysisException as error:
+            condition = error.getCondition() or ""
+            not_found = condition.startswith(_NOT_FOUND_CONDITIONS)
+            raise DataFlowError(
+                LoadErrors.SOURCE_NOT_FOUND if not_found else LoadErrors.SOURCE_UNREADABLE,
+                cause=error,
+                feed=self.load_manifest.feed_meta.unique_identifier,
+                source=source_address.table_identifier,
+            ) from error
+
+    def _resolve_sql_file(self, sql_file: str) -> StoragePath:
+        """Resolve a custom selection SQL file against the HanduFLOW directory.
+
+        An absolute path or a URI (``s3://...``, ``dbfs:/...``) is used as-is;
+        a relative path is relative to configuration_context.storage_path.
+        """
+
+        if os.path.isabs(sql_file) or _URI_SCHEME.match(sql_file):
+            return StoragePath(sql_file)
+
+        base = getattr(self.configuration_context, "storage_path", None)
+        if base is None:
+            return StoragePath(sql_file)
+        return StoragePath(f"{str(base).rstrip('/')}/{sql_file}")
+
+    def _read_sql_file(self, path: StoragePath) -> str:
+        """Read a SQL file through the configured storage provider."""
+
+        storage_manager = getattr(self.configuration_context, "storage_manager", None)
+        provider = (
+            storage_manager.provider if storage_manager is not None else LocalStorageProvider()
         )
+        return provider.read(path).decode("utf-8")
+
+    def _run_custom_selection(self, sql_file: str | None) -> DataFrame:
+        """Return the rows selected by the feed's custom selection SQL file."""
+
+        feed = self.load_manifest.feed_meta.unique_identifier
+        if sql_file is None or not sql_file.strip():
+            raise DataFlowError(LoadErrors.CUSTOM_SELECTION_SQL_FILE_MISSING, feed=feed)
+
+        path = self._resolve_sql_file(sql_file.strip())
+        try:
+            query = self._read_sql_file(path)
+        except Exception as error:
+            raise DataFlowError(
+                LoadErrors.CUSTOM_SELECTION_SQL_FILE_UNREADABLE,
+                cause=error,
+                feed=feed,
+                sql_file=path.uri,
+            ) from error
+
+        try:
+            return self.spark_session.sql(query)  # pyright: ignore[reportUnknownMemberType]
+        except Exception as error:
+            raise DataFlowError(
+                LoadErrors.CUSTOM_SELECTION_QUERY_FAILED,
+                cause=error,
+                feed=feed,
+                sql_file=path.uri,
+            ) from error
+
+    def _apply_enforce_schema(self, source_df: DataFrame, schema: EnforceSchema) -> DataFrame:
+        """Select the schema's fields, in its order, cast to the schema's types."""
+
+        struct = StructType.fromJson(self._to_spark_schema_json(schema))
+        columns = [
+            F.col(f"`{field.name.replace('`', '``')}`").cast(field.dataType).alias(field.name)
+            for field in struct.fields
+        ]
+        try:
+            return source_df.select(*columns)
+        except AnalysisException as error:
+            raise DataFlowError(
+                LoadErrors.ENFORCE_SCHEMA_MISMATCH,
+                cause=error,
+                feed=self.load_manifest.feed_meta.unique_identifier,
+                expected=[field.name for field in struct.fields],
+                found=source_df.columns,
+            ) from error
 
     def _detect_source_target_change(
         self,
         source_address: Address,
         target_address: Address,
+        source_version: int,
     ) -> bool:
-        """Detect if the source data has changed since the last load."""
-        source_version = self._read_delta_version(source_address)
+        """Detect if the source data has changed since the last load.
+
+        A source without a version (not Delta, or unreadable history) cannot be
+        compared, so it is always treated as changed.
+        """
+        if source_version == -1:
+            return True
 
         target_version = self._get_table_property(
             target_address, "handuflow.sourceVersion"
@@ -131,6 +241,7 @@ class LoadStrategy(ABC):
         self, source_address: Address, target_address: Address
     ) -> TransferConfig:
         """Perform any necessary activities before executing the load."""
+        source_version = self._read_delta_version(source_address)
         return TransferConfig(
             source_data_frame=self._generate_source_data_frame(),
             staging_layer_identifier=self.configuration_context.staging_layer.get_table_identifier(
@@ -138,8 +249,9 @@ class LoadStrategy(ABC):
                 target_address.name,
             ),
             is_source_changed=self._detect_source_target_change(
-                source_address, target_address
+                source_address, target_address, source_version
             ),
+            source_version=source_version,
         )
 
     @abstractmethod
@@ -147,8 +259,8 @@ class LoadStrategy(ABC):
         raise NotImplementedError
 
     def _target_prep(self) -> Address:
+        """Create the target namespace, in the target's catalog, if it is missing."""
 
-        print(self.load_manifest.target_address.namespace_identifier)
         self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
             f"CREATE SCHEMA IF NOT EXISTS {self.load_manifest.target_address.namespace_identifier};"
         )
@@ -162,12 +274,43 @@ class LoadStrategy(ABC):
         )
 
     def _enforce_vacuum_on_table(self, table_address: Address):
-        """Enforce the configured Delta vacuum retention on the target dataset."""
+        """Enforce the configured Delta vacuum retention on the target dataset.
+
+        Delta refuses a retention below its safety minimum (168 hours by
+        default) unless spark.databricks.delta.retentionDurationCheck.enabled
+        is switched off. That switch is session-wide, so turning it off here
+        would affect every other feed running on the same SparkSession. The
+        check is therefore left on: validation already rejects vacuum_hours
+        below 168, and execute() calls _check_vacuum_retention() before any
+        data is written. A VACUUM that Delta still refuses (for example a
+        table with a longer deletedFileRetentionDuration) raises VACUUM_FAILED.
+        """
         vacuum_hours = self.load_manifest.feed_meta.vacuum_hours
         table_identifier = table_address.table_identifier
-        self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
-            sqlQuery=f"VACUUM {table_identifier} RETAIN {vacuum_hours} HOURS"
-        )
+        try:
+            self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
+                sqlQuery=f"VACUUM {table_identifier} RETAIN {vacuum_hours} HOURS"
+            )
+        except Exception as error:
+            raise DataFlowError(
+                LoadErrors.VACUUM_FAILED,
+                cause=error,
+                feed=self.load_manifest.feed_meta.unique_identifier,
+                target=table_identifier,
+                vacuum_hours=vacuum_hours,
+            ) from error
+
+    def _check_vacuum_retention(self) -> None:
+        """Fail before loading when vacuum_hours is below Delta's safe minimum."""
+
+        vacuum_hours = self.load_manifest.feed_meta.vacuum_hours
+        if vacuum_hours < MIN_VACUUM_RETENTION_HOURS:
+            raise DataFlowError(
+                LoadErrors.VACUUM_RETENTION_TOO_SHORT,
+                feed=self.load_manifest.feed_meta.unique_identifier,
+                vacuum_hours=vacuum_hours,
+                minimum=MIN_VACUUM_RETENTION_HOURS,
+            )
 
     def _address_to_dataframe(self, table_address: Address) -> DataFrame:
         """Read source data from a catalog table."""
@@ -228,7 +371,15 @@ class LoadStrategy(ABC):
 
             command += f" ZORDER BY ({columns})"
 
-        self.spark_session.sql(command)  # pyright: ignore[reportUnknownMemberType]
+        try:
+            self.spark_session.sql(command)  # pyright: ignore[reportUnknownMemberType]
+        except Exception as error:
+            raise DataFlowError(
+                LoadErrors.OPTIMIZE_FAILED,
+                cause=error,
+                feed=self.load_manifest.feed_meta.unique_identifier,
+                target=table.table_identifier,
+            ) from error
 
     def _enforce_partitioning(self, table: Address) -> None:
         """Enforce the configured partitioning on a Delta table."""

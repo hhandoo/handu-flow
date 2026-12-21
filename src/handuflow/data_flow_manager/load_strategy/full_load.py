@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime
 
 from .base import LoadStrategy
+from ..dataclass.load_result import LoadResult
 from ..dataclass.load_manifest import LoadManifest
 from ...platform.configurator import ConfigurationContext
 
@@ -64,24 +65,70 @@ class FullLoadStrategy(LoadStrategy):
 
         return staging_table_name
 
-    def execute(self) -> Any:
-        """Replace the target with the source dataset."""
+    def execute(self) -> LoadResult:
+        """Replace the target, data and schema, with the source dataset."""
 
-        if self.transfer_config.is_source_changed:
-            source_version = self._read_delta_version(self.load_manifest.source_address)
-            incoming_table_name = self._build_staging_layer()
-            target_table = self._target_prep()
-            incoming_df = self.spark_session.table(incoming_table_name)
+        started_at = datetime.now()
+        logger = self.configuration_context.logging.logger
+        feed_id = self.load_manifest.feed_meta.unique_identifier
 
-            incoming_df.write.format("delta").mode("overwrite").saveAsTable(
-                target_table.table_identifier
+        if not self.transfer_config.is_source_changed:
+            logger.info("Feed %s: the source is unchanged, the target is not reloaded.", feed_id)
+            return LoadResult(
+                success=True,
+                load_type=self.__load_type,
+                started_at=started_at,
+                completed_at=datetime.now(),
             )
 
-            self._set_table_property(
-                target_table, "handuflow.sourceVersion", str(source_version)
-            )
-            self._set_table_property(
-                target_table, "handuflow.loadType", self.__load_type
-            )
-        else:
-            print("The source is unchanged")
+        self._check_vacuum_retention()
+        incoming_table_name = self._build_staging_layer()
+        target_table = self._target_prep()
+        logger.info(
+            "Feed %s: full load of %s into %s.",
+            feed_id,
+            self.load_manifest.source_address.table_identifier,
+            target_table.table_identifier,
+        )
+        incoming_df = self.spark_session.table(incoming_table_name)
+        records = incoming_df.count()
+
+        # A full load replaces the target including its schema and partitioning.
+        writer = (
+            incoming_df.write.format("delta")
+            .mode("overwrite")
+            .option("overwriteSchema", "true")
+        )
+        partition_columns = self.load_manifest.feed_specs.partition_columns
+        if partition_columns:
+            writer = writer.partitionBy(*partition_columns)
+        writer.saveAsTable(target_table.table_identifier)
+
+        self._set_table_property(
+            target_table, "handuflow.loadType", self.__load_type
+        )
+
+        self._optimize_table(target_table)
+        self._enforce_vacuum_on_table(target_table)
+
+        # Recorded last: if OPTIMIZE or VACUUM fails, the source still looks changed
+        # on the next run, so the load and its maintenance are retried.
+        self._set_table_property(
+            target_table,
+            "handuflow.sourceVersion",
+            str(self.transfer_config.source_version),
+        )
+
+        completed_at = datetime.now()
+        logger.info(
+            "Feed %s: %d rows written to %s.", feed_id, records, target_table.table_identifier
+        )
+        return LoadResult(
+            success=True,
+            load_type=self.__load_type,
+            started_at=started_at,
+            completed_at=completed_at,
+            records_read=records,
+            records_written=records,
+            records_inserted=records,
+        )

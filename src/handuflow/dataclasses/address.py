@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 
 
@@ -70,19 +72,33 @@ class Address:
 
     @property
     def namespace_str(self) -> str:
-        """Return the namespace as a dot-separated string."""
+        """Return a short identifier-safe token naming the namespace.
 
-        return "".join(
-            character
+        The token has a readable part (the namespace parts, lower-cased, with
+        every character that is not a letter or digit replaced by ``_`` and
+        the parts joined by ``_``) followed by a stable hash of the exact
+        catalog and namespace parts. The hash keeps the token unique, so
+        ``sales_eu`` and ``saleseu``, or ``(cur, eu)`` and ``cur_eu``, never
+        share a staging table. The token only contains ``[a-z0-9_]``.
+        """
+
+        readable = "_".join(
+            "".join(
+                character if character.isascii() and character.isalnum() else "_"
+                for character in part.lower()
+            )
             for part in self.namespace
-            for character in part
-            if character.isalnum()
         )
+        key = json.dumps([self.catalog, list(self.namespace)])
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:8]
+        return f"{readable}_{digest}"
 
     @property
     def namespace_identifier(self) -> str:
-        """Return the fully qualified table identifier."""
-        return ".".join(f"`{part}`" for part in self.namespace)
+        """Return the fully qualified namespace identifier, catalog included."""
+
+        names: tuple[str, ...] = self.identifier_names[:-1]
+        return ".".join(f"`{part}`" for part in names)
 
     @property
     def table_identifier(self) -> str:
