@@ -6,7 +6,7 @@ from .platform.storage import *
 from .platform.exceptions import *
 from .platform.logging import *
 from .platform.validation import *
-from .orchestrator import Orchestrator
+from .orchestrator import Orchestrator, RunResult, RunStage
 from .data_quality import DataQualityManager
 
 __all__ = [
@@ -27,6 +27,8 @@ __all__ = [
     "ValidationRunner",
     "ConfigurationContext",
     "Orchestrator",
+    "RunResult",
+    "RunStage",
     "DataQualityManager",
     "DataQualityError",
     "DataQualityErrors",
