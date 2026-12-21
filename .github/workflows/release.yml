@@ -98,7 +98,7 @@ jobs:
           test -f "dist/handu_flow-${VERSION}.tar.gz"
           test "$(ls dist | wc -l)" -eq 2
       - run: python -m twine check --strict dist/*
-      - run: python -m pytest -p no:cacheprovider -q tests/packaging
+      - run: python -m pytest -p no:cacheprovider -q --confcutdir=tests/packaging tests/packaging
       - name: Smoke test the wheel in a clean environment
         run: |
           python -m venv /tmp/wheel-env

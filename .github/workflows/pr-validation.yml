@@ -86,7 +86,7 @@ jobs:
       - name: Validate metadata
         run: python -m twine check --strict dist/*
       - name: Distribution contents
-        run: python -m pytest -p no:cacheprovider -q tests/packaging
+        run: python -m pytest -p no:cacheprovider -q --confcutdir=tests/packaging tests/packaging
       - name: Install the wheel in a clean environment and smoke test
         run: |
           python -m venv /tmp/wheel-env
