@@ -10,6 +10,8 @@ starting a release, rename `Unreleased` to the version and date.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-21
+
 First release under the name `handu-flow` (import package `handuflow`).
 
 ### Added
