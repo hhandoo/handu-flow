@@ -1,9 +1,9 @@
 site_name: handu-flow
 site_description: Configuration-driven Spark and Delta Lake load workflows
-site_url: https://github.com/hhandoo/handuflow
+site_url: https://github.com/hhandoo/handu-flow
 
-repo_url: https://github.com/hhandoo/handuflow
-repo_name: hhandoo/handuflow
+repo_url: https://github.com/hhandoo/handu-flow
+repo_name: hhandoo/handu-flow
 
 theme:
   name: material

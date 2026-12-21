@@ -3,8 +3,8 @@
 ## Set up
 
 ```bash
-git clone https://github.com/hhandoo/handuflow.git
-cd handuflow
+git clone https://github.com/hhandoo/handu-flow.git
+cd handu-flow
 git checkout dev
 python3.13 -m venv .venv
 source .venv/bin/activate

@@ -1,10 +1,10 @@
 # handu-flow
 
-[![CI](https://github.com/hhandoo/handuflow/actions/workflows/ci-dev.yml/badge.svg?branch=dev)](https://github.com/hhandoo/handuflow/actions/workflows/ci-dev.yml)
-[![Latest release](https://img.shields.io/github/v/release/hhandoo/handuflow?sort=semver)](https://github.com/hhandoo/handuflow/releases)
+[![CI](https://github.com/hhandoo/handu-flow/actions/workflows/ci-dev.yml/badge.svg?branch=dev)](https://github.com/hhandoo/handu-flow/actions/workflows/ci-dev.yml)
+[![Latest release](https://img.shields.io/github/v/release/hhandoo/handu-flow?sort=semver)](https://github.com/hhandoo/handu-flow/releases)
 [![PyPI](https://img.shields.io/pypi/v/handu-flow)](https://pypi.org/project/handu-flow/)
 [![Python](https://img.shields.io/pypi/pyversions/handu-flow)](https://pypi.org/project/handu-flow/)
-[![License: MIT](https://img.shields.io/github/license/hhandoo/handuflow)](LICENSE)
+[![License: MIT](https://img.shields.io/github/license/hhandoo/handu-flow)](LICENSE)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
 **handu-flow** is a configuration-driven framework for loading data between Spark tables,
@@ -320,4 +320,4 @@ MIT. See [LICENSE](LICENSE).
 
 ## Support
 
-Bugs and feature requests: [GitHub issues](https://github.com/hhandoo/handuflow/issues).
+Bugs and feature requests: [GitHub issues](https://github.com/hhandoo/handu-flow/issues).

@@ -46,7 +46,7 @@ These cannot be done from the repository and must be set up by a maintainer.
 3. **Register the Trusted Publisher on PyPI**
    (pypi.org → Account → Publishing → Add a new pending publisher):
    - PyPI project name: `handu-flow`
-   - Owner: `hhandoo`, repository: `handuflow`
+   - Owner: `hhandoo`, repository: `handu-flow`
    - Workflow: `release.yml`, environment: `pypi`
 4. Optional: enable **Private vulnerability reporting** (Settings → Code security) for
    [SECURITY.md](../SECURITY.md), and **Dependabot alerts**.

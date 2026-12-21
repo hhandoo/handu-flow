@@ -76,11 +76,11 @@ docs = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/hhandoo/handuflow"
-Repository = "https://github.com/hhandoo/handuflow"
-Documentation = "https://github.com/hhandoo/handuflow/tree/main/docs"
-Changelog = "https://github.com/hhandoo/handuflow/blob/main/CHANGELOG.md"
-Issues = "https://github.com/hhandoo/handuflow/issues"
+Homepage = "https://github.com/hhandoo/handu-flow"
+Repository = "https://github.com/hhandoo/handu-flow"
+Documentation = "https://github.com/hhandoo/handu-flow/tree/main/docs"
+Changelog = "https://github.com/hhandoo/handu-flow/blob/main/CHANGELOG.md"
+Issues = "https://github.com/hhandoo/handu-flow/issues"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

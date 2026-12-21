@@ -1,7 +1,7 @@
 # Security
 
 The security policy, including how to report a vulnerability, is in
-[SECURITY.md](https://github.com/hhandoo/handuflow/blob/main/SECURITY.md) at the root
+[SECURITY.md](https://github.com/hhandoo/handu-flow/blob/main/SECURITY.md) at the root
 of the repository.
 
 In short: report vulnerabilities privately through GitHub (**Security → Report a

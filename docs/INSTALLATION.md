@@ -37,7 +37,7 @@ Importing `handuflow` without PySpark fails with a message naming the `spark` ex
 
 ```bash
 pip install "dist/handu_flow-<version>-py3-none-any.whl[spark]"
-pip install "handu-flow[spark] @ git+https://github.com/hhandoo/handuflow@main"
+pip install "handu-flow[spark] @ git+https://github.com/hhandoo/handu-flow@main"
 ```
 
 ## Spark session

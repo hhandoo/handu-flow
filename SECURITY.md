@@ -13,7 +13,7 @@ Security fixes are released for the latest minor version of handu-flow.
 
 Please **do not** open a public issue. Report it privately through GitHub:
 **Security → Report a vulnerability** on
-[hhandoo/handuflow](https://github.com/hhandoo/handuflow/security/advisories/new).
+[hhandoo/handu-flow](https://github.com/hhandoo/handu-flow/security/advisories/new).
 
 Include what is affected, how to reproduce it and the impact you see. You can expect an
 acknowledgement within a few working days; fixes are released as a patch version and
