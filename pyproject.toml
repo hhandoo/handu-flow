@@ -7,55 +7,69 @@ requires = [
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "handuflow"
+name = "handu-flow"
 dynamic = ["version"]
-description = "Short description"
+description = "Configuration-driven Spark and Delta Lake load workflows: validated YAML feeds, data quality checks, dependency-ordered parallel loads and full, append, CDC and SCD Type 2 load types."
 readme = "README.md"
 requires-python = ">=3.13"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 
 authors = [
     { name = "Harsh Handoo", email = "handoo.harsh@gmail.com" }
 ]
 
 keywords = [
-    "workflow",
-    "automation",
-    "python",
-    "lakehouse",
-    "workflow",
-    "framework",
     "spark",
-    "SQL",
-    "sql",
-    "data-engineering",
-    "data",
-    "ETL",
-    "ELT",
+    "pyspark",
+    "delta-lake",
+    "lakehouse",
     "etl",
-    "elt"
+    "elt",
+    "data-engineering",
+    "data-quality",
+    "cdc",
+    "scd-type-2",
 ]
 
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.13",
+    "Topic :: Database",
+    "Topic :: Software Development :: Libraries :: Python Modules",
     "Typing :: Typed",
 ]
 
+# PySpark and Delta Lake are provided by managed Spark runtimes, so they are an
+# extra rather than a hard dependency: `pip install "handu-flow[spark]"` locally.
 dependencies = [
-    "pyyaml>=6",
+    "PyYAML>=6,<7",
 ]
 
 [project.optional-dependencies]
-dev = [
-    "pytest>=8"
+spark = [
+    "pyspark>=4.1,<5",
+    "delta-spark>=4.5,<5",
 ]
-
+test = [
+    "handu-flow[spark]",
+    "pytest>=8",
+    "openpyxl>=3.1",
+]
+dev = [
+    "handu-flow[test]",
+    "ruff>=0.15",
+    "mypy>=1.15",
+    "types-PyYAML",
+    "build>=1.2",
+    "twine>=6",
+    "bandit>=1.8",
+    "pip-audit>=2.9",
+]
 docs = [
     "mkdocs>=1.6",
     "mkdocs-material>=9",
@@ -64,14 +78,13 @@ docs = [
 [project.urls]
 Homepage = "https://github.com/hhandoo/handuflow"
 Repository = "https://github.com/hhandoo/handuflow"
-Documentation = "https://github.com/hhandoo/handuflow/blob/main/documentation/RUN.md"
+Documentation = "https://github.com/hhandoo/handuflow/tree/main/docs"
 Changelog = "https://github.com/hhandoo/handuflow/blob/main/CHANGELOG.md"
 Issues = "https://github.com/hhandoo/handuflow/issues"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
 include-package-data = true
-license-files = ["LICENSE"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -82,6 +95,9 @@ handuflow = ["py.typed"]
 [tool.setuptools_scm]
 version_file = "src/handuflow/_version.py"
 root = "."
+# Release versions come from tags (vMAJOR.MINOR.PATCH); untagged builds get a dev version.
+tag_regex = "^v(?P<version>\\d+\\.\\d+\\.\\d+)$"
+fallback_version = "0.0.0"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -90,6 +106,9 @@ addopts = [
     "--strict-config",
     "--strict-markers",
     "-ra",
+]
+markers = [
+    "packaging: checks of the built distributions (run after `python -m build`)",
 ]
 
 [tool.ruff]
@@ -105,12 +124,21 @@ select = [
     "UP",
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# Test data tables and banner comments are easier to read on one line.
+"tests/**" = ["E501"]
+
 [tool.ruff.format]
 quote-style = "double"
 
-[tool.pyright]
-include = ["src"]
-typeCheckingMode = "strict"
+[tool.mypy]
+python_version = "3.13"
+files = ["src/handuflow"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+
+[tool.bandit]
+exclude_dirs = ["tests", "examples"]
 
 [tool.coverage.run]
 branch = true

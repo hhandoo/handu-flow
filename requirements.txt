@@ -1,5 +1,6 @@
-# Runtime and test dependencies (the versions the test suite was run with).
-# Also needs Java 17 or 21 on PATH (or JAVA_HOME) for Spark.
+# The exact versions CI and the test suite were last verified with. For development,
+# `pip install -e ".[dev]"` is the supported route; this file pins a reproducible set.
+# Spark also needs Java 17 or 21.
 pyspark==4.3.0
 delta-spark==4.5.0
 PyYAML==6.0.5
