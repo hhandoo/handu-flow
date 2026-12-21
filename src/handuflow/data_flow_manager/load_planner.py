@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 
+from ..platform.exceptions import DataFlowError, PlanningErrors
 from .dataclass.load_manifest import LoadManifest
 from .dataclass.load_plan import LoadPlan, LoadWave
 
@@ -40,12 +41,11 @@ class LoadPlanner:
                         ready.append(child)
 
         if placed != len(by_id):
-            cyclic = sorted(
-                feed_id for feed_id, degree in indegree.items() if degree > 0
-            )
-            raise ValueError(
-                "Circular dependency detected in feed configuration: "
-                + ", ".join(cyclic)
+            unplaced = {feed_id for feed_id, degree in indegree.items() if degree > 0}
+            cyclic = self._feeds_in_cycles(unplaced, dependents)
+            raise DataFlowError(
+                PlanningErrors.CIRCULAR_DEPENDENCY,
+                feeds=", ".join(cyclic),
             )
 
         return LoadPlan(waves=waves)
@@ -63,7 +63,10 @@ class LoadPlanner:
         for manifest in manifests:
             feed_id = manifest.feed_meta.unique_identifier
             if feed_id in by_id:
-                raise ValueError(f"Duplicate unique_identifier: '{feed_id}'")
+                raise DataFlowError(
+                    PlanningErrors.DUPLICATE_UNIQUE_IDENTIFIER,
+                    unique_identifier=feed_id,
+                )
             by_id[feed_id] = manifest
         return by_id
 
@@ -87,11 +90,13 @@ class LoadPlanner:
             seen: set[str] = set()
             for dep in self._deps(manifest):
                 if dep not in by_id:
-                    raise ValueError(
-                        f"Feed '{feed_id}' depends_on unknown dependency '{dep}'."
+                    raise DataFlowError(
+                        PlanningErrors.UNKNOWN_DEPENDENCY,
+                        feed_id=feed_id,
+                        dependency=dep,
                     )
                 if dep == feed_id:
-                    raise ValueError(f"Feed '{feed_id}' cannot depend on itself.")
+                    raise DataFlowError(PlanningErrors.SELF_DEPENDENCY, feed_id=feed_id)
                 if dep in seen:
                     continue
                 seen.add(dep)
@@ -99,3 +104,28 @@ class LoadPlanner:
                 indegree[feed_id] += 1
 
         return dependents, indegree
+
+    @staticmethod
+    def _feeds_in_cycles(
+        unplaced: set[str],
+        dependents: dict[str, list[str]],
+    ) -> list[str]:
+        """Return the unplaced feeds that lie on a cycle, sorted.
+
+        Feeds that only depend on a cycle are unplaced too, but are not
+        part of it: a feed is on a cycle when it can reach itself.
+        """
+        in_cycle: list[str] = []
+        for start in sorted(unplaced):
+            stack = [child for child in dependents[start] if child in unplaced]
+            seen: set[str] = set()
+            while stack:
+                node = stack.pop()
+                if node == start:
+                    in_cycle.append(start)
+                    break
+                if node in seen:
+                    continue
+                seen.add(node)
+                stack.extend(child for child in dependents[node] if child in unplaced)
+        return in_cycle

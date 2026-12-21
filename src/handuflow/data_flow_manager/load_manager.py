@@ -4,10 +4,11 @@ from __future__ import annotations
 
 
 import yaml
-from pathlib import Path
+from collections.abc import Callable
 from typing import Any, cast
 from .dataclass.load_manifest import LoadManifest
 from ..platform.configurator import ConfigurationContext
+from ..platform.exceptions import DataFlowError, HanduflowError, ManifestErrors
 from ..platform.storage import StoragePath
 from .dataclass.feed_meta import FeedMeta
 from ..dataclasses.address import Address, normalize_catalog, normalize_namespace
@@ -32,8 +33,14 @@ class LoadManager:
 
         planner = LoadPlanner()
         plan = planner.build_plan(self.__generate_manifest_collection())
-        planner.print_execution_tree(plan)
+        self.__log_execution_tree(plan)
         dispatcher.dispatch_plan(plan)
+
+    def __log_execution_tree(self, plan: object) -> None:
+        """Write the plan's execution tree to the run log, one record per line."""
+        logger = self.config_context.logging.logger
+        for line in str(plan).splitlines():
+            logger.info(line)
 
     def __generate_manifest_collection(self) -> list[LoadManifest]:
         list_of_feed_ymls = self.config_context.list_of_feed_ymls
@@ -42,75 +49,86 @@ class LoadManager:
 
         for feed_yml in list_of_feed_ymls:
             current_feed_yml_dict = self.__read_yaml(feed_yml)
-            feed_meta_raw = current_feed_yml_dict["feed_meta"]
-            source_raw = current_feed_yml_dict["source"]
-            target_raw = current_feed_yml_dict["target"]
-            load_details_raw = current_feed_yml_dict["load_details"]
-            feed_specs_raw = current_feed_yml_dict["feed_specs"]
-
-            depends_on_raw: Any = feed_meta_raw.get("depends_on")
-            depends_on: list[str] = (
-                [str(dependency) for dependency in cast(list[object], depends_on_raw)]
-                if isinstance(depends_on_raw, list)
-                else []
-            )
-
-            print(source_raw)
-
-            feed_meta = FeedMeta(
-                unique_identifier=feed_meta_raw["unique_identifier"],
-                vacuum_hours=int(feed_meta_raw["vacuum_hours"]),
-                depends_on=depends_on,
-                pipeline=feed_meta_raw.get("pipeline"),
-            )
-
-            source_address = self.__parse_address(source_raw)
-            target_address = self.__parse_address(target_raw)
-
             load_manifest_list.append(
-                LoadManifest(
-                    feed_meta=feed_meta,
-                    source_address=source_address,
-                    target_address=target_address,
-                    load_type=load_details_raw["type"],
-                    feed_specs=self.__parse_feed_specs(feed_specs_raw),
-                )
+                self.__build_manifest(current_feed_yml_dict, _FeedFields(feed_yml.uri))
             )
 
         return load_manifest_list
 
+    def __build_manifest(
+        self, current_feed_yml_dict: dict[str, Any], fields: _FeedFields
+    ) -> LoadManifest:
+        feed_meta_raw = fields.mapping(current_feed_yml_dict, "feed_meta", "feed_meta")
+        source_raw = fields.mapping(current_feed_yml_dict, "source", "source")
+        target_raw = fields.mapping(current_feed_yml_dict, "target", "target")
+        load_details_raw = fields.mapping(current_feed_yml_dict, "load_details", "load_details")
+        feed_specs_raw = fields.mapping(current_feed_yml_dict, "feed_specs", "feed_specs")
+
+        depends_on_raw: Any = feed_meta_raw.get("depends_on")
+        depends_on: list[str] = (
+            [str(dependency) for dependency in cast(list[object], depends_on_raw)]
+            if isinstance(depends_on_raw, list)
+            else []
+        )
+
+        feed_meta = FeedMeta(
+            unique_identifier=fields.required(
+                feed_meta_raw, "unique_identifier", "feed_meta.unique_identifier"
+            ),
+            vacuum_hours=fields.integer(feed_meta_raw, "vacuum_hours", "feed_meta.vacuum_hours"),
+            depends_on=depends_on,
+            pipeline=feed_meta_raw.get("pipeline"),
+        )
+
+        return LoadManifest(
+            feed_meta=feed_meta,
+            source_address=self.__parse_address(source_raw, "source", fields),
+            target_address=self.__parse_address(target_raw, "target", fields),
+            load_type=fields.required(load_details_raw, "type", "load_details.type"),
+            feed_specs=self.__parse_feed_specs(feed_specs_raw, fields),
+        )
+
     @staticmethod
-    def __parse_address(address_raw: dict[str, Any]) -> Address:
+    def __parse_address(
+        address_raw: dict[str, Any], section: str, fields: _FeedFields
+    ) -> Address:
         """Build an Address the way validation reads it.
 
         catalog is optional; namespace is a list of names, and a single
         string is a one-part namespace (never split into characters).
         """
+        catalog_raw = address_raw.get("catalog")
+        namespace_raw = fields.required(address_raw, "namespace", f"{section}.namespace")
         return Address(
-            catalog=normalize_catalog(address_raw.get("catalog")),
-            namespace=normalize_namespace(address_raw["namespace"]),
-            name=address_raw["name"],
-            format=address_raw["format"],
+            catalog=fields.convert(normalize_catalog, catalog_raw, f"{section}.catalog"),
+            namespace=fields.convert(normalize_namespace, namespace_raw, f"{section}.namespace"),
+            name=fields.required(address_raw, "name", f"{section}.name"),
+            format=fields.required(address_raw, "format", f"{section}.format"),
         )
 
-    def __parse_feed_specs(self, feed_specs_raw: dict[str, Any]) -> FeedSpecs:
+    def __parse_feed_specs(
+        self, feed_specs_raw: dict[str, Any], fields: _FeedFields
+    ) -> FeedSpecs:
         optimize_command = None
-        if "optimize_command" in feed_specs_raw:
-            optimize_command = self.__parse_optimize_command(
-                feed_specs_raw["optimize_command"]
-            )
+        optimize_command_raw = fields.optional_mapping(
+            feed_specs_raw, "optimize_command", "feed_specs.optimize_command"
+        )
+        if optimize_command_raw is not None:
+            optimize_command = self.__parse_optimize_command(optimize_command_raw)
 
         custom_selection = None
-        if "custom_selection" in feed_specs_raw:
-            custom_selection = self.__parse_custom_selection(
-                feed_specs_raw["custom_selection"]
-            )
+        custom_selection_raw = fields.optional_mapping(
+            feed_specs_raw, "custom_selection", "feed_specs.custom_selection"
+        )
+        if custom_selection_raw is not None:
+            custom_selection = self.__parse_custom_selection(custom_selection_raw)
 
         enforce_schema = None
-        if "enforce_schema" in feed_specs_raw:
-            enforce_schema = self.__parse_enforce_schema(
-                feed_specs_raw["enforce_schema"]
-            )
+        enforce_schema_raw = fields.optional_mapping(
+            feed_specs_raw, "enforce_schema", "feed_specs.enforce_schema"
+        )
+        if enforce_schema_raw is not None:
+            enforce_schema = self.__parse_enforce_schema(enforce_schema_raw, fields)
 
         return FeedSpecs(
             primary_key=feed_specs_raw.get("primary_key"),
@@ -147,30 +165,105 @@ class LoadManager:
         )
 
     @staticmethod
-    def __parse_enforce_schema(enforce_schema_raw: dict[str, Any]) -> EnforceSchema:
-        fields_raw: list[Any] = enforce_schema_raw.get("fields") or []
+    def __parse_enforce_schema(
+        enforce_schema_raw: dict[str, Any], fields: _FeedFields
+    ) -> EnforceSchema:
+        fields_raw: Any = enforce_schema_raw.get("fields") or []
+        if not isinstance(fields_raw, list):
+            raise fields.invalid("feed_specs.enforce_schema.fields", "must be a list of fields")
 
-        fields = [
-            SchemaField(
-                name=cast(dict[str, Any], field_raw)["name"],
-                type=cast(dict[str, Any], field_raw)["type"],
-                nullable=cast(dict[str, Any], field_raw).get("nullable", True),
-                metadata=cast(dict[str, Any], field_raw).get("metadata") or {},
+        schema_fields: list[SchemaField] = []
+        for index, field_raw in enumerate(cast(list[Any], fields_raw)):
+            if not isinstance(field_raw, dict):
+                continue
+            field_dict = cast(dict[str, Any], field_raw)
+            path = f"feed_specs.enforce_schema.fields[{index}]"
+            schema_fields.append(
+                SchemaField(
+                    name=fields.required(field_dict, "name", f"{path}.name"),
+                    type=fields.required(field_dict, "type", f"{path}.type"),
+                    nullable=field_dict.get("nullable", True),
+                    metadata=field_dict.get("metadata") or {},
+                )
             )
-            for field_raw in fields_raw
-            if isinstance(field_raw, dict)
-        ]
 
         return EnforceSchema(
-            type=enforce_schema_raw["type"],
-            fields=fields,
+            type=fields.required(enforce_schema_raw, "type", "feed_specs.enforce_schema.type"),
+            fields=schema_fields,
         )
 
     def __read_yaml(self, file_path: StoragePath) -> dict[str, Any]:
-        """Read a YAML file and return its contents."""
-        path = Path(file_path.uri)
+        """Read a feed YAML file through the configured storage provider."""
+        try:
+            raw = self.config_context.storage_manager.provider.read(file_path)
+            data: Any = yaml.safe_load(raw.decode("utf-8"))
+        except HanduflowError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - any read or parse failure
+            raise DataFlowError(
+                ManifestErrors.FEED_READ_ERROR,
+                cause=exc,
+                file=file_path.uri,
+                reason=str(exc),
+            ) from exc
 
-        with path.open("r", encoding="utf-8") as file:
-            data: dict[str, Any] = yaml.safe_load(file) or {}
+        if not isinstance(data, dict):
+            raise DataFlowError(ManifestErrors.INVALID_FEED_DOCUMENT, file=file_path.uri)
 
-        return data
+        return cast(dict[str, Any], data)
+
+
+class _FeedFields:
+    """Read the values of one feed file, naming the field and file when one is wrong."""
+
+    def __init__(self, file: str) -> None:
+        self.file = file
+
+    def required(self, parent: dict[str, Any], key: str, path: str) -> Any:
+        """Return a value that must be present and not null."""
+        value = parent.get(key)
+        if value is None:
+            raise DataFlowError(ManifestErrors.MISSING_FEED_FIELD, file=self.file, field=path)
+        return value
+
+    def mapping(self, parent: dict[str, Any], key: str, path: str) -> dict[str, Any]:
+        """Return a section that must be present and be a mapping."""
+        value = self.required(parent, key, path)
+        if not isinstance(value, dict):
+            raise DataFlowError(ManifestErrors.INVALID_FEED_SECTION, file=self.file, field=path)
+        return cast(dict[str, Any], value)
+
+    def optional_mapping(
+        self, parent: dict[str, Any], key: str, path: str
+    ) -> dict[str, Any] | None:
+        """Return an optional section, or None when it is missing or null."""
+        if parent.get(key) is None:
+            return None
+        return self.mapping(parent, key, path)
+
+    def integer(self, parent: dict[str, Any], key: str, path: str) -> int:
+        """Return a value that must be present and be a whole number."""
+        value = self.required(parent, key, path)
+        try:
+            return int(value)
+        except (TypeError, ValueError) as exc:
+            raise self.invalid(path, f"{value!r} is not a whole number", cause=exc) from exc
+
+    def convert[T](self, converter: Callable[[Any], T], value: Any, path: str) -> T:
+        """Apply a normalizer that raises ValueError, naming the field when it does."""
+        try:
+            return converter(value)
+        except ValueError as exc:
+            raise self.invalid(path, str(exc), cause=exc) from exc
+
+    def invalid(
+        self, path: str, reason: str, *, cause: Exception | None = None
+    ) -> DataFlowError:
+        """Build the error for a field whose value is not usable."""
+        return DataFlowError(
+            ManifestErrors.INVALID_FEED_FIELD,
+            cause=cause,
+            file=self.file,
+            field=path,
+            reason=reason,
+        )
