@@ -54,12 +54,13 @@ class LoadDispatcher:
 
             failed = [result for result in wave_results if not result.success]
             if failed:
+                cause = next((result.error for result in failed if result.error), None)
                 raise LoadExecutionError(
                     failed_results=failed,
-                    cause=next((result.error for result in failed if result.error), None),
+                    cause=cause,
                     wave=wave.index,
                     feeds=[result.unique_identifier for result in failed],
-                )
+                ) from cause
 
         return plan_result
 
@@ -98,7 +99,9 @@ class LoadDispatcher:
                 load_manifest=manifest, configuration_context=self._context
             ).execute()
         except Exception as error:  # noqa: BLE001 - reported in the wave's LoadExecutionError
-            self._logger.error(f"[Wave {wave_index}] Feed failed: {feed_id}: {error!r}")
+            self._logger.error(
+                f"[Wave {wave_index}] Feed failed: {feed_id}: {error!r}", exc_info=error
+            )
             return FeedLoadResult(
                 unique_identifier=feed_id,
                 wave_index=wave_index,
