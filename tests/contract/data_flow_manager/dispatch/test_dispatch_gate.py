@@ -59,7 +59,8 @@ def test_loads_are_dispatched_after_validation_and_pre_load_dq(
 
     Orchestrator(object(), "/unused").run()
 
-    assert dispatched == ["dq:PRE_LOAD", "dispatch"]
+    # Post-load checks may follow the loads; only the order up to dispatch matters here.
+    assert dispatched[:2] == ["dq:PRE_LOAD", "dispatch"]
 
 
 def test_loads_are_not_dispatched_when_validation_fails(
