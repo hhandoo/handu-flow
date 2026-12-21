@@ -1,4 +1,4 @@
-"""Storage path value object for HanduFLOW."""
+"""Storage path value object for handu-flow."""
 
 from __future__ import annotations
 

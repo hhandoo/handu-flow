@@ -94,11 +94,7 @@ def _list_directories(
     storage: StorageProvider,
     path: StoragePath,
 ) -> list[StoragePath]:
-    return [
-        child
-        for child in storage.list(path)
-        if storage.is_directory(child)
-    ]
+    return [child for child in storage.list(path) if storage.is_directory(child)]
 
 
 class StorageFileHandler(logging.Handler):

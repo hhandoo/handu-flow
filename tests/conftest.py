@@ -1,22 +1,24 @@
 """Global pytest configuration."""
 
 from __future__ import annotations
-import pytest
+
 from collections import defaultdict
 from collections.abc import Generator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, DefaultDict, cast
+from typing import Any, cast
+
+import pytest
 from _pytest.reports import TestReport
 from _pytest.runner import CallInfo
+from _pytest.tmpdir import TempPathFactory
+from delta import configure_spark_with_delta_pip
 from openpyxl import Workbook
+from openpyxl.cell.cell import Cell
 from openpyxl.styles import Font
 from openpyxl.worksheet.worksheet import Worksheet
-from openpyxl.cell.cell import Cell
-from delta import configure_spark_with_delta_pip
 from pyspark.sql import SparkSession
-from _pytest.tmpdir import TempPathFactory
-from pathlib import Path
+
 from handuflow.platform.configurator import SystemConfigurator
 from handuflow.platform.configurator.dataclasses.context import ConfigurationContext
 
@@ -68,7 +70,7 @@ def _extract_domain_and_module(test_file: str) -> tuple[str, str]:
 
     Example
     -------
-    tests/contract/platform/storage/test_copy.py
+    tests/integration/platform/storage/test_copy.py
 
     Returns
     -------
@@ -78,7 +80,7 @@ def _extract_domain_and_module(test_file: str) -> tuple[str, str]:
     parts = Path(test_file).parts
 
     try:
-        contract_index = parts.index("contract")
+        contract_index = parts.index("integration")
     except ValueError:
         return ("general", "-")
 
@@ -100,9 +102,7 @@ def _autosize_columns(worksheet: Worksheet) -> None:
         if not cells:
             continue
 
-        max_length = max(
-            len(str(cell.value)) if cell.value is not None else 0 for cell in cells
-        )
+        max_length = max(len(str(cell.value)) if cell.value is not None else 0 for cell in cells)
 
         first_cell = cast(Cell, cells[0])
         column_letter: str = first_cell.column_letter
@@ -119,7 +119,7 @@ def _autosize_columns(worksheet: Worksheet) -> None:
 def pytest_runtest_makereport(
     item: pytest.Item,
     call: CallInfo[object],
-) -> Generator[None, None, None]:
+) -> Generator[None]:
     """
     Capture every executed test.
     """
@@ -161,7 +161,7 @@ def pytest_sessionfinish(
     if active_sheet is not None:
         workbook.remove(active_sheet)
 
-    grouped_results: DefaultDict[str, list[TestResult]] = defaultdict(list)
+    grouped_results: defaultdict[str, list[TestResult]] = defaultdict(list)
 
     for result in _TEST_RESULTS:
         grouped_results[result.domain].append(result)
@@ -186,7 +186,6 @@ def pytest_sessionfinish(
         return
 
     for domain in sorted(grouped_results):
-
         worksheet = workbook.create_sheet(title=domain)
 
         headers = (
@@ -227,11 +226,11 @@ def spark(
     root: Path = tmp_path_factory.mktemp("spark")
     warehouse: Path = root / "spark-warehouse"
     metastore: Path = root / "metastore_db"
-    # Delta is configured the same way as sandbox/runner.py, so load strategies
+    # Delta is configured the same way as examples/run_example.py, so load strategies
     # can be tested against real Delta tables.
     builder = (
         SparkSession.builder.master("local[2]")
-        .appName("HanduFLOW Data Quality Tests")
+        .appName("handu-flow Data Quality Tests")
         .enableHiveSupport()
         .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
         .config(
@@ -262,7 +261,7 @@ def configuration_context(
 ) -> ConfigurationContext:
 
     TEST_HANDUFLOW_DIR = (
-        Path(__file__).resolve().parents[0] / "test_handuflow_dir"  # tests/
+        Path(__file__).resolve().parents[0] / "fixtures" / "handuflow_dir"  # tests/
     )
 
     configuration = SystemConfigurator(str(TEST_HANDUFLOW_DIR), spark)

@@ -1,9 +1,10 @@
-"""Feed specifications validation for HanduFLOW."""
+"""Feed specifications validation for handu-flow."""
 
 from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from typing import cast
 
 from ...configurator.dataclasses.context import ConfigurationContext
@@ -42,7 +43,7 @@ DECIMAL_TYPE_PATTERN = re.compile(
 
 
 class EnforceFeedSpecs(FeedConfigurationValidation):
-    """Validate feed_specs in HanduFLOW feed configuration files."""
+    """Validate feed_specs in handu-flow feed configuration files."""
 
     @property
     def name(self) -> str:
@@ -109,7 +110,7 @@ class EnforceFeedSpecs(FeedConfigurationValidation):
             logger,
         )
 
-        optional_validators: tuple[tuple[str, object], ...] = (
+        optional_validators: tuple[tuple[str, Callable[..., None]], ...] = (
             ("composite_key", self.__validate_column_list),
             ("partition_columns", self.__validate_column_list),
             ("optimize_command", self.__validate_optimize_command),
@@ -416,9 +417,7 @@ class EnforceFeedSpecs(FeedConfigurationValidation):
 
         field_type = field.get("type")
 
-        if not isinstance(field_type, str) or not self.__is_valid_schema_type(
-            field_type
-        ):
+        if not isinstance(field_type, str) or not self.__is_valid_schema_type(field_type):
             logger.warning(
                 "Schema field type is missing or invalid: %s",
                 yml_file.uri,

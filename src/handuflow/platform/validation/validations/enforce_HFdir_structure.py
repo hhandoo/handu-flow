@@ -1,4 +1,4 @@
-"""HanduFLOW directory structure validation."""
+"""handu-flow directory structure validation."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ __all__ = ["EnforceHFDirStructure"]
 
 
 class EnforceHFDirStructure(Validation):
-    """Validate the HanduFLOW directory structure."""
+    """Validate the handu-flow directory structure."""
 
     @property
     def name(self) -> str:
@@ -38,7 +38,7 @@ class EnforceHFDirStructure(Validation):
         self,
         configuration_context: ConfigurationContext,
     ) -> ValidationResult:
-        """Validate the HanduFLOW directory structure."""
+        """Validate the handu-flow directory structure."""
 
         logger = configuration_context.logging.logger
         provider = configuration_context.storage_manager.provider
@@ -91,7 +91,7 @@ class EnforceHFDirStructure(Validation):
                 cause=exc,
             ) from exc
 
-        message = "HanduFLOW directory structure is valid."
+        message = "handu-flow directory structure is valid."
 
         logger.info(message)
 
@@ -240,9 +240,7 @@ class EnforceHFDirStructure(Validation):
         )
 
         yml_files = [
-            file_path
-            for file_path in all_files
-            if self._has_suffix(file_path, YML_SUFFIX)
+            file_path for file_path in all_files if self._has_suffix(file_path, YML_SUFFIX)
         ]
 
         if not yml_files:

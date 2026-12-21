@@ -1,4 +1,4 @@
-"""Active storage provider management for HanduFLOW."""
+"""Active storage provider management for handu-flow."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ class StorageManager:
     """
     Manages the active storage provider.
 
-    All storage operations within HanduFLOW are delegated to the
+    All storage operations within handu-flow are delegated to the
     currently configured provider.
     """
 

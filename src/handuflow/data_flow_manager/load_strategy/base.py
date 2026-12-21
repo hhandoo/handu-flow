@@ -1,4 +1,4 @@
-"""Base class for HanduFLOW load strategies.
+"""Base class for handu-flow load strategies.
 
 It holds what every load type shares (see docs/load-types.md): reading the
 source, pinning its version, reading the target's ``handuflow.*`` properties,
@@ -93,7 +93,7 @@ def col(name: str) -> Column:
 
 
 def is_reserved_column(name: str) -> bool:
-    """Return whether a source column name is reserved by HanduFLOW."""
+    """Return whether a source column name is reserved by handu-flow."""
 
     lowered = name.lower()
     return lowered.startswith(RESERVED_PREFIX) or lowered in CHANGE_FEED_COLUMNS
@@ -316,7 +316,7 @@ class LoadStrategy(ABC):
             ) from error
 
     def _resolve_sql_file(self, sql_file: str) -> StoragePath:
-        """Resolve a custom selection SQL file against the HanduFLOW directory.
+        """Resolve a custom selection SQL file against the handu-flow directory.
 
         An absolute path or a URI (``s3://...``, ``dbfs:/...``) is used as-is;
         a relative path is relative to configuration_context.storage_path.

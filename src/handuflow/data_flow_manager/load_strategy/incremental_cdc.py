@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from delta.tables import DeltaTable
-from pyspark.sql import DataFrame
+from pyspark.sql import Column, DataFrame
 
 from .base import ROW_HASH_COLUMN, quote
 from .incremental import (
@@ -36,7 +36,7 @@ class IncrementalCDCStrategy(IncrementalLoadStrategy):
 
         target = self.load_manifest.target_address
         matches = " AND ".join(f"t.{quote(name)} = s.{quote(name)}" for name in context.key)
-        assignments = self._business_assignments(context)
+        assignments: dict[str, str | Column] = dict(self._business_assignments(context))
         (
             DeltaTable.forName(self.spark_session, target.table_identifier)
             .alias("t")

@@ -1,16 +1,17 @@
-"""Load manifest definitions for HanduFLOW."""
+"""Load manifest definitions for handu-flow."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from .feed_specs import FeedSpecs
-from .feed_meta import FeedMeta
+
 from ...dataclasses.address import Address
+from .feed_meta import FeedMeta
+from .feed_specs import FeedSpecs
 
 
 @dataclass(slots=True)
 class LoadManifest:
-    """Complete manifest describing a HanduFLOW load."""
+    """Complete manifest describing a handu-flow load."""
 
     feed_meta: FeedMeta
     source_address: Address

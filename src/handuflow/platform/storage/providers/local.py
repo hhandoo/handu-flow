@@ -1,4 +1,4 @@
-"""Local filesystem storage adapter for HanduFLOW."""
+"""Local filesystem storage adapter for handu-flow."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from ..base import StorageProvider, StoragePathList
+from ..base import StoragePathList, StorageProvider
 from ..path import StoragePath
 
 
@@ -20,38 +20,38 @@ class LocalStorageProvider(StorageProvider):
 
     def exists(
         self,
-        spath: StoragePath,
+        path: StoragePath,
         **kwargs: Any,
     ) -> bool:
-        return Path(spath.uri).exists()
+        return Path(path.uri).exists()
 
     def is_file(
         self,
-        spath: StoragePath,
+        path: StoragePath,
         **kwargs: Any,
     ) -> bool:
-        return Path(spath.uri).is_file()
+        return Path(path.uri).is_file()
 
     def is_directory(
         self,
-        spath: StoragePath,
+        path: StoragePath,
         **kwargs: Any,
     ) -> bool:
-        return Path(spath.uri).is_dir()
+        return Path(path.uri).is_dir()
 
     def create_directory(
         self,
-        spath: StoragePath,
+        path: StoragePath,
         **kwargs: Any,
     ) -> None:
-        Path(spath.uri).mkdir(**kwargs)
+        Path(path.uri).mkdir(**kwargs)
 
     def delete(
         self,
-        spath: StoragePath,
+        path: StoragePath,
         **kwargs: Any,
     ) -> None:
-        p = Path(spath.uri)
+        p = Path(path.uri)
 
         if p.is_dir():
             shutil.rmtree(p)
@@ -82,10 +82,10 @@ class LocalStorageProvider(StorageProvider):
 
     def list(
         self,
-        spath: StoragePath,
+        path: StoragePath,
         **kwargs: Any,
     ) -> Iterable[StoragePath]:
-        for child in Path(spath.uri).iterdir():
+        for child in Path(path.uri).iterdir():
             yield StoragePath(str(child))
 
     def read_all_files_by_extension_recursively(
@@ -110,14 +110,14 @@ class LocalStorageProvider(StorageProvider):
 
     def read(
         self,
-        spath: StoragePath,
+        path: StoragePath,
         **kwargs: Any,
     ) -> bytes:
-        return Path(spath.uri).read_bytes()
+        return Path(path.uri).read_bytes()
 
     def create_temp_path(
         self,
-        spath: StoragePath,
+        path: StoragePath,
     ) -> StoragePath:
         temp_dir = Path(tempfile.gettempdir()) / "handuflow"
         temp_dir.mkdir(parents=True, exist_ok=True)
@@ -128,11 +128,11 @@ class LocalStorageProvider(StorageProvider):
 
     def _write(
         self,
-        spath: StoragePath,
+        path: StoragePath,
         data: bytes,
         **kwargs: Any,
     ) -> None:
-        p = Path(spath.uri)
+        p = Path(path.uri)
 
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)

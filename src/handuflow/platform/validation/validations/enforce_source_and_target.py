@@ -1,4 +1,4 @@
-"""Source and target validation for HanduFLOW."""
+"""Source and target validation for handu-flow."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ _FIELD_ERRORS: dict[str, ErrorDefinition] = {
 
 
 class EnforceSourceAndTarget(FeedConfigurationValidation):
-    """Validate source and target in HanduFLOW feed configuration files."""
+    """Validate source and target in handu-flow feed configuration files."""
 
     @property
     def name(self) -> str:
@@ -60,9 +60,7 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
             configuration_context,
             scope_label="source and target",
             success_message="Source and target are valid.",
-            unexpected_error_message=(
-                "Unexpected error during source and target validation."
-            ),
+            unexpected_error_message=("Unexpected error during source and target validation."),
             validate_file=lambda provider, yml_file, logger: self.__validate_file(
                 provider,
                 yml_file,

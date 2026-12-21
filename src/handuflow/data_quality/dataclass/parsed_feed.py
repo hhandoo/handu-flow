@@ -1,5 +1,7 @@
 from dataclasses import dataclass
+
 from .check_obj import CheckObj
+
 
 @dataclass(slots=True)
 class ParsedFeed:

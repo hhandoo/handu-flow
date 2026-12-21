@@ -1,4 +1,4 @@
-"""Abstract storage contract for HanduFLOW providers.
+"""Abstract storage contract for handu-flow providers.
 
 Defines ``StorageProvider``, the interface implemented by every storage
 backend such as local filesystem, object stores, and lakehouse paths.
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
-from typing import Any, IO
+from typing import Any
 
 from .path import StoragePath
 
@@ -20,7 +20,7 @@ class StorageProvider(ABC):
     Abstract base class for all storage providers.
 
     Every storage backend (Local, S3, ADLS, GCS, DBFS, etc.) must
-    implement this interface. The rest of HanduFLOW interacts only
+    implement this interface. The rest of handu-flow interacts only
     with this contract and never with a concrete implementation.
     """
 
@@ -54,19 +54,11 @@ class StorageProvider(ABC):
         """Return ``True`` if the path represents a directory."""
 
     @abstractmethod
-    def create_directory(
-        self,
-        path: StoragePath,
-        **kwargs: Any
-    ) -> None:
+    def create_directory(self, path: StoragePath, **kwargs: Any) -> None:
         """Create a directory."""
 
     @abstractmethod
-    def delete(
-        self,
-        path: StoragePath,
-        **kwargs: Any
-    ) -> None:
+    def delete(self, path: StoragePath, **kwargs: Any) -> None:
         """Delete a file or directory."""
 
     @abstractmethod
@@ -114,8 +106,8 @@ class StorageProvider(ABC):
 
     @abstractmethod
     def create_temp_path(
-            self,
-            path: StoragePath,
+        self,
+        path: StoragePath,
     ) -> StoragePath:
         """Return a temporary path for writing."""
 

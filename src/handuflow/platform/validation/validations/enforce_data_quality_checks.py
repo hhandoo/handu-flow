@@ -1,4 +1,4 @@
-"""Data quality checks validation for HanduFLOW."""
+"""Data quality checks validation for handu-flow."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ _SIMPLE_CHECKS: frozenset[str] = frozenset(
 
 
 class EnforceDataQualityChecks(FeedConfigurationValidation):
-    """Validate data_quality_checks in HanduFLOW feed configuration files."""
+    """Validate data_quality_checks in handu-flow feed configuration files."""
 
     @property
     def name(self) -> str:
@@ -61,9 +61,7 @@ class EnforceDataQualityChecks(FeedConfigurationValidation):
             configuration_context,
             scope_label="data quality checks",
             success_message="Data quality checks are valid.",
-            unexpected_error_message=(
-                "Unexpected error during data quality checks validation."
-            ),
+            unexpected_error_message=("Unexpected error during data quality checks validation."),
             validate_file=self.__validate_file,
         )
 
@@ -457,8 +455,7 @@ class EnforceDataQualityChecks(FeedConfigurationValidation):
             )
 
         if any(
-            isinstance(bound, str) and self.__is_date_value(bound)
-            for bound in (from_inc, to_exc)
+            isinstance(bound, str) and self.__is_date_value(bound) for bound in (from_inc, to_exc)
         ):
             self.__require_non_blank_string(
                 range_data.get("spark_timestamp_format"),

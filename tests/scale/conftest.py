@@ -48,7 +48,7 @@ def spark(tmp_path_factory: TempPathFactory) -> Iterator[SparkSession]:
     )
     builder = (
         SparkSession.builder.master(os.environ.get("HF_SPARK_MASTER", "local[*]"))
-        .appName("HanduFLOW Scale Tests")
+        .appName("handu-flow Scale Tests")
         .enableHiveSupport()
         .config("spark.driver.memory", os.environ.get("HF_SPARK_DRIVER_MEMORY", "8g"))
         .config(

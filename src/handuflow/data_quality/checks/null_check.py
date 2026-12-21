@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pyspark.sql import functions as F
 
+from ...platform.exceptions.errors.data_quality import DataQualityErrors
 from ..base import BaseDataQualityCheck
 from ..dataclass import CheckResult
-from ...platform.exceptions.errors.data_quality import DataQualityErrors
 
 
 class NullCheck(BaseDataQualityCheck):

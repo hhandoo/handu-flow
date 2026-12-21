@@ -1,12 +1,13 @@
-"""System configurator for HanduFLOW platform services.
+"""System configurator for handu-flow platform services.
 
 Wires storage, logging, and configuration together for application startup.
 """
 
 from __future__ import annotations
+
 from .context import ConfigurationContext
-from .logging import LoggingConfiguration
 from .default import DefaultConfiguration
+from .logging import LoggingConfiguration
 from .spark import SparkConfiguration
 
 __all__ = [

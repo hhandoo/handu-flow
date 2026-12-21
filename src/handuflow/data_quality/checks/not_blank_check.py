@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pyspark.sql import functions as F
 
+from ...platform.exceptions.errors.data_quality import DataQualityErrors
 from ..base import BaseDataQualityCheck
 from ..dataclass import CheckResult
-from ...platform.exceptions.errors.data_quality import DataQualityErrors
 
 
 class NotBlankCheck(BaseDataQualityCheck):
@@ -23,7 +23,5 @@ class NotBlankCheck(BaseDataQualityCheck):
                 column=column,
             )
         total_rows = dataframe.count()
-        failed_rows = dataframe.filter(
-            F.trim(F.col(column)) == ""
-        ).count()
+        failed_rows = dataframe.filter(F.trim(F.col(column)) == "").count()
         return self._build_result(total_rows=total_rows, failed_rows=failed_rows)

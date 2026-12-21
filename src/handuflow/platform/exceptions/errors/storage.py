@@ -1,4 +1,4 @@
-"""Storage error code catalog for HanduFLOW."""
+"""Storage error code catalog for handu-flow."""
 
 from __future__ import annotations
 

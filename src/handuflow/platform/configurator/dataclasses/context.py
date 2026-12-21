@@ -1,10 +1,10 @@
 from dataclasses import dataclass
 
-from ...storage import StorageManager, StoragePath
-from .logging import LoggingConfiguration
-from .default import DefaultConfiguration
-from .spark import SparkConfiguration
 from ....dataclasses.staging_layer import StagingLayerConfiguration
+from ...storage import StorageManager, StoragePath
+from .default import DefaultConfiguration
+from .logging import LoggingConfiguration
+from .spark import SparkConfiguration
 
 
 @dataclass(frozen=True, slots=True)

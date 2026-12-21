@@ -1,4 +1,4 @@
-"""Exception framework for HanduFLOW platform services."""
+"""Exception framework for handu-flow platform services."""
 
 from __future__ import annotations
 

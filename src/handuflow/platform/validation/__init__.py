@@ -1,4 +1,4 @@
-"""Validation framework for HanduFLOW platform services."""
+"""Validation framework for handu-flow platform services."""
 
 from .base import Validation
 from .dataclasses import ValidationResult

@@ -1,4 +1,4 @@
-"""Logging package for HanduFLOW.
+"""Logging package for handu-flow.
 
 Exports storage-backed handlers for rotating and standard log output.
 """

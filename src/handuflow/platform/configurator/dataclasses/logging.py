@@ -4,7 +4,6 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class LoggingConfiguration:
-
     type: str
     log_format: str
     log_directory_name: str

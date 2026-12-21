@@ -1,4 +1,4 @@
-"""Data quality error definitions for HanduFLOW."""
+"""Data quality error definitions for handu-flow."""
 
 from __future__ import annotations
 
@@ -6,12 +6,14 @@ from handuflow.platform.exceptions.definition import ErrorDefinition
 
 
 class DataQualityErrors:
-    """Error catalog for the HanduFLOW data quality framework."""
-
+    """Error catalog for the handu-flow data quality framework."""
 
     YML_FILE_NOT_FOUND = ErrorDefinition(
         code="HF-DATA-QUALITY-001",
-        message="YML file specified was not found. Please check the file path and ensure that the file exists.",
+        message=(
+            "YML file specified was not found. Please check the file path and ensure "
+            "that the file exists."
+        ),
     )
 
     INVALID_YAML = ErrorDefinition(
@@ -26,7 +28,10 @@ class DataQualityErrors:
 
     INVALID_FEED_SOURCE_CONFIGURATION = ErrorDefinition(
         code="HF-DATA-QUALITY-004",
-        message="The feed source configuration specified in YML is invalid, please check the YML file and ensure that the source configuration is correct.",
+        message=(
+            "The feed source configuration specified in YML is invalid, please check the "
+            "YML file and ensure that the source configuration is correct."
+        ),
     )
 
     INVALID_FEED_METADATA = ErrorDefinition(
@@ -49,8 +54,6 @@ class DataQualityErrors:
         message="Failed to parse the data quality check configuration.",
     )
 
-
-
     DEPENDENCY_DATASET_NOT_FOUND = ErrorDefinition(
         code="HF-DATA-QUALITY-009",
         message="The required dependency dataset was not found.",
@@ -65,7 +68,6 @@ class DataQualityErrors:
         code="HF-DATA-QUALITY-011",
         message="The requested column was not found.",
     )
-
 
     SQL_QUERY_ERROR = ErrorDefinition(
         code="HF-DATA-QUALITY-012",

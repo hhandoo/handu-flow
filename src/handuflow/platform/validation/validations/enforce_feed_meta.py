@@ -1,4 +1,4 @@
-"""Feed metadata validation for HanduFLOW."""
+"""Feed metadata validation for handu-flow."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ MAX_VACUUM_HOURS = 26280
 
 
 class EnforceFeedMeta(FeedConfigurationValidation):
-    """Validate feed_meta in HanduFLOW feed configuration files."""
+    """Validate feed_meta in handu-flow feed configuration files."""
 
     @property
     def name(self) -> str:

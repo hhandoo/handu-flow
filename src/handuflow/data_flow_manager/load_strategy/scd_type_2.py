@@ -94,11 +94,14 @@ class SCDType2Strategy(IncrementalLoadStrategy):
             [f"t.{quote(name)} = s.{alias}" for name, alias in zip(key, merge_keys, strict=True)]
             + [f"t.{IS_CURRENT_COLUMN} = true"]
         )
-        close = {
+        close: dict[str, str | Column] = {
             VALID_TO_COLUMN: load_time,
             IS_CURRENT_COLUMN: F.lit(False),
         }
-        insert = {**self._business_assignments(context), **self._new_version_columns(context)}
+        insert: dict[str, str | Column] = {
+            **self._business_assignments(context),
+            **self._new_version_columns(context),
+        }
         (
             DeltaTable.forName(self.spark_session, target.table_identifier)
             .alias("t")

@@ -44,7 +44,8 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         the data itself, so it stays correct after a RESTORE of the target.
         """
 
-        assert context.last_version is not None
+        if context.last_version is None:  # an incremental load always has one
+            raise RuntimeError("APPEND_LOAD incremental step without a last loaded version")
         target = self.load_manifest.target_address.table_identifier
         if SOURCE_VERSION_COLUMN not in self.spark_session.table(target).columns:
             return context.last_version

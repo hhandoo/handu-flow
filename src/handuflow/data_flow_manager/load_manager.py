@@ -92,9 +92,7 @@ class LoadManager:
         )
 
     @staticmethod
-    def __parse_address(
-        address_raw: dict[str, Any], section: str, fields: _FeedFields
-    ) -> Address:
+    def __parse_address(address_raw: dict[str, Any], section: str, fields: _FeedFields) -> Address:
         """Build an Address the way validation reads it.
 
         catalog is optional; namespace is a list of names, and a single
@@ -109,9 +107,7 @@ class LoadManager:
             format=fields.required(address_raw, "format", f"{section}.format"),
         )
 
-    def __parse_feed_specs(
-        self, feed_specs_raw: dict[str, Any], fields: _FeedFields
-    ) -> FeedSpecs:
+    def __parse_feed_specs(self, feed_specs_raw: dict[str, Any], fields: _FeedFields) -> FeedSpecs:
         optimize_command = None
         optimize_command_raw = fields.optional_mapping(
             feed_specs_raw, "optimize_command", "feed_specs.optimize_command"
@@ -259,9 +255,7 @@ class _FeedFields:
         except ValueError as exc:
             raise self.invalid(path, str(exc), cause=exc) from exc
 
-    def invalid(
-        self, path: str, reason: str, *, cause: Exception | None = None
-    ) -> DataFlowError:
+    def invalid(self, path: str, reason: str, *, cause: Exception | None = None) -> DataFlowError:
         """Build the error for a field whose value is not usable."""
         return DataFlowError(
             ManifestErrors.INVALID_FEED_FIELD,

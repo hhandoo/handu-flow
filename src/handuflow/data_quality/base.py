@@ -4,7 +4,9 @@ import logging
 from abc import ABC, abstractmethod
 from typing import Any, NoReturn
 
+from pyspark.errors import AnalysisException
 from pyspark.sql import DataFrame, SparkSession
+
 from ..platform.configurator.dataclasses.context import ConfigurationContext
 from ..platform.exceptions.base import HanduflowError
 from ..platform.exceptions.definition import ErrorDefinition
@@ -12,7 +14,6 @@ from ..platform.exceptions.domains.data_quality import DataQualityError
 from ..platform.exceptions.errors.data_quality import DataQualityErrors
 from .dataclass import CheckObj
 from .dataclass.result import CheckResult
-from pyspark.errors import AnalysisException
 
 
 class BaseDataQualityCheck(ABC):
@@ -69,9 +70,7 @@ class BaseDataQualityCheck(ABC):
 
         if "`" in reference:
             return [
-                part.strip().strip("`")
-                for part in reference.split(".")
-                if part.strip().strip("`")
+                part.strip().strip("`") for part in reference.split(".") if part.strip().strip("`")
             ]
 
         return [part.strip() for part in reference.split(".") if part.strip()]
@@ -102,39 +101,15 @@ class BaseDataQualityCheck(ABC):
                 add(self._format_table_reference(schema_table_parts, quoted=False))
                 add(self._format_table_reference(schema_table_parts, quoted=True))
             if catalog_schema_table_parts:
-                add(
-                    self._format_table_reference(
-                        catalog_schema_table_parts[-2:], quoted=False
-                    )
-                )
-                add(
-                    self._format_table_reference(
-                        catalog_schema_table_parts[-2:], quoted=True
-                    )
-                )
+                add(self._format_table_reference(catalog_schema_table_parts[-2:], quoted=False))
+                add(self._format_table_reference(catalog_schema_table_parts[-2:], quoted=True))
             if catalog_schema_table_parts:
-                add(
-                    self._format_table_reference(
-                        catalog_schema_table_parts, quoted=False
-                    )
-                )
-                add(
-                    self._format_table_reference(
-                        catalog_schema_table_parts, quoted=True
-                    )
-                )
+                add(self._format_table_reference(catalog_schema_table_parts, quoted=False))
+                add(self._format_table_reference(catalog_schema_table_parts, quoted=True))
         else:
             if catalog_schema_table_parts:
-                add(
-                    self._format_table_reference(
-                        catalog_schema_table_parts, quoted=True
-                    )
-                )
-                add(
-                    self._format_table_reference(
-                        catalog_schema_table_parts, quoted=False
-                    )
-                )
+                add(self._format_table_reference(catalog_schema_table_parts, quoted=True))
+                add(self._format_table_reference(catalog_schema_table_parts, quoted=False))
             if schema_table_parts:
                 add(self._format_table_reference(schema_table_parts, quoted=True))
                 add(self._format_table_reference(schema_table_parts, quoted=False))
@@ -175,10 +150,7 @@ class BaseDataQualityCheck(ABC):
 
     def _generate_positive_test_table_df_by_query(self) -> DataFrame:
 
-        if (
-            not isinstance(self.sql_query_full_dataset, str)
-            or not self.sql_query_full_dataset
-        ):
+        if not isinstance(self.sql_query_full_dataset, str) or not self.sql_query_full_dataset:
             self._raise_data_quality_error(
                 self._logger,
                 DataQualityErrors.SQL_QUERY_ERROR,
@@ -186,7 +158,7 @@ class BaseDataQualityCheck(ABC):
             )
 
         try:
-            return self._spark.sql(sqlQuery=self.sql_query_full_dataset)  # type: ignore
+            return self._spark.sql(sqlQuery=self.sql_query_full_dataset)
         except Exception as exc:
             self._raise_data_quality_error(
                 self._logger,
@@ -197,10 +169,7 @@ class BaseDataQualityCheck(ABC):
 
     def _generate_negative_test_table_df_by_query(self) -> DataFrame:
 
-        if (
-            not isinstance(self.sql_query_fail_dataset, str)
-            or not self.sql_query_fail_dataset
-        ):
+        if not isinstance(self.sql_query_fail_dataset, str) or not self.sql_query_fail_dataset:
             self._raise_data_quality_error(
                 self._logger,
                 DataQualityErrors.SQL_QUERY_ERROR,
@@ -208,7 +177,7 @@ class BaseDataQualityCheck(ABC):
             )
 
         try:
-            return self._spark.sql(sqlQuery=self.sql_query_fail_dataset)  # type: ignore
+            return self._spark.sql(sqlQuery=self.sql_query_fail_dataset)
         except Exception as exc:
             self._raise_data_quality_error(
                 self._logger,
@@ -230,7 +199,8 @@ class BaseDataQualityCheck(ABC):
             is_passed = False
 
         self._logger.info(
-            f"Check [{self.current_check_name}] on table [{self.check_obj.table_path}] : { 'PASSED' if is_passed else 'FAILED' } !!"
+            f"Check [{self.current_check_name}] on table [{self.check_obj.table_path}] : "
+            f"{'PASSED' if is_passed else 'FAILED'} !!"
         )
 
         return CheckResult(

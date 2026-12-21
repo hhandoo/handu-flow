@@ -1,4 +1,4 @@
-"""Load planning error definitions for HanduFLOW."""
+"""Load planning error definitions for handu-flow."""
 
 from __future__ import annotations
 

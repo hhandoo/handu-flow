@@ -1,4 +1,4 @@
-"""Configuration error code catalog for HanduFLOW."""
+"""Configuration error code catalog for handu-flow."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ class ConfigurationErrors:
 
     MISSING_HANDUFLOW_DIRECTORY = ErrorDefinition(
         code="HF-CONFIGURATION-001",
-        message="Missing HanduFLOW directory path.",
+        message="Missing handu-flow directory path.",
     )
 
     READ_CONFIGURATION_ERROR = ErrorDefinition(

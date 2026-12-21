@@ -1,16 +1,16 @@
+from typing import Any, cast
+
 import yaml
 
-from typing import Type, cast, Any
-
-from .checks import *
-from .dataclass import CheckDC, CheckObj, CheckResult
+from ..dataclasses.address import Address, normalize_catalog, normalize_namespace
 from ..platform.configurator.dataclasses.context import ConfigurationContext
-from .base import BaseDataQualityCheck
 from ..platform.exceptions.domains.data_quality import DataQualityError
 from ..platform.exceptions.errors.data_quality import DataQualityErrors
-from ..dataclasses.address import Address, normalize_catalog, normalize_namespace
+from .base import BaseDataQualityCheck
+from .checks import CustomCheck, DuplicateCheck, NotBlankCheck, NullCheck, RangeCheck
+from .dataclass import CheckDC, CheckObj, CheckResult
 
-CHECK_REGISTRY: dict[str, Type[BaseDataQualityCheck]] = {
+CHECK_REGISTRY: dict[str, type[BaseDataQualityCheck]] = {
     "custom_check": CustomCheck,
     "null_check": NullCheck,
     "not_blank_check": NotBlankCheck,
@@ -178,10 +178,7 @@ class DataQualityManager:
             for dq_check in data_quality_checks:
                 check_group_identifier = dq_check.get("check_group_identifier")
 
-                if (
-                    not isinstance(check_group_identifier, str)
-                    or not check_group_identifier
-                ):
+                if not isinstance(check_group_identifier, str) or not check_group_identifier:
                     raise DataQualityError(
                         DataQualityErrors.INVALID_CHECK_CONFIGURATION,
                         file_path=current_feed.uri,
@@ -244,8 +241,7 @@ class DataQualityManager:
 
                 # null and blank both mean "no dependencies", as in validation.
                 if dependency_datasets is None or (
-                    isinstance(dependency_datasets, str)
-                    and not dependency_datasets.strip()
+                    isinstance(dependency_datasets, str) and not dependency_datasets.strip()
                 ):
                     dependency_datasets = []
 
@@ -306,9 +302,7 @@ class DataQualityManager:
             data_quality_manifest = self.__load_checks()
 
         except Exception:
-            logger.exception(
-                "Something went wrong while reading data quality checks " "YML files."
-            )
+            logger.exception("Something went wrong while reading data quality checks YML files.")
 
             raise
 
@@ -322,7 +316,7 @@ class DataQualityManager:
         for feed in data_quality_manifest:
             if feed.run_type != run_type:
                 logger.debug(
-                    "Skipping check group [%s]. Run type [%s] " "does not match [%s].",
+                    "Skipping check group [%s]. Run type [%s] does not match [%s].",
                     feed.check_group_identifier,
                     feed.run_type,
                     run_type,
@@ -347,9 +341,7 @@ class DataQualityManager:
             missing_datasets = [
                 dataset
                 for dataset in feed.dependency_datasets
-                if not self.config_context.spark_config.spark.catalog.tableExists(
-                    dataset
-                )
+                if not self.config_context.spark_config.spark.catalog.tableExists(dataset)
             ]
 
             if missing_datasets:
@@ -436,7 +428,7 @@ class DataQualityManager:
                     raise
 
         logger.info(
-            "[%s] Data quality execution completed. " "Generated [%d] results.",
+            "[%s] Data quality execution completed. Generated [%d] results.",
             run_type,
             len(results),
         )

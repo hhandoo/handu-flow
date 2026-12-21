@@ -1,4 +1,4 @@
-"""Base exception types for HanduFLOW."""
+"""Base exception types for handu-flow."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from .definition import ErrorDefinition
 
 class HanduflowError(Exception):
     """
-    Base exception for all HanduFLOW exceptions.
+    Base exception for all handu-flow exceptions.
 
     Every framework exception should inherit from this class.
 
@@ -39,7 +39,6 @@ class HanduflowError(Exception):
     @property
     def message(self) -> str:
         return self.error.message
-
 
     @property
     def recoverable(self):

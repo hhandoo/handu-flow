@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Iterator
 
 from .load_manifest import LoadManifest
 
@@ -11,9 +11,7 @@ class LoadWave:
     """One execution wave. Multiple manifests run in parallel."""
 
     index: int
-    manifests: list[LoadManifest] = field(
-        default_factory=lambda: list[LoadManifest]()
-    )
+    manifests: list[LoadManifest] = field(default_factory=lambda: list[LoadManifest]())
 
     @property
     def is_parallel(self) -> bool:
@@ -58,10 +56,10 @@ class LoadPlan:
 
     def format_execution_tree(self) -> str:
         if not self.waves:
-            return "HanduFLOW load plan\n(no feeds)"
+            return "handu-flow load plan\n(no feeds)"
 
         lines: list[str] = [
-            "HanduFLOW load plan",
+            "handu-flow load plan",
             f"{self.feed_count} feed{'s' if self.feed_count != 1 else ''} "
             f"→ {self.wave_count} wave{'s' if self.wave_count != 1 else ''}",
             "",

@@ -1,4 +1,4 @@
-"""Load dispatch error definitions for HanduFLOW."""
+"""Load dispatch error definitions for handu-flow."""
 
 from __future__ import annotations
 

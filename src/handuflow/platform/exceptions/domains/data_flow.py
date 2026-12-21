@@ -1,4 +1,4 @@
-"""Data flow (manifest, planning, dispatch, load) exception types for HanduFLOW."""
+"""Data flow (manifest, planning, dispatch, load) exception types for handu-flow."""
 
 from __future__ import annotations
 

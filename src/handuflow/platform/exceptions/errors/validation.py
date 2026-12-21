@@ -1,4 +1,4 @@
-"""Validation error code catalog for HanduFLOW."""
+"""Validation error code catalog for handu-flow."""
 
 from __future__ import annotations
 
@@ -187,9 +187,7 @@ class ValidationErrors:
 
     FEED_META_DEPENDS_ON_INVALID = ErrorDefinition(
         code="HF-VALIDATION-063",
-        message=(
-            "feed_meta.depends_on must be a list of non-blank strings when provided."
-        ),
+        message=("feed_meta.depends_on must be a list of non-blank strings when provided."),
     )
 
     FEED_META_DEPENDS_ON_UNKNOWN = ErrorDefinition(
@@ -530,8 +528,7 @@ class ValidationErrors:
     DATA_QUALITY_RANGE_TIMESTAMP_FORMAT_MISSING = ErrorDefinition(
         code="HF-VALIDATION-091",
         message=(
-            "range.spark_timestamp_format is mandatory when "
-            "range values are dates or timestamps."
+            "range.spark_timestamp_format is mandatory when range values are dates or timestamps."
         ),
     )
 

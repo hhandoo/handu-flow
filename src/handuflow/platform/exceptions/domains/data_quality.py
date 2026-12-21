@@ -1,4 +1,4 @@
-"""Data quality-related exception types for HanduFLOW."""
+"""Data quality-related exception types for handu-flow."""
 
 from __future__ import annotations
 

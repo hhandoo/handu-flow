@@ -1,4 +1,4 @@
-"""Load strategy error definitions for HanduFLOW."""
+"""Load strategy error definitions for handu-flow."""
 
 from __future__ import annotations
 
@@ -91,7 +91,7 @@ class LoadErrors:
     TARGET_NOT_MANAGED = ErrorDefinition(
         code="HF-LOAD-014",
         message=(
-            "The target exists but was not created by this HanduFLOW load type "
+            "The target exists but was not created by this handu-flow load type "
             "(handuflow.loadType or handuflow.sourceVersion is missing); it is not reused."
         ),
     )

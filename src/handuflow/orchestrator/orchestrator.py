@@ -1,7 +1,6 @@
 from pyspark.sql import SparkSession
 
-from handuflow._version import __version__
-
+from .. import __version__  # set in handuflow/__init__.py before this import
 from ..data_flow_manager.load_manager import LoadManager
 from ..data_quality import DataQualityManager
 from ..data_quality.dataclass.result import CheckResult
@@ -12,11 +11,10 @@ from .run_result import RunResult, RunStage
 
 
 class Orchestrator:
-
     def __init__(self, spark_session: SparkSession, handu_flow_directory_path: str):
         self.spark_session = spark_session
         self.handu_flow_directory_path = handu_flow_directory_path
-        self.run_id = None
+        self.run_id: str | None = None
 
     def run(self) -> RunResult:
         """Validate, run the pre-load checks, load, then run the post-load checks.
@@ -29,17 +27,17 @@ class Orchestrator:
         config_context = self.__get_configuration_context()
         logger = config_context.logging.logger
         logger.info(
-            f"Welcome to HanduFLOW [v{__version__}]: "
+            f"Welcome to handu-flow [v{__version__}]: "
             "Framework for Lakehouse Workflows and Orchestration."
         )
 
         result = self.__run_stages(config_context)
 
         if result.success:
-            logger.info(f"Thank you for using HanduFLOW [v{__version__}].")
+            logger.info(f"Thank you for using handu-flow [v{__version__}].")
         else:
             logger.error(
-                "HanduFLOW run [%s] did not complete, stopped at stage [%s]: %s",
+                "handu-flow run [%s] did not complete, stopped at stage [%s]: %s",
                 result.run_id,
                 result.stage,
                 result.reason,
@@ -95,9 +93,7 @@ class Orchestrator:
         return results, all(result.passed for result in results)
 
     def __get_configuration_context(self) -> ConfigurationContext:
-        configuration = SystemConfigurator(
-            self.handu_flow_directory_path, self.spark_session
-        )
+        configuration = SystemConfigurator(self.handu_flow_directory_path, self.spark_session)
         configuration.configure()
         self.run_id = configuration.run_id
         return configuration.get_configuration_context()

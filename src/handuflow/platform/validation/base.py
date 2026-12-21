@@ -17,7 +17,7 @@ SNAKE_CASE_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
 class Validation(ABC):
-    """Abstract base class for HanduFLOW validation rules."""
+    """Abstract base class for handu-flow validation rules."""
 
     @property
     @abstractmethod
@@ -126,7 +126,6 @@ class Validation(ABC):
         directories: list[StoragePath] = []
 
         for child in provider.list(path):
-
             if not provider.is_directory(child):
                 continue
 
@@ -169,11 +168,9 @@ class Validation(ABC):
         files: list[StoragePath] = []
 
         for child in provider.list(path):
-
             child_name = self._path_name(child)
 
             if provider.is_directory(child):
-
                 if self._is_ignored_directory(child, ignored_directories):
                     if logger:
                         logger.info(

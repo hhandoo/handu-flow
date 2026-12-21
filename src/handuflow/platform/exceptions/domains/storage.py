@@ -1,4 +1,4 @@
-"""Storage-related exception types for HanduFLOW."""
+"""Storage-related exception types for handu-flow."""
 
 from __future__ import annotations
 

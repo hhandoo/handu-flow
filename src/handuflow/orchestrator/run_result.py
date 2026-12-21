@@ -5,7 +5,7 @@ from enum import StrEnum
 
 
 class RunStage(StrEnum):
-    """The stage of a HanduFLOW run, as reported in its RunResult."""
+    """The stage of a handu-flow run, as reported in its RunResult."""
 
     VALIDATION = "VALIDATION"
     PRE_LOAD_CHECKS = "PRE_LOAD_CHECKS"

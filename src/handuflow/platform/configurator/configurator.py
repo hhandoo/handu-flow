@@ -1,7 +1,7 @@
-"""System configurator for HanduFLOW.
+"""System configurator for handu-flow.
 
 Reads framework configuration, configures storage and logging, and exposes
-the initialized runtime services for a HanduFLOW application directory.
+the initialized runtime services for a handu-flow application directory.
 """
 
 from __future__ import annotations
@@ -12,20 +12,19 @@ import sys
 import uuid
 from datetime import datetime
 
+from pyspark.sql import SparkSession
+
+from ...dataclasses.address import normalize_catalog, normalize_namespace
+from ...dataclasses.staging_layer import StagingLayerConfiguration
+from ..exceptions import ConfigurationError, ConfigurationErrors, HanduflowError
 from ..logging import StorageFileHandler, StorageRotatingFileHandler
 from ..storage import StorageManager, StoragePath, StorageProvider
-from ..exceptions import ConfigurationError, ConfigurationErrors, HanduflowError
 from .dataclasses import (
     ConfigurationContext,
     DefaultConfiguration,
     LoggingConfiguration,
     SparkConfiguration,
 )
-
-from ...dataclasses.address import normalize_catalog, normalize_namespace
-from ...dataclasses.staging_layer import StagingLayerConfiguration
-
-from pyspark.sql import SparkSession
 
 CONFIG_FILE_NAME = "config.ini"
 DEFAULT_SECTION = "DEFAULT"
@@ -36,7 +35,7 @@ DEFAULT_LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 
 
 class SystemConfigurator:
-    """Initialize storage, logging, and configuration for a HanduFLOW directory."""
+    """Initialize storage, logging, and configuration for a handu-flow directory."""
 
     def __init__(self, handu_flow_directory_path: str, spark: SparkSession) -> None:
         if not handu_flow_directory_path:
@@ -128,9 +127,7 @@ class SystemConfigurator:
         staging_section = self._config[STAGING_LAYER_SECTION]
         staging_layer_config = StagingLayerConfiguration(
             catalog=normalize_catalog(staging_section["catalog"]),
-            namespace=normalize_namespace(
-                staging_section["namespace_comma_separated"].split(",")
-            ),
+            namespace=normalize_namespace(staging_section["namespace_comma_separated"].split(",")),
             table_prefix=staging_section["table_prefix"],
             table_suffix=staging_section["table_suffix"],
             format=staging_section["format"],
@@ -212,9 +209,7 @@ class SystemConfigurator:
 
         if log_type.strip().lower() == ROTATING_LOG_TYPE:
             log_path = StoragePath(f"{log_directory.uri}/{log_file_name}.log")
-            return StorageRotatingFileHandler(
-                log_path, storage, max_bytes, backup_count
-            )
+            return StorageRotatingFileHandler(log_path, storage, max_bytes, backup_count)
 
         return StorageFileHandler(
             log_directory,

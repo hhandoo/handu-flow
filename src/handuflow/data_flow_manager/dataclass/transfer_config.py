@@ -1,8 +1,9 @@
-"""Load manifest definitions for HanduFLOW."""
+"""Load manifest definitions for handu-flow."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+
 from pyspark.sql import DataFrame
 
 

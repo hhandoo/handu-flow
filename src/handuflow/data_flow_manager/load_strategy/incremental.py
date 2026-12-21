@@ -163,7 +163,8 @@ class IncrementalLoadStrategy(LoadStrategy):
         # 4. Decide what to do.
         if target_state is not None:
             self._check_not_regressed(target_state, pinned)
-            assert last_version is not None  # _check_target_ownership guarantees it
+            if last_version is None:  # _check_target_ownership guarantees it
+                raise RuntimeError("managed target without a recorded source version")
             if last_version == pinned.version:
                 logger.info(
                     "Feed %s: source %s is unchanged at version %d; nothing is loaded.",
@@ -264,7 +265,8 @@ class IncrementalLoadStrategy(LoadStrategy):
     def _start_version(self, context: LoadContext) -> int | None:
         """The version after which changes are read; None when there is nothing to load."""
 
-        assert context.last_version is not None
+        if context.last_version is None:
+            raise RuntimeError("incremental step without a last loaded version")
         return context.last_version
 
     # ----------------------------------------------------------- steps 1-3

@@ -1,4 +1,4 @@
-"""Shared utilities for built-in HanduFLOW validation rules."""
+"""Shared utilities for built-in handu-flow validation rules."""
 
 from __future__ import annotations
 
@@ -92,11 +92,7 @@ class FeedConfigurationValidation(Validation):
             logger,
         )
 
-        return [
-            file_path
-            for file_path in files
-            if self._has_suffix(file_path, YML_SUFFIX)
-        ]
+        return [file_path for file_path in files if self._has_suffix(file_path, YML_SUFFIX)]
 
     def _load_yaml_document(
         self,

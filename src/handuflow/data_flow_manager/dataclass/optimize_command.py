@@ -1,4 +1,4 @@
-"""Load manifest definitions for HanduFLOW."""
+"""Load manifest definitions for handu-flow."""
 
 from __future__ import annotations
 

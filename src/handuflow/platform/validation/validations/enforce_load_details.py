@@ -1,4 +1,4 @@
-"""Load details validation for HanduFLOW."""
+"""Load details validation for handu-flow."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ CHANGE_FEED_LOAD_TYPES = frozenset(
 
 
 class EnforceLoadDetails(FeedConfigurationValidation):
-    """Validate load_details in HanduFLOW feed configuration files."""
+    """Validate load_details in handu-flow feed configuration files."""
 
     @property
     def name(self) -> str:

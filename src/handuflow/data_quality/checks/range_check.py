@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pyspark.sql import functions as F
 
+from ...platform.exceptions.errors.data_quality import DataQualityErrors
 from ..base import BaseDataQualityCheck
 from ..dataclass import CheckResult
-from ...platform.exceptions.errors.data_quality import DataQualityErrors
 
 
 class RangeCheck(BaseDataQualityCheck):
@@ -88,8 +88,6 @@ class RangeCheck(BaseDataQualityCheck):
                     ),
                 )
 
-            condition = (F.col(column) >= F.lit(from_inc)) & (
-                F.col(column) < F.lit(to_exc)
-            )
+            condition = (F.col(column) >= F.lit(from_inc)) & (F.col(column) < F.lit(to_exc))
             failed_rows = dataframe.filter(~condition).count()
         return self._build_result(total_rows=total_rows, failed_rows=failed_rows)

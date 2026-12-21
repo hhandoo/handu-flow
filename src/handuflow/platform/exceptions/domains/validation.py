@@ -1,4 +1,4 @@
-"""Validation-related exception types for HanduFLOW."""
+"""Validation-related exception types for handu-flow."""
 
 from __future__ import annotations
 

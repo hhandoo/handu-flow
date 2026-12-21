@@ -1,17 +1,16 @@
-"""Rotating file logging handler backed by the HanduFLOW storage layer."""
+"""Rotating file logging handler backed by the handu-flow storage layer."""
 
 from __future__ import annotations
 
 import logging
 import threading
 
-from handuflow.platform.storage.base import StorageProvider
-from handuflow.platform.storage.path import StoragePath
 from handuflow.platform.exceptions.domains.configuration import ConfigurationError
 from handuflow.platform.exceptions.domains.storage import StorageError
+from handuflow.platform.storage.base import StorageProvider
+from handuflow.platform.storage.path import StoragePath
 
 from ._paths import parent_of
-
 
 _EMIT_ERRORS = (
     AttributeError,
@@ -23,7 +22,7 @@ _EMIT_ERRORS = (
     UnicodeError,
     ValueError,
     ConfigurationError,
-    StorageError
+    StorageError,
 )
 
 

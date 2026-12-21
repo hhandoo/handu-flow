@@ -1,4 +1,4 @@
-"""Built-in HanduFLOW load strategies, by load_details.type."""
+"""Built-in handu-flow load strategies, by load_details.type."""
 
 from __future__ import annotations
 

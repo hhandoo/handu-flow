@@ -1,4 +1,4 @@
-"""HanduFLOW configuration file content validation."""
+"""handu-flow configuration file content validation."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ SYSTEM_NAME_PATTERN = re.compile(
 
 
 class EnforceMasterConfig(Validation):
-    """Validate the contents of the HanduFLOW config.ini file."""
+    """Validate the contents of the handu-flow config.ini file."""
 
     @property
     def name(self) -> str:
@@ -45,7 +45,7 @@ class EnforceMasterConfig(Validation):
         self,
         configuration_context: ConfigurationContext,
     ) -> ValidationResult:
-        """Validate the HanduFLOW configuration."""
+        """Validate the handu-flow configuration."""
 
         logger = configuration_context.logging.logger
         provider = configuration_context.storage_manager.provider
@@ -93,7 +93,7 @@ class EnforceMasterConfig(Validation):
                 cause=exc,
             ) from exc
 
-        message = "HanduFLOW configuration is valid."
+        message = "handu-flow configuration is valid."
 
         logger.info(message)
 

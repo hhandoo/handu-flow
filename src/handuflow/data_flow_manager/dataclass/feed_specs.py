@@ -1,11 +1,12 @@
-"""Load manifest definitions for HanduFLOW."""
+"""Load manifest definitions for handu-flow."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from .optimize_command import OptimizeCommand
+
 from .custom_selection import CustomSelection
 from .enforce_schema import EnforceSchema
+from .optimize_command import OptimizeCommand
 
 
 @dataclass(slots=True)

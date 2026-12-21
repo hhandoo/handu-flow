@@ -1,4 +1,4 @@
-"""Load result definitions for HanduFLOW."""
+"""Load result definitions for handu-flow."""
 
 from __future__ import annotations
 
