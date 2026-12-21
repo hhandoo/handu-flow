@@ -260,7 +260,7 @@ class EnforceHFDirStructure(Validation):
 
             if any(
                 provider.is_directory(child)
-                and self._path_name(child) not in ignored_directories
+                and not self._is_ignored_directory(child, ignored_directories)
                 for child in children
             ):
                 continue

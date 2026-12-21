@@ -15,7 +15,7 @@ class ValidationRunner:
 
     def __init__(self, configuration_context: ConfigurationContext) -> None:
         self._configuration_context = configuration_context
-        self._validations = VALIDATIONS
+        self._validations = list(VALIDATIONS)
 
     def add_validation(self, validation: Validation) -> None:
         self._validations.append(validation)

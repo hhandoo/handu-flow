@@ -34,12 +34,28 @@ class EnforceFeedMeta(FeedConfigurationValidation):
     ) -> ValidationResult:
         """Validate feed_meta in all feed configuration YAML files."""
 
+        # unique_identifier -> feed file, and (dependency, feed file) pairs,
+        # collected across files for the cross-feed checks.
+        identifiers: dict[str, StoragePath] = {}
+        dependencies: list[tuple[str, StoragePath]] = []
+
         return self._run_feed_configuration_validation(
             configuration_context,
             scope_label="feed_meta",
             success_message="Feed metadata is valid.",
             unexpected_error_message="Unexpected error during feed_meta validation.",
-            validate_file=self.__validate_file,
+            validate_file=lambda provider, yml_file, logger: self.__validate_file(
+                provider,
+                yml_file,
+                logger,
+                identifiers,
+                dependencies,
+            ),
+            finalize=lambda logger: self.__validate_dependencies_exist(
+                identifiers,
+                dependencies,
+                logger,
+            ),
         )
 
     def __validate_file(
@@ -47,6 +63,8 @@ class EnforceFeedMeta(FeedConfigurationValidation):
         provider: StorageProvider,
         yml_file: StoragePath,
         logger: logging.Logger,
+        identifiers: dict[str, StoragePath],
+        dependencies: list[tuple[str, StoragePath]],
     ) -> None:
         """Validate feed_meta in one YAML file."""
 
@@ -85,6 +103,7 @@ class EnforceFeedMeta(FeedConfigurationValidation):
             feed_meta,
             yml_file,
             logger,
+            identifiers,
         )
 
         self.__validate_vacuum_hours(
@@ -97,6 +116,7 @@ class EnforceFeedMeta(FeedConfigurationValidation):
             feed_meta,
             yml_file,
             logger,
+            dependencies,
         )
 
         self.__validate_optional_string_field(
@@ -117,8 +137,9 @@ class EnforceFeedMeta(FeedConfigurationValidation):
         feed_meta: dict[str, Any],
         yml_file: StoragePath,
         logger: logging.Logger,
+        identifiers: dict[str, StoragePath],
     ) -> None:
-        """Validate feed_meta.unique_identifier."""
+        """Validate feed_meta.unique_identifier and record it for cross-feed checks."""
 
         unique_identifier = feed_meta.get("unique_identifier")
 
@@ -131,6 +152,22 @@ class EnforceFeedMeta(FeedConfigurationValidation):
             self._raise_validation_error(
                 ValidationErrors.FEED_META_UNIQUE_IDENTIFIER_MISSING,
             )
+
+        existing = identifiers.get(unique_identifier)
+
+        if existing is not None:
+            logger.warning(
+                "feed_meta.unique_identifier '%s' is used by both %s and %s",
+                unique_identifier,
+                existing.uri,
+                yml_file.uri,
+            )
+
+            self._raise_validation_error(
+                ValidationErrors.FEED_META_UNIQUE_IDENTIFIER_DUPLICATE,
+            )
+
+        identifiers[unique_identifier] = yml_file
 
     def __validate_vacuum_hours(
         self,
@@ -181,8 +218,9 @@ class EnforceFeedMeta(FeedConfigurationValidation):
         feed_meta: dict[str, Any],
         yml_file: StoragePath,
         logger: logging.Logger,
+        dependencies: list[tuple[str, StoragePath]],
     ) -> None:
-        """Validate optional feed_meta.depends_on."""
+        """Validate optional feed_meta.depends_on and record its entries."""
 
         if "depends_on" not in feed_meta:
             return
@@ -212,6 +250,30 @@ class EnforceFeedMeta(FeedConfigurationValidation):
                 self._raise_validation_error(
                     ValidationErrors.FEED_META_DEPENDS_ON_INVALID,
                 )
+
+            dependencies.append((dependency, yml_file))
+
+    def __validate_dependencies_exist(
+        self,
+        identifiers: dict[str, StoragePath],
+        dependencies: list[tuple[str, StoragePath]],
+        logger: logging.Logger,
+    ) -> None:
+        """Validate that every depends_on entry names an existing feed."""
+
+        for dependency, yml_file in dependencies:
+            if dependency in identifiers:
+                continue
+
+            logger.warning(
+                "feed_meta.depends_on names unknown feed '%s': %s",
+                dependency,
+                yml_file.uri,
+            )
+
+            self._raise_validation_error(
+                ValidationErrors.FEED_META_DEPENDS_ON_UNKNOWN,
+            )
 
     def __validate_optional_string_field(
         self,

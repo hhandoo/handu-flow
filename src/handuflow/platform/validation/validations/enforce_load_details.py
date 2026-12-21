@@ -12,12 +12,12 @@ from ...storage.base import StorageProvider
 from ..dataclasses import ValidationResult
 from ._common import FeedConfigurationValidation, require_mapping
 
+# Only load types that have a registered load strategy are accepted.
+# APPEND_LOAD, INCREMENTAL_CDC and SCD_TYPE_2 are added here when their
+# strategies are implemented.
 LOAD_TYPES = frozenset(
     {
         "FULL_LOAD",
-        "INCREMENTAL_CDC",
-        "APPEND_LOAD",
-        "SCD_TYPE_2",
     }
 )
 
