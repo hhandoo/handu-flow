@@ -32,7 +32,7 @@ jobs:
         run: |
           echo "::error::Releases run from main only (got $GITHUB_REF)."
           exit 1
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Version is MAJOR.MINOR.PATCH
@@ -79,7 +79,7 @@ jobs:
       VERSION: ${{ inputs.version }}
       SETUPTOOLS_SCM_PRETEND_VERSION: ${{ inputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: actions/setup-python@v7

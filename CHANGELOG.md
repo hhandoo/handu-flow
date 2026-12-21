@@ -10,6 +10,12 @@ starting a release, rename `Unreleased` to the version and date.
 
 ## [Unreleased]
 
+### Changed
+
+- GitHub Actions updated: checkout v7, setup-python v7, upload-artifact v7,
+  download-artifact v8, codeql-action v4.
+- Dependabot version updates removed; the repository keeps only `dev` and `main`.
+
 ## [1.0.0] - 2026-12-21
 
 First release under the name `handu-flow` (import package `handuflow`).
