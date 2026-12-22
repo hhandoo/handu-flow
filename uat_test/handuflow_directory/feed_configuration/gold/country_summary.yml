@@ -1,0 +1,38 @@
+# FULL_LOAD of an aggregate built on another feed's target.
+# depends_on makes it load after customers_cdc in the same run.
+feed_meta:
+  unique_identifier: "country_summary"
+  pipeline: "uat"
+  vacuum_hours: 168
+  depends_on: ["customers_cdc"]
+
+load_details:
+  type: "FULL_LOAD"
+
+source:
+  catalog:
+  namespace: ["uat_target"]
+  name: "customers_cdc"
+  format: "delta"
+
+target:
+  catalog:
+  namespace: ["uat_target"]
+  name: "country_summary"
+  format: "delta"
+
+feed_specs:
+  primary_key: "country"
+  custom_selection:
+    enabled: true
+    sql_file: "sql/country_summary.sql"
+
+# POST_LOAD, because this feed's source (customers_cdc) only exists after the first load.
+data_quality_checks:
+  - check_group_identifier: "country_summary_unique_country"
+    description: "one summary row per country"
+    run_type: "POST_LOAD"
+    column: "country"
+    checks:
+      - name: "null_check"
+      - name: "duplicate_check"

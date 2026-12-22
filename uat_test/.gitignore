@@ -1,0 +1,6 @@
+# Created when the notebook runs
+spark-warehouse/
+metastore_db/
+derby.log
+handuflow_directory/logs/
+.ipynb_checkpoints/

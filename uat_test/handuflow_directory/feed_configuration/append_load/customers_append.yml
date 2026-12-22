@@ -1,0 +1,32 @@
+# APPEND_LOAD: the target keeps every row ever inserted into the source.
+# Source updates and deletes are ignored by design.
+feed_meta:
+  unique_identifier: "customers_append"
+  pipeline: "uat"
+  vacuum_hours: 168
+
+load_details:
+  type: "APPEND_LOAD"
+
+source:
+  catalog:
+  namespace: ["uat_source"]
+  name: "customers"
+  format: "delta"
+
+target:
+  catalog:
+  namespace: ["uat_target"]
+  name: "customers_append"
+  format: "delta"
+
+feed_specs:
+  primary_key: "customer_id"
+
+data_quality_checks:
+  - check_group_identifier: "customers_append_key"
+    description: "customer_id is present in the source"
+    run_type: "PRE_LOAD"
+    column: "customer_id"
+    checks:
+      - name: "null_check"

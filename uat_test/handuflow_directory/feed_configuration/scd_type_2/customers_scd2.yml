@@ -1,0 +1,33 @@
+# SCD_TYPE_2: the target holds the current state plus the full history of every key.
+feed_meta:
+  unique_identifier: "customers_scd2"
+  pipeline: "uat"
+  vacuum_hours: 168
+
+load_details:
+  type: "SCD_TYPE_2"
+
+source:
+  catalog:
+  namespace: ["uat_source"]
+  name: "customers"
+  format: "delta"
+
+target:
+  catalog:
+  namespace: ["uat_target"]
+  name: "customers_scd2"
+  format: "delta"
+
+feed_specs:
+  primary_key: "customer_id"
+
+data_quality_checks:
+  - check_group_identifier: "customers_scd2_one_current_row"
+    description: "each customer has at most one current version"
+    run_type: "POST_LOAD"
+    column: "customer_id"
+    checks:
+      - name: "custom_check"
+        sql_query_full_dataset: "SELECT customer_id FROM uat_target.customers_scd2 WHERE __x_is_current"
+        sql_query_fail_dataset: "SELECT customer_id FROM uat_target.customers_scd2 WHERE __x_is_current GROUP BY customer_id HAVING COUNT(*) > 1"

@@ -1,0 +1,33 @@
+# INCREMENTAL_CDC: the target holds the current state of the source.
+# Inserts, updates and deletes are applied from the Delta change data feed.
+feed_meta:
+  unique_identifier: "customers_cdc"
+  pipeline: "uat"
+  vacuum_hours: 168
+
+load_details:
+  type: "INCREMENTAL_CDC"
+
+source:
+  catalog:
+  namespace: ["uat_source"]
+  name: "customers"
+  format: "delta"
+
+target:
+  catalog:
+  namespace: ["uat_target"]
+  name: "customers_cdc"
+  format: "delta"
+
+feed_specs:
+  primary_key: "customer_id"
+  partition_columns: ["country"]
+
+data_quality_checks:
+  - check_group_identifier: "customers_cdc_unique_key"
+    description: "customer_id is unique in the CDC target"
+    run_type: "POST_LOAD"
+    column: "customer_id"
+    checks:
+      - name: "duplicate_check"

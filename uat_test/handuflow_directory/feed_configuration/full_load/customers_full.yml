@@ -1,0 +1,55 @@
+# FULL_LOAD: the target is an exact copy of the source, reloaded whenever the source changes.
+feed_meta:
+  unique_identifier: "customers_full"
+  pipeline: "uat"
+  vacuum_hours: 168
+
+load_details:
+  type: "FULL_LOAD"
+
+source:
+  catalog:
+  namespace: ["uat_source"]
+  name: "customers"
+  format: "delta"
+
+target:
+  catalog:
+  namespace: ["uat_target"]
+  name: "customers_full"
+  format: "delta"
+
+feed_specs:
+  primary_key: "customer_id"
+  custom_selection:
+    enabled: false
+  optimize_command:
+    enabled: true
+    zorder_by: ["country"]
+
+data_quality_checks:
+  - check_group_identifier: "customers_full_key"
+    description: "customer_id is present and unique in the source"
+    run_type: "PRE_LOAD"
+    column: "customer_id"
+    checks:
+      - name: "null_check"
+      - name: "duplicate_check"
+
+  - check_group_identifier: "customers_full_email"
+    description: "every source customer has an email"
+    run_type: "PRE_LOAD"
+    column: "email"
+    checks:
+      - name: "null_check"
+      - name: "not_blank_check"
+
+  - check_group_identifier: "customers_full_balance"
+    description: "balances in the target are between 0 and 1,000,000"
+    run_type: "POST_LOAD"
+    column: "balance"
+    checks:
+      - name: "range_check"
+        range:
+          from_inc: 0
+          to_exc: 1000000

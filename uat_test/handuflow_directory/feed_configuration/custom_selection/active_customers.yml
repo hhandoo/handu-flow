@@ -1,0 +1,43 @@
+# FULL_LOAD with a custom selection (SQL file) and an enforced schema:
+# only active customers, only the listed columns, balance cast to double.
+feed_meta:
+  unique_identifier: "active_customers"
+  pipeline: "uat"
+  vacuum_hours: 168
+
+load_details:
+  type: "FULL_LOAD"
+
+source:
+  catalog:
+  namespace: ["uat_source"]
+  name: "customers"
+  format: "delta"
+
+target:
+  catalog:
+  namespace: ["uat_target"]
+  name: "active_customers"
+  format: "delta"
+
+feed_specs:
+  primary_key: "customer_id"
+  custom_selection:
+    enabled: true
+    sql_file: "sql/active_customers.sql"
+  enforce_schema:
+    type: struct
+    fields:
+      - { name: customer_id, type: integer, nullable: false, metadata: {} }
+      - { name: email, type: string, nullable: true, metadata: {} }
+      - { name: country, type: string, nullable: true, metadata: {} }
+      - { name: segment, type: string, nullable: true, metadata: {} }
+      - { name: balance, type: double, nullable: true, metadata: {} }
+
+data_quality_checks:
+  - check_group_identifier: "active_customers_balance"
+    description: "active customers have a balance"
+    run_type: "POST_LOAD"
+    column: "balance"
+    checks:
+      - name: "null_check"
