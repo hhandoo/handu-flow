@@ -55,8 +55,13 @@ def feed(
     identifier: str | None = None,
     catalog: str | None = "spark_catalog",
     groups: list[dict[str, Any]] | None = None,
+    target_database: str = "curated",
+    target_table: str | None = None,
 ) -> dict[str, Any]:
-    """Return a feed in the shape the validator and loader use (source.name)."""
+    """Return a feed in the shape the validator and loader use (source.name).
+
+    PRE_LOAD checks run on the source table, POST_LOAD checks on the target table.
+    """
 
     return {
         "feed_meta": {"unique_identifier": identifier or table, "vacuum_hours": 168},
@@ -69,8 +74,8 @@ def feed(
         },
         "target": {
             "catalog": catalog,
-            "namespace": ["curated"],
-            "name": table,
+            "namespace": [target_database],
+            "name": target_table or table,
             "format": "delta",
         },
         "feed_specs": {"primary_key": "id"},

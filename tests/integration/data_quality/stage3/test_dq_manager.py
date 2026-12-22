@@ -75,6 +75,42 @@ def test_validated_feed_runs_its_checks(
     ]
 
 
+def test_post_load_checks_run_on_the_target_and_pre_load_on_the_source(
+    make_table: Callable[..., str],
+    database: str,
+    run_manager: Callable[..., list[Any]],
+) -> None:
+    """
+    PRE_LOAD checks read the feed's source, POST_LOAD checks its target.
+    The source has a NULL id and the target has none, so only PRE_LOAD fails.
+    """
+    source = make_table([(1,), (None,)], "id INT")
+    target = make_table([(1,), (2,), (3,)], "id INT")
+    groups = [
+        check_group("on_source", column="id", checks=[{"name": "null_check"}]),
+        check_group(
+            "on_target", column="id", checks=[{"name": "null_check"}], run_type="POST_LOAD"
+        ),
+    ]
+    feeds = {
+        "orders/orders.yml": feed(
+            database, source, groups=groups, target_database=database, target_table=target
+        )
+    }
+
+    pre = run_manager(feeds, "PRE_LOAD")
+    post = run_manager(feeds, "POST_LOAD")
+
+    assert [(r.check_group_identifier, r.total_rows, r.is_passed) for r in pre] == [
+        ("on_source", 2, False)
+    ]
+    assert [(r.check_group_identifier, r.total_rows, r.is_passed) for r in post] == [
+        ("on_target", 3, True)
+    ]
+    assert source in pre[0].table_name
+    assert target in post[0].table_name
+
+
 def test_only_groups_of_the_requested_run_type_run(
     make_table: Callable[..., str],
     database: str,
@@ -85,7 +121,7 @@ def test_only_groups_of_the_requested_run_type_run(
     """
     table = make_table([(1,), (2,)], "id INT")
     groups = [check_group("before"), check_group("after", run_type="POST_LOAD")]
-    feeds = {"orders/orders.yml": feed(database, table, groups=groups)}
+    feeds = {"orders/orders.yml": feed(database, table, groups=groups, target_database=database)}
 
     pre = run_manager(feeds, "PRE_LOAD")
     post = run_manager(feeds, "POST_LOAD")

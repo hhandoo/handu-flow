@@ -4,6 +4,7 @@ import yaml
 
 from ..dataclasses.address import Address, normalize_catalog, normalize_namespace
 from ..platform.configurator.dataclasses.context import ConfigurationContext
+from ..platform.exceptions.definition import ErrorDefinition
 from ..platform.exceptions.domains.data_quality import DataQualityError
 from ..platform.exceptions.errors.data_quality import DataQualityErrors
 from .base import BaseDataQualityCheck
@@ -62,13 +63,12 @@ class DataQualityManager:
                     file_path=current_feed.uri,
                 )
 
-            source_raw = config.get("source")
-
-            if not isinstance(source_raw, dict):
-                raise DataQualityError(
-                    DataQualityErrors.INVALID_FEED_SOURCE_CONFIGURATION,
-                    file_path=current_feed.uri,
-                )
+            source_paths = self.__table_paths(
+                config.get("source"),
+                "source",
+                DataQualityErrors.INVALID_FEED_SOURCE_CONFIGURATION,
+                current_feed.uri,
+            )
 
             feed_meta_raw = config.get("feed_meta")
 
@@ -86,7 +86,6 @@ class DataQualityManager:
                     file_path=current_feed.uri,
                 )
 
-            source = cast(dict[str, Any], source_raw)
             feed_meta = cast(dict[str, Any], feed_meta_raw)
 
             data_quality_checks = cast(
@@ -94,48 +93,18 @@ class DataQualityManager:
                 data_quality_checks_raw,
             )
 
-            # ------------------------------------------------------------------
-            # Build Address
-            # ------------------------------------------------------------------
-
-            # Read the source address the same way validation and the load
-            # manager do: optional catalog, namespace as a list of names.
-            source_table = source.get("name")
-            source_format = source.get("format")
+            # PRE_LOAD checks run on the feed's source, POST_LOAD checks on its target.
+            table_paths = {
+                "PRE_LOAD": source_paths,
+                "POST_LOAD": self.__table_paths(
+                    config.get("target"),
+                    "target",
+                    DataQualityErrors.INVALID_FEED_TARGET_CONFIGURATION,
+                    current_feed.uri,
+                ),
+            }
 
             feed_identifier = feed_meta.get("unique_identifier")
-
-            try:
-                source_catalog = normalize_catalog(source.get("catalog"))
-            except ValueError:
-                raise DataQualityError(
-                    DataQualityErrors.INVALID_FEED_SOURCE_CONFIGURATION,
-                    file_path=current_feed.uri,
-                    field="source.catalog",
-                ) from None
-
-            try:
-                source_namespace = normalize_namespace(source.get("namespace"))
-            except ValueError:
-                raise DataQualityError(
-                    DataQualityErrors.INVALID_FEED_SOURCE_CONFIGURATION,
-                    file_path=current_feed.uri,
-                    field="source.namespace",
-                ) from None
-
-            if not isinstance(source_table, str) or not source_table:
-                raise DataQualityError(
-                    DataQualityErrors.INVALID_FEED_SOURCE_CONFIGURATION,
-                    file_path=current_feed.uri,
-                    field="source.name",
-                )
-
-            if not isinstance(source_format, str) or not source_format:
-                raise DataQualityError(
-                    DataQualityErrors.INVALID_FEED_SOURCE_CONFIGURATION,
-                    file_path=current_feed.uri,
-                    field="source.format",
-                )
 
             if not isinstance(feed_identifier, str) or not feed_identifier:
                 raise DataQualityError(
@@ -144,29 +113,10 @@ class DataQualityManager:
                     field="feed_meta.unique_identifier",
                 )
 
-            source_address = Address(
-                catalog=source_catalog,
-                namespace=source_namespace,
-                name=source_table,
-                format=source_format,
-            )
-
-            # Address is now responsible for constructing the identifier.
-            full_table_path = source_address.table_identifier
-
-            # Keep the unqualified namespace + table path for compatibility
-            # with existing CheckObj consumers.
-            table_path = ".".join(
-                f"`{part}`"
-                for part in (
-                    *source_address.namespace,
-                    source_address.name,
-                )
-            )
-
             logger.info(
-                "Source address [%s].",
-                full_table_path,
+                "Source address [%s], target address [%s].",
+                table_paths["PRE_LOAD"][0],
+                table_paths["POST_LOAD"][0],
             )
 
             logger.info(
@@ -252,6 +202,12 @@ class DataQualityManager:
                         check_group=check_group_identifier,
                     )
 
+                run_type = dq_check.get("run_type", "")
+                full_table_path, table_path = table_paths.get(
+                    run_type.strip().upper() if isinstance(run_type, str) else "",
+                    table_paths["PRE_LOAD"],
+                )
+
                 parsed_data_quality_checks.append(
                     CheckObj(
                         full_file_path=current_feed.uri,
@@ -287,6 +243,52 @@ class DataQualityManager:
         )
 
         return parsed_data_quality_checks
+
+    @staticmethod
+    def __table_paths(
+        section_raw: object,
+        section_name: str,
+        error: ErrorDefinition,
+        file_uri: str,
+    ) -> tuple[str, str]:
+        """Return (full table path, namespace.table path) of a feed's source or target.
+
+        Reads the address the same way validation and the load manager do:
+        optional catalog, namespace as a list of names.
+        """
+        if not isinstance(section_raw, dict):
+            raise DataQualityError(error, file_path=file_uri)
+
+        section = cast(dict[str, Any], section_raw)
+
+        try:
+            catalog = normalize_catalog(section.get("catalog"))
+        except ValueError:
+            raise DataQualityError(
+                error, file_path=file_uri, field=f"{section_name}.catalog"
+            ) from None
+
+        try:
+            namespace = normalize_namespace(section.get("namespace"))
+        except ValueError:
+            raise DataQualityError(
+                error, file_path=file_uri, field=f"{section_name}.namespace"
+            ) from None
+
+        name = section.get("name")
+        if not isinstance(name, str) or not name:
+            raise DataQualityError(error, file_path=file_uri, field=f"{section_name}.name")
+
+        table_format = section.get("format")
+        if not isinstance(table_format, str) or not table_format:
+            raise DataQualityError(error, file_path=file_uri, field=f"{section_name}.format")
+
+        address = Address(catalog=catalog, namespace=namespace, name=name, format=table_format)
+
+        # Keep the unqualified namespace + table path for compatibility
+        # with existing CheckObj consumers.
+        table_path = ".".join(f"`{part}`" for part in (*address.namespace, address.name))
+        return address.table_identifier, table_path
 
     def run(self, run_type: str = "PRE_LOAD") -> list[CheckResult]:
         logger = self.config_context.logging.logger

@@ -84,6 +84,14 @@ class DataQualityErrors:
         message="Dependency dataset configuration is invalid or missing required fields.",
     )
 
+    INVALID_FEED_TARGET_CONFIGURATION = ErrorDefinition(
+        code="HF-DATA-QUALITY-015",
+        message=(
+            "The feed target configuration specified in YML is invalid, please check the "
+            "YML file and ensure that the target configuration is correct."
+        ),
+    )
+
     UNKNOWN = ErrorDefinition(
         code="HF-DATA-QUALITY-999",
         message="An unexpected error occurred while executing data quality checks.",
