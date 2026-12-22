@@ -10,6 +10,23 @@ starting a release, rename `Unreleased` to the version and date.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-22
+
+### Fixed
+
+- `POST_LOAD` data quality checks now run on the feed's target table. In 1.0.0 they ran
+  on the source table, so a post-load check never saw the loaded data.
+
+### Added
+
+- Error `HF-DATA-QUALITY-015` for an invalid `target` section in a feed read by the
+  data quality manager.
+
+### Documentation
+
+- `docs/CONFIGURATION.md` now says that every feed needs at least one data quality
+  check group, and when `PRE_LOAD` and `POST_LOAD` groups run.
+
 ### Changed
 
 - GitHub Actions updated: checkout v7, setup-python v7, upload-artifact v7,
