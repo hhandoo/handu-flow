@@ -32,7 +32,7 @@ jobs:
         run: |
           echo "::error::Releases run from main only (got $GITHUB_REF)."
           exit 1
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Version is MAJOR.MINOR.PATCH
@@ -65,7 +65,7 @@ jobs:
               raise SystemExit(f"::error::CHANGELOG.md has no '## [{version}]' section with notes.")
           pathlib.Path("release-notes.md").write_text(match.group(1).strip() + "\n", encoding="utf-8")
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-notes
           path: release-notes.md
@@ -79,10 +79,10 @@ jobs:
       VERSION: ${{ inputs.version }}
       SETUPTOOLS_SCM_PRETEND_VERSION: ${{ inputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - uses: actions/setup-java@v4
@@ -104,7 +104,7 @@ jobs:
           python -m venv /tmp/wheel-env
           /tmp/wheel-env/bin/pip install --quiet "dist/handu_flow-${VERSION}-py3-none-any.whl[spark]"
           cd /tmp && /tmp/wheel-env/bin/python "$GITHUB_WORKSPACE/scripts/smoke_installed.py" "$VERSION"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
@@ -125,11 +125,11 @@ jobs:
       VERSION: ${{ inputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-notes
       - name: Create tag v${{ inputs.version }} and the GitHub Release
@@ -155,7 +155,7 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
     steps:
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - name: pip install handu-flow==${{ inputs.version }}

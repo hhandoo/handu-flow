@@ -99,7 +99,7 @@ feed_specs:
       - { name: order_id, type: long, nullable: false, metadata: {} }
       - { name: amount, type: "decimal(18,2)", nullable: true, metadata: {} }
 
-data_quality_checks:                   # see below
+data_quality_checks:                   # required: at least one check group
   - check_group_identifier: "orders_ids"
     description: "order ids are present"
     run_type: "PRE_LOAD"
@@ -146,8 +146,12 @@ case-insensitively).
 
 ### data_quality_checks
 
-A list of check groups. Each group runs its checks on one column of the feed's source
-(`PRE_LOAD`) or target (`POST_LOAD`).
+A list of check groups. Every feed needs at least one: a feed without
+`data_quality_checks`, or with an empty list, fails validation (`HF-VALIDATION-066`,
+`HF-VALIDATION-067`). Each group runs its checks on one column of the feed's source
+(`PRE_LOAD`, before any feed loads) or of its target (`POST_LOAD`, after all feeds
+loaded). A `PRE_LOAD` group whose source is another feed's target needs that table to
+exist before the run, so use `POST_LOAD` for such feeds.
 
 | Key | Required | Rule |
 |---|---|---|

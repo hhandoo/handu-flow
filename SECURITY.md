@@ -26,6 +26,6 @@ credited in the advisory unless you prefer otherwise.
 - Feed YAML, `config.ini` and custom SQL files are trusted input: `custom_selection` and
   `custom_check` run the SQL they contain. Protect these files like code.
 - Dependencies are audited with `pip-audit` and the code with `bandit` and CodeQL in
-  CI; Dependabot proposes dependency updates.
+  CI.
 - Releases are published from GitHub Actions with PyPI Trusted Publishing, without
   long-lived API tokens.
