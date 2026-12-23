@@ -64,7 +64,7 @@ def test_restore_in_the_range_is_loaded_by_snapshot_comparison(
 def test_restore_after_an_interrupted_load_keeps_target_equal_to_source(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """QA-DEFECT C24 (SCD_TYPE_2 manifestation).
+    """Regression for QA defect C24 (fixed) (SCD_TYPE_2 manifestation).
 
     docs/load-types.md "SCD_TYPE_2": "These rules hold after every load: ... The current
     rows' business columns hold exactly the source snapshot at V". "Re-runs": a load

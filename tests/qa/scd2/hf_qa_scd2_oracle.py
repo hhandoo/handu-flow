@@ -164,7 +164,8 @@ class Scd2Model:
 
     ``touched`` is the set of keys in the change set: every key of the change feed for
     ``L+1 .. V`` (incremental), or the keys whose documented hash differs between the
-    snapshots at ``L`` and ``V`` (snapshot comparison), or every key (initial load).
+    snapshot at ``V`` and the current versions (snapshot comparison), or every key
+    (initial load).
     Hashes are compared with ``doc_row_hash`` over the snapshot's columns, as the
     documented ``__x_row_hash`` is.
     """
@@ -757,14 +758,17 @@ class Scd2Harness:
         if mode == "INITIAL" or last is None:
             return None
         if mode == "SNAPSHOT_COMPARISON":
-            old_columns, new_columns = self.columns_at(last), self.columns_at(pinned)
-            old = self.model.keyed(snapshot(self.spark, self.source, last), old_columns)
+            # docs/load-types.md "When the change feed cannot be trusted": the snapshot at V
+            # is compared with the target's current rows (here: the model's current
+            # versions), not with the source at L, which the target no longer matches
+            # after an interrupted load (QA defect C24).
+            new_columns = self.columns_at(pinned)
             new = self.model.keyed(snapshot(self.spark, self.source, pinned), new_columns)
-            touched = {k for k in old if k not in new}
+            current = self.model.current()
+            touched = {k for k in current if k not in new}
             for k, values in new.items():
-                if k not in old or doc_row_hash(values, new_columns) != doc_row_hash(
-                    old[k], old_columns
-                ):
+                version = current.get(k)
+                if version is None or version.row_hash != doc_row_hash(values, new_columns):
                     touched.add(k)
             return touched
         return {

@@ -154,6 +154,8 @@ class LoadStrategy(ABC):
         self.load_manifest = load_manifest
         self.configuration_context = configuration_context
         self.spark_session: SparkSession = configuration_context.spark_config.spark
+        #: Delta table id of the staging table this load wrote (see _write_staging).
+        self.staging_table_id: str | None = None
 
     @abstractmethod
     def execute(self) -> LoadResult:
@@ -483,14 +485,33 @@ class LoadStrategy(ABC):
         )
 
     def _write_staging(self, frame: DataFrame) -> DataFrame:
-        """Drop and rewrite this target's staging table with ``frame``; return the staged rows."""
+        """Drop and rewrite this target's staging table with ``frame``; return the staged rows.
+
+        The Delta table id of the staging table just written is kept in
+        ``staging_table_id``, so a load can tell whether another run replaced the
+        staging table before the target was loaded from it.
+        """
 
         staging = self._build_staging_layer()
         self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
             f"DROP TABLE IF EXISTS {staging}"
         )
         frame.write.format("delta").mode("overwrite").saveAsTable(staging)
+        self.staging_table_id = self._table_id(staging)
         return self.spark_session.table(staging)
+
+    def _table_id(self, table_identifier: str) -> str | None:
+        """The Delta table id of a table, or None when it does not exist."""
+
+        try:
+            row = self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
+                f"DESCRIBE DETAIL {table_identifier}"
+            ).first()
+        except AnalysisException as error:
+            if (error.getCondition() or "").startswith(_NOT_FOUND_CONDITIONS):
+                return None
+            raise
+        return None if row is None or row["id"] is None else str(row["id"])
 
     # --------------------------------------------------------- maintenance
 
@@ -567,8 +588,52 @@ class LoadStrategy(ABC):
         except Exception:
             return -1
 
+    def _commit_metrics(self, table: Address, version: int) -> dict[str, str] | None:
+        """The operation metrics of the commit with this version, or None if there is none."""
+
+        row = (
+            DeltaTable.forName(self.spark_session, table.table_identifier)
+            .history()
+            .where(F.col("version") == version)
+            .select("operationMetrics")
+            .first()
+        )
+        if row is None:
+            return None
+        return dict(cast(dict[str, str] | None, row["operationMetrics"]) or {})
+
+    def _tagged_commit(
+        self, table: Address, after: int, user_metadata: str
+    ) -> tuple[int, dict[str, str]] | None:
+        """The commit after version ``after`` whose userMetadata is ``user_metadata``.
+
+        Returns its version and operation metrics, or None when no such commit exists
+        (Delta skipped the write). Only the commits after ``after`` are read.
+        """
+
+        latest = self._read_delta_version(table)
+        if latest <= after:
+            return None
+        row = (
+            DeltaTable.forName(self.spark_session, table.table_identifier)
+            .history(latest - after)
+            .where((F.col("version") > after) & (F.col("userMetadata") == user_metadata))
+            .select("version", "operationMetrics")
+            .first()
+        )
+        if row is None:
+            return None
+        metrics = cast(dict[str, str] | None, row["operationMetrics"]) or {}
+        return int(row["version"]), dict(metrics)
+
     def _last_commit(self, table: Address) -> tuple[int, dict[str, str]]:
-        """Return the latest commit's version and operation metrics."""
+        """Return the latest commit's version and operation metrics.
+
+        The latest commit is not necessarily the one a load made (Delta skips empty
+        commits, and auto compaction or another writer can commit after it), so load
+        results are taken from ``_commit_metrics`` / ``_tagged_commit`` or from the
+        metrics a MERGE returns instead.
+        """
 
         row = (
             DeltaTable.forName(self.spark_session, table.table_identifier)

@@ -21,6 +21,7 @@ staging is loaded into the target.
 from __future__ import annotations
 
 from abc import abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -34,12 +35,15 @@ from ...platform.exceptions import DataFlowError, HanduflowError, LoadErrors
 from ..dataclass.load_result import LoadResult
 from .base import (
     CHANGE_FEED_COLUMNS,
+    INGESTION_DATE_COLUMN,
     LOAD_TYPE_PROPERTY,
     METADATA_COLUMNS,
     MODE_INCREMENTAL,
     MODE_INITIAL,
     MODE_SNAPSHOT_COMPARISON,
     MODE_UNCHANGED,
+    ROW_HASH_COLUMN,
+    RUN_ID_COLUMN,
     SOURCE_TABLE_ID_PROPERTY,
     SOURCE_VERSION_COLUMN,
     SOURCE_VERSION_PROPERTY,
@@ -69,8 +73,50 @@ DELETE_CHANGE = "delete"
 _IS_UPSERT = "__hf_is_upsert"
 _NULL_KEY = "__hf_null_key"
 _COMPARE_HASH = "__hf_compare_hash"
+# Working columns of the per-key consistency check. Names starting with __x_ are
+# reserved, so they never collide with a business column.
+_NET = "__x_hf_net"
+_RUNNING = "__x_hf_running"
+_AMBIGUOUS = "__x_hf_ambiguous"
+_ROWS = "__x_hf_rows"
 
 CHANGE_FEED_ENABLED_PROPERTY = "delta.enableChangeDataFeed"
+
+#: Target property an operator sets to make the next run compare source snapshots
+#: instead of reading the change feed (the non-destructive CHANGE_FEED_UNAVAILABLE
+#: recovery). The load removes it once it has recorded its progress.
+NEXT_LOAD_MODE_PROPERTY = "handuflow.nextLoadMode"
+
+# Error conditions (and Java exceptions) that mean change data or an older snapshot
+# really does not exist, so CHANGE_FEED_UNAVAILABLE is the right error. Any other
+# failure is reported as CHANGE_FEED_READ_FAILED, which says to run again.
+_MISSING_CHANGE_DATA_MARKERS = (
+    "DELTA_MISSING_CHANGE_DATA",
+    "DELTA_CHANGE_DATA_FILE_NOT_FOUND",
+    "DELTA_CHANGE_DATA_FEED_INCOMPATIBLE",
+    "DELTA_CHANGE_TABLE_FEED_DISABLED",
+    "DELTA_CDC_NOT_ALLOWED_IN_THIS_VERSION",
+    "DELTA_UNSUPPORTED_COLUMN_MAPPING_SCHEMA_CHANGE",
+    "DELTA_STREAMING_INCOMPATIBLE_SCHEMA_CHANGE",
+    "DELTA_FILE_NOT_FOUND",
+    "DELTA_VERSIONS_NOT_CONTIGUOUS",
+    "DELTA_CANNOT_TIME_TRAVEL",
+    "DELTA_LOG_FILE_NOT_FOUND",
+    "FAILED_READ_FILE.FILE_NOT_EXIST",
+    "PATH_NOT_FOUND",
+    "FileNotFoundException",
+    "VersionNotFoundException",
+)
+
+# Message of the check that the staging rows a load reads are its own.
+_FOREIGN_STAGING = "HF-LOAD-022: the staging table holds the change set of another run"
+
+# How often a load is planned again when another run loaded the target meanwhile.
+_MAX_ATTEMPTS = 3
+
+
+class _TargetMoved(Exception):
+    """Another run loaded the target (or replaced the staging table) during this load."""
 
 
 @dataclass(slots=True)
@@ -118,6 +164,10 @@ class LoadContext:
     business_columns: list[str]
     key: list[str]
     target_columns: list[str] = field(default_factory=lambda: list[str]())
+    #: Delta table id of the existing target (None for an initial load).
+    target_table_id: str | None = None
+    #: The version after which this load reads changes (incremental loads).
+    start_version: int | None = None
 
 
 class IncrementalLoadStrategy(LoadStrategy):
@@ -129,9 +179,40 @@ class IncrementalLoadStrategy(LoadStrategy):
     # ------------------------------------------------------------ sequence
 
     def execute(self) -> LoadResult:
+        """Run the load sequence; plan again if another run loaded the target meanwhile.
+
+        Before the target is written, and right after, the load checks that no other
+        run recorded progress on the target or replaced the staging table in between
+        (see ``_check_target_unchanged``, ``_owned_staging`` and
+        ``_check_staging_unchanged``). If one did, nothing is recorded and the whole
+        sequence starts again from step 1, at most ``_MAX_ATTEMPTS`` times; then the
+        load fails with CONCURRENT_LOAD.
+        """
+
         started_at = datetime.now()
+        logger = self.configuration_context.logging.logger
+        for _attempt in range(_MAX_ATTEMPTS):
+            try:
+                return self._execute_once(started_at)
+            except _TargetMoved as moved:
+                logger.warning(
+                    "Feed %s: %s while this run was loading %s; nothing was recorded, the "
+                    "load is planned again.",
+                    self.feed_id,
+                    moved,
+                    self.load_manifest.target_address.table_identifier,
+                )
+        raise DataFlowError(
+            LoadErrors.CONCURRENT_LOAD,
+            feed=self.feed_id,
+            target=self.load_manifest.target_address.table_identifier,
+            attempts=_MAX_ATTEMPTS,
+        )
+
+    def _execute_once(self, started_at: datetime) -> LoadResult:
         load_time = load_timestamp()
         logger = self.configuration_context.logging.logger
+        self.staging_table_id = None
         source = self.load_manifest.source_address
         target = self.load_manifest.target_address
 
@@ -146,6 +227,7 @@ class IncrementalLoadStrategy(LoadStrategy):
         # 2. The last loaded version, from the target.
         target_state = self._describe_table(target)
         last_version = target_state.source_version if target_state is not None else None
+        self._next_load_mode = self._requested_load_mode(target_state)
 
         # 3. Preconditions. Any failure stops the load before anything is written.
         self._check_target_ownership(target_state)
@@ -191,6 +273,7 @@ class IncrementalLoadStrategy(LoadStrategy):
                 if target_state is not None
                 else []
             ),
+            target_table_id=target_state.table_id if target_state is not None else None,
         )
 
         if target_state is None:
@@ -199,7 +282,9 @@ class IncrementalLoadStrategy(LoadStrategy):
             start = self._start_version(context)
             if start is None:
                 # APPEND_LOAD: an earlier attempt already appended this range.
+                self._check_target_unchanged(target_state)
                 self._record_progress(pinned)
+                self._clear_next_load_mode()
                 self._maintain(target)
                 return self._result(
                     started_at,
@@ -207,19 +292,24 @@ class IncrementalLoadStrategy(LoadStrategy):
                     source_version=pinned.version,
                     target_version=self._read_delta_version(target),
                 )
+            context.start_version = start
             change_set = self._incremental_change_set(snapshot, start, context)
 
-        # 5. Write the staging table.
-        staged = self._write_staging(change_set.frame)
+        # 5. Write the staging table. Only this run's rows are read back from it.
+        staged = self._owned_staging(self._write_staging(change_set.frame), context)
 
         # 6. Load the target from staging, in one commit.
         self._target_prep()
         if target_state is None:
-            counts = self._create_target(staged, context, pinned)
+            counts = self._from_staging(lambda: self._create_target(staged, context, pinned))
         else:
-            counts = self._load_target(staged, context)
+            self._check_target_unchanged(target_state)
+            counts = self._from_staging(lambda: self._load_target(staged, context))
+            self._check_staging_unchanged()
+            self._check_progress_unchanged(target_state, pinned)
             # 7. Record progress. (The initial load records it in the creating commit.)
             self._record_progress(pinned)
+            self._clear_next_load_mode()
 
         # 8. Maintain.
         self._maintain(target)
@@ -268,6 +358,133 @@ class IncrementalLoadStrategy(LoadStrategy):
         if context.last_version is None:
             raise RuntimeError("incremental step without a last loaded version")
         return context.last_version
+
+    def _current_target_rows(self) -> DataFrame:
+        """The target rows that hold the current state of each key (keyed load types)."""
+
+        return self.spark_session.table(self.load_manifest.target_address.table_identifier)
+
+    # ------------------------------------------------- overlapping runs
+
+    def _check_target_unchanged(self, planned: TableState) -> None:
+        """Plan again when another run recorded progress since this load read the target.
+
+        This catches a run that overlaps this one (a scheduler overrun or a retry
+        started while the first attempt is still alive) before this run writes the
+        target from a plan that is no longer current.
+        """
+
+        current = self._describe_table(self.load_manifest.target_address)
+        if current is None:
+            raise _TargetMoved("the target was dropped")
+        if current.table_id != planned.table_id:
+            raise _TargetMoved("the target was recreated")
+        if current.source_version != planned.source_version:
+            raise _TargetMoved(
+                f"another run recorded {SOURCE_VERSION_PROPERTY} = {current.source_version} "
+                f"(this run planned from {planned.source_version})"
+            )
+
+    def _check_progress_unchanged(self, planned: TableState, pinned: SourceState) -> None:
+        """After the target commit: plan again if another run recorded progress meanwhile.
+
+        This run's commit may then have overwritten changes the other run loaded, so
+        handuflow.sourceVersion is lowered to the smaller of the two versions before
+        planning again: the next attempt re-applies the range, which is safe for every
+        load type (see "Re-runs" in docs/load-types.md), and nothing stays lost.
+        """
+
+        current = self._describe_table(self.load_manifest.target_address)
+        if current is None or current.table_id != planned.table_id:
+            raise _TargetMoved("the target was dropped or recreated")
+        if current.source_version == planned.source_version:
+            return
+        recorded = current.source_version
+        lowered = pinned.version if recorded is None else min(recorded, pinned.version)
+        if lowered != recorded:
+            self._set_table_property(
+                self.load_manifest.target_address, SOURCE_VERSION_PROPERTY, str(lowered)
+            )
+        raise _TargetMoved(
+            f"another run recorded {SOURCE_VERSION_PROPERTY} = {recorded} while this run "
+            f"wrote the target ({SOURCE_VERSION_PROPERTY} is now {lowered})"
+        )
+
+    def _owned_staging(self, staged: DataFrame, context: LoadContext) -> DataFrame:
+        """The staged rows, failing the reading job if any row belongs to another run.
+
+        The staging table has one fixed name per target, so an overlapping run can
+        drop and rewrite it between this run's staging write and its target load.
+        Every staged row carries this run's __x_run_id and load time; the filter makes
+        the target commit fail (nothing is committed) instead of loading the other
+        run's change set.
+        """
+
+        owned = (F.col(RUN_ID_COLUMN) == F.lit(self.configuration_context.run_id)) & (
+            F.col(INGESTION_DATE_COLUMN) == F.lit(context.load_time).cast("timestamp")
+        )
+        return staged.where(
+            F.when(owned, F.lit(True)).otherwise(F.raise_error(F.lit(_FOREIGN_STAGING)))
+        )
+
+    def _from_staging(self, load: Callable[[], TargetCounts]) -> TargetCounts:
+        """Run a target load; a load that read another run's staging rows plans again."""
+
+        try:
+            return load()
+        except HanduflowError:
+            raise
+        except Exception as error:
+            if _FOREIGN_STAGING in _error_text(error):
+                raise _TargetMoved("another run rewrote the staging table") from error
+            raise
+
+    def _check_staging_unchanged(self) -> None:
+        """Plan again when the staging table was replaced before the target load read it.
+
+        A replacement with rows is caught by ``_owned_staging``; this catches one
+        without rows (or a staging table dropped and recreated in between). Progress
+        is not recorded, so the next attempt applies the range again, which every
+        load type does safely (see "Re-runs" in docs/load-types.md).
+        """
+
+        if self.staging_table_id is None:
+            return
+        if self._table_id(self.staging_identifier) != self.staging_table_id:
+            raise _TargetMoved("another run replaced the staging table")
+
+    # ------------------------------------------------- requested load mode
+
+    def _requested_load_mode(self, target_state: TableState | None) -> str | None:
+        """The value of handuflow.nextLoadMode on the target, if an operator set it."""
+
+        if target_state is None:
+            return None
+        value = target_state.properties.get(NEXT_LOAD_MODE_PROPERTY)
+        if value is None or not value.strip():
+            return None
+        mode = value.strip().upper()
+        if mode != MODE_SNAPSHOT_COMPARISON:
+            self.configuration_context.logging.logger.warning(
+                "Feed %s: the target property %s = %r is not a supported value (the only "
+                "value is %r); it is ignored and the change feed is read as usual.",
+                self.feed_id,
+                NEXT_LOAD_MODE_PROPERTY,
+                value,
+                MODE_SNAPSHOT_COMPARISON,
+            )
+            return None
+        return mode
+
+    def _clear_next_load_mode(self) -> None:
+        """Remove handuflow.nextLoadMode once the load it asked for recorded its progress."""
+
+        if getattr(self, "_next_load_mode", None) is None:
+            return
+        self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
+            f"ALTER TABLE {self.load_manifest.target_address.table_identifier} "
+            f"UNSET TBLPROPERTIES IF EXISTS ('{NEXT_LOAD_MODE_PROPERTY}')"
+        )
 
     # ----------------------------------------------------------- steps 1-3
 
@@ -424,15 +641,31 @@ class IncrementalLoadStrategy(LoadStrategy):
             frame.limit(1).collect()
         except HanduflowError:
             raise
-        except Exception as error:  # noqa: BLE001 - any failure means the version is gone
-            raise DataFlowError(
-                LoadErrors.CHANGE_FEED_UNAVAILABLE,
-                cause=error,
-                feed=self.feed_id,
-                source=self.load_manifest.source_address.table_identifier,
-                reason=f"the source snapshot at version {version} is no longer readable",
+        except Exception as error:  # noqa: BLE001 - classified, never swallowed
+            raise self._change_data_error(
+                error, reason=f"the source snapshot at version {version} could not be read"
             ) from error
         return frame
+
+    def _change_data_error(self, error: Exception, **context: Any) -> DataFlowError:
+        """CHANGE_FEED_UNAVAILABLE when the data really is gone, else CHANGE_FEED_READ_FAILED.
+
+        Only errors that say change data or a data file or version does not exist
+        (``_MISSING_CHANGE_DATA_MARKERS``) mean CHANGE_FEED_UNAVAILABLE. Anything else,
+        such as a connection reset, a storage throttle or a lost executor, may be
+        transient; it is reported as the recoverable CHANGE_FEED_READ_FAILED, whose
+        advice is to run again, never to drop the target.
+        """
+
+        text = _error_text(error)
+        missing = any(marker in text for marker in _MISSING_CHANGE_DATA_MARKERS)
+        return DataFlowError(
+            LoadErrors.CHANGE_FEED_UNAVAILABLE if missing else LoadErrors.CHANGE_FEED_READ_FAILED,
+            cause=error,
+            feed=self.feed_id,
+            source=self.load_manifest.source_address.table_identifier,
+            **context,
+        )
 
     def _read_change_feed(self, start: int, end: int) -> DataFrame:
         """The change feed for versions start..end: business columns, change type, version."""
@@ -477,9 +710,10 @@ class IncrementalLoadStrategy(LoadStrategy):
     def _probe_change_feed(self, start: int, end: int) -> tuple[DataFrame, list[Any]]:
         """Return the change feed for start..end, and its rows per commit and change type.
 
-        The probe reads the whole change feed once. Every failure to read it
-        (change data vacuumed, recorded before the change feed was enabled, or
-        not readable across a schema change) is CHANGE_FEED_UNAVAILABLE.
+        The probe reads the whole change feed once. A failure because the change
+        data does not exist (vacuumed, recorded before the change feed was enabled,
+        or not readable across a schema change) is CHANGE_FEED_UNAVAILABLE; any other
+        failure is CHANGE_FEED_READ_FAILED (see ``_change_data_error``).
         """
 
         null_key = F.lit(False)
@@ -497,14 +731,8 @@ class IncrementalLoadStrategy(LoadStrategy):
             )
         except HanduflowError:
             raise
-        except Exception as error:  # noqa: BLE001 - the change data could not be read
-            raise DataFlowError(
-                LoadErrors.CHANGE_FEED_UNAVAILABLE,
-                cause=error,
-                feed=self.feed_id,
-                source=self.load_manifest.source_address.table_identifier,
-                versions=f"{start}..{end}",
-            ) from error
+        except Exception as error:  # noqa: BLE001 - classified, never swallowed
+            raise self._change_data_error(error, versions=f"{start}..{end}") from error
 
     @property
     def business_key_columns(self) -> list[str]:
@@ -524,6 +752,18 @@ class IncrementalLoadStrategy(LoadStrategy):
     def _incremental_change_set(
         self, snapshot: DataFrame, start: int, context: LoadContext
     ) -> ChangeSet:
+        if getattr(self, "_next_load_mode", None) == MODE_SNAPSHOT_COMPARISON:
+            self.configuration_context.logging.logger.warning(
+                "Feed %s: the target property %s asks for a snapshot comparison, so the "
+                "changes in versions %d..%d are worked out by comparing source snapshots "
+                "instead of reading the change feed.",
+                self.feed_id,
+                NEXT_LOAD_MODE_PROPERTY,
+                start + 1,
+                context.source_version,
+            )
+            old = self._read_old_snapshot(start)
+            return self._snapshot_change_set(snapshot, old, context)
         restores = self._restore_commits(start + 1, context.source_version)
         if restores:
             self.configuration_context.logging.logger.warning(
@@ -635,13 +875,86 @@ class IncrementalLoadStrategy(LoadStrategy):
         reduced = flagged.withColumn("__hf_rank", F.row_number().over(latest)).where(
             F.col("__hf_rank") == 1
         )
+        reduced = self._resolve_ambiguous_keys(flagged, reduced, context)
         frame = self._stage_frame(reduced, context, F.col(COMMIT_VERSION), F.col(_IS_UPSERT))
         return ChangeSet(frame=frame, rows_read=rows_read, mode=MODE_INCREMENTAL)
+
+    def _resolve_ambiguous_keys(
+        self, flagged: DataFrame, reduced: DataFrame, context: LoadContext
+    ) -> DataFrame:
+        """Take the final state of keys the change feed cannot reduce from the source at V.
+
+        "The highest commit wins" is only right while the key is unique in the source
+        at every commit of the range. Per key, each commit adds one row per insert or
+        postimage and removes one per delete or preimage. Starting from one row at
+        ``L`` (the key existed), the running count must stay at 0 or 1; a key whose
+        count goes above that or below -1 was held twice at some commit (it was
+        inserted while it existed, or another row was moved onto it), or it did not
+        exist at L. For those keys only, the change is taken from the source snapshot
+        at ``V`` instead: present once at V is an upsert of that row, absent is a
+        delete, and present more than once is DUPLICATE_KEY, as for an initial load.
+        """
+
+        key = self.business_key_columns
+        net = F.when(F.col(_IS_UPSERT), F.lit(1)).otherwise(F.lit(-1))
+        running = (
+            Window.partitionBy(*[col(name) for name in key])
+            .orderBy(F.col(COMMIT_VERSION))
+            .rowsBetween(Window.unboundedPreceding, Window.currentRow)
+        )
+        ambiguous = (
+            flagged.groupBy(*[col(name) for name in key], F.col(COMMIT_VERSION))
+            .agg(F.sum(net).alias(_NET))
+            .withColumn(_RUNNING, F.sum(F.col(_NET)).over(running))
+            .groupBy(*[col(name) for name in key])
+            .agg(((F.max(_RUNNING) > 0) | (F.min(_RUNNING) < -1)).alias(_AMBIGUOUS))
+            .where(F.col(_AMBIGUOUS))
+            .select(*[col(name) for name in key])
+        )
+        if not ambiguous.limit(1).collect():
+            return reduced
+
+        at_v = self._read_snapshot(context.source_version).join(ambiguous, on=key, how="left_semi")
+        duplicate = (
+            at_v.groupBy(*[col(name) for name in key])
+            .agg(F.count(F.lit(1)).alias(_ROWS))
+            .where(F.col(_ROWS) > 1)
+            .limit(1)
+            .collect()
+        )
+        if duplicate:
+            raise DataFlowError(
+                LoadErrors.DUPLICATE_KEY,
+                feed=self.feed_id,
+                key=key,
+                value={name: duplicate[0][name] for name in key},
+                source_version=context.source_version,
+            )
+
+        columns = [*context.business_columns, COMMIT_VERSION, _IS_UPSERT]
+        unambiguous = reduced.join(ambiguous, on=key, how="left_anti").select(
+            *[col(name) for name in columns]
+        )
+        last_change = reduced.join(ambiguous, on=key, how="left_semi")
+        present = at_v.join(
+            last_change.select(*[col(name) for name in key], F.col(COMMIT_VERSION)), on=key
+        ).withColumn(_IS_UPSERT, F.lit(True))
+        gone = last_change.join(at_v.select(*[col(name) for name in key]), on=key, how="left_anti")
+        return unambiguous.unionByName(
+            present.select(*[col(name) for name in columns])
+        ).unionByName(gone.select(*[col(name) for name in columns]))
 
     def _snapshot_change_set(
         self, snapshot: DataFrame, old: DataFrame, context: LoadContext
     ) -> ChangeSet:
-        """Compare the snapshots at L and V on the key and the row hash (keyed load types)."""
+        """Compare the snapshot at V with the target's current rows (keyed load types).
+
+        The comparison is on the key and the row hash, against what the target holds
+        now rather than against the source snapshot at L: after a run that stopped
+        between its target commit and recording progress, the target is already past
+        L, and only the target itself shows that. The snapshot at L must still be
+        readable (CHANGE_FEED_UNAVAILABLE otherwise) and counts towards records_read.
+        """
 
         key = self.business_key_columns
         missing = [name for name in key if name not in old.columns]
@@ -656,17 +969,17 @@ class IncrementalLoadStrategy(LoadStrategy):
         self._check_snapshot_keys(snapshot, context.source_version)
         rows_read = snapshot.count() + old.count()
 
+        current = self._current_target_rows()
         new_hashed = snapshot.withColumn(_COMPARE_HASH, row_hash(list(snapshot.columns)))
-        old_hashed = old.withColumn(_COMPARE_HASH, row_hash(list(old.columns)))
         upserts = new_hashed.join(
-            old_hashed.select(*[col(name) for name in key], F.col(_COMPARE_HASH)),
+            current.select(*[col(name) for name in key], col(ROW_HASH_COLUMN).alias(_COMPARE_HASH)),
             on=[*key, _COMPARE_HASH],
             how="left_anti",
         ).drop(_COMPARE_HASH)
         deletes = (
-            old.join(snapshot.select(*[col(name) for name in key]), on=key, how="left_anti")
+            current.join(snapshot.select(*[col(name) for name in key]), on=key, how="left_anti")
             .dropDuplicates(key)
-            .select(*aligned_columns(old, snapshot.schema))
+            .select(*aligned_columns(current, snapshot.schema))
         )
         frame = self._stage_frame(
             upserts.withColumn(_IS_UPSERT, F.lit(True)).unionByName(
@@ -693,7 +1006,9 @@ class IncrementalLoadStrategy(LoadStrategy):
         if partition_columns:
             writer = writer.partitionedBy(*[col(name) for name in partition_columns])
         writer.create()
-        _, metrics = self._last_commit(self.load_manifest.target_address)
+        # The creating commit is version 0 of the new table; a later commit (auto
+        # compaction, another writer) must not be counted.
+        metrics = self._commit_metrics(self.load_manifest.target_address, 0) or {}
         inserted = int(metrics.get("numOutputRows", 0))
         return TargetCounts(inserted=inserted)
 
@@ -735,6 +1050,23 @@ class IncrementalLoadStrategy(LoadStrategy):
         return assignments
 
 
+def merge_counts(result: DataFrame | None) -> tuple[int, int, int]:
+    """(inserted, updated, deleted) from the metrics DataFrame a Delta MERGE returns.
+
+    These are the metrics of the MERGE's own commit (zero when it changed nothing and
+    Delta recorded no commit), never those of a later commit to the table.
+    """
+
+    row = result.first() if result is not None else None
+    if row is None:
+        return 0, 0, 0
+    return (
+        int(row["num_inserted_rows"] or 0),
+        int(row["num_updated_rows"] or 0),
+        int(row["num_deleted_rows"] or 0),
+    )
+
+
 def aligned_columns(frame: DataFrame, schema: StructType) -> list[Column]:
     """``frame``'s columns projected onto ``schema``: missing ones are NULL, types cast."""
 
@@ -745,6 +1077,22 @@ def aligned_columns(frame: DataFrame, schema: StructType) -> list[Column]:
         value = col(name) if name is not None else F.lit(None)
         columns.append(value.cast(field_.dataType).alias(field_.name))
     return columns
+
+
+def _error_text(error: BaseException) -> str:
+    """The text of an exception and of every exception it was raised from."""
+
+    parts: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        parts.append(f"{type(current).__name__}: {current}")
+        condition = getattr(current, "getCondition", None)
+        if callable(condition):
+            parts.append(str(condition() or ""))
+        current = current.__cause__ or current.__context__
+    return "\n".join(parts)
 
 
 def _version_ranges(versions: list[int]) -> str:

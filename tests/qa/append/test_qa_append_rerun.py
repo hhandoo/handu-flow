@@ -102,7 +102,7 @@ def test_crash_after_append_before_progress_then_rerun_appends_nothing_twice(
 def test_crash_when_last_commit_was_an_update_rerun_reports_what_it_wrote(
     world: World, monkeypatch
 ) -> None:
-    """QA-DEFECT C33 (APPEND_LOAD side): after a stopped attempt whose pinned V was an
+    """Regression for QA defect C33 (fixed) (APPEND_LOAD side): after a stopped attempt whose pinned V was an
     UPDATE commit (M < V), the re-run appends nothing but reports the stopped attempt's
     append as its own records_inserted / records_written.
 
@@ -259,7 +259,7 @@ def test_failure_while_writing_staging_leaves_the_target_untouched(
 
 
 def test_overlapping_runs_do_not_append_the_same_range_twice(world: World, monkeypatch) -> None:
-    """QA-DEFECT C30 (re-run guard side): check-then-append lets two overlapping runs both
+    """Regression for QA defect C30 (fixed) (re-run guard side): check-then-append lets two overlapping runs both
     append the range L+1..V.
 
     Invariant, not stated in docs for concurrent runs: docs/ARCHITECTURE.md "Incremental

@@ -60,7 +60,7 @@ def _one_feed_project(world: World, tmp_path: Path, load_type: str) -> Project:
 def test_overlapping_append_load_runs_do_not_append_a_range_twice(
     world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """QA-DEFECT C30.
+    """Regression for QA defect C30 (fixed).
 
     docs/load-types.md "APPEND_LOAD": the target holds "Every row ever added to the
     source"; "Before appending, the load checks whether the target already holds rows
@@ -162,7 +162,7 @@ def test_overlapping_append_load_runs_do_not_append_a_range_twice(
 def test_overlapping_cdc_runs_sharing_the_staging_table_do_not_lose_a_change(
     world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """QA-DEFECT C30.
+    """Regression for QA defect C30 (fixed).
 
     docs/load-types.md "The standard load sequence": "5. Write the staging table. The
     staging table (one per target, named by the staging layer settings) is dropped and

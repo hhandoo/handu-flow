@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from pyspark.sql import DataFrame
@@ -124,13 +125,80 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         return staged
 
     def _load_target(self, staged: DataFrame, context: LoadContext) -> TargetCounts:
-        """Append the staged rows in one commit; new source columns are added to the target."""
+        """Append the staged rows in one commit; new source columns are added to the target.
 
+        The append is an idempotent Delta write: ``txnAppId`` names the target
+        (``handuflow:APPEND_LOAD:<target table id>``) and ``txnVersion`` is the pinned
+        source version ``V``. Delta checks it inside the commit, so of two overlapping
+        runs that passed the ``__x_source_version`` check for the same ``V``, only the
+        first appends; the second writes nothing. Delta keeps transaction ids across a
+        ``RESTORE`` of the target, so a skipped write is checked against the data: if
+        the rows of this range are not in the target (a restore removed them), the
+        rows are appended under a transaction id of their own.
+
+        The counts are those of this load's own commit, found by its ``userMetadata``.
+        """
+
+        target = self.load_manifest.target_address
+        if not staged.limit(1).count():
+            # Nothing to append (for example a range of updates only): no commit at all.
+            return TargetCounts()
+        app_id = f"handuflow:{self.LOAD_TYPE}:{context.target_table_id or target.table_identifier}"
+        counts = self._append(staged, context, app_id)
+        if counts is not None:
+            return counts
+        if not self._range_in_target(context):
+            before = self._read_delta_version(target)
+            self.configuration_context.logging.logger.warning(
+                "Feed %s: Delta skipped the append for source version %d as already done, "
+                "but the target does not hold those rows (it was restored); appending them.",
+                self.feed_id,
+                context.source_version,
+            )
+            counts = self._append(staged, context, f"{app_id}@{before}")
+            if counts is not None:
+                return counts
+        self.configuration_context.logging.logger.warning(
+            "Feed %s: another attempt already appended source versions up to %d to %s; "
+            "nothing is appended.",
+            self.feed_id,
+            context.source_version,
+            target.table_identifier,
+        )
+        return TargetCounts()
+
+    def _append(self, staged: DataFrame, context: LoadContext, app_id: str) -> TargetCounts | None:
+        """One idempotent append; its counts, or None when Delta skipped it."""
+
+        target = self.load_manifest.target_address
+        before = self._read_delta_version(target)
+        tag = f"handuflow:{self.configuration_context.run_id}:{uuid.uuid4()}"
         (
             staged.write.format("delta")
             .mode("append")
             .option("mergeSchema", "true")
-            .saveAsTable(self.load_manifest.target_address.table_identifier)
+            .option("txnAppId", app_id)
+            .option("txnVersion", context.source_version)
+            .option("userMetadata", tag)
+            .saveAsTable(target.table_identifier)
         )
-        _, metrics = self._last_commit(self.load_manifest.target_address)
-        return TargetCounts(inserted=int(metrics.get("numOutputRows", 0)))
+        commit = self._tagged_commit(target, before, tag)
+        if commit is None:
+            return None
+        return TargetCounts(inserted=int(commit[1].get("numOutputRows", 0)))
+
+    def _range_in_target(self, context: LoadContext) -> bool:
+        """Whether the target holds rows appended for this load's range (start, V]."""
+
+        start = context.start_version if context.start_version is not None else -1
+        table = self.spark_session.table(self.load_manifest.target_address.table_identifier)
+        if SOURCE_VERSION_COLUMN not in table.columns:
+            return False
+        return bool(
+            table.where(
+                (F.col(SOURCE_VERSION_COLUMN) > start)
+                & (F.col(SOURCE_VERSION_COLUMN) <= context.source_version)
+            )
+            .limit(1)
+            .count()
+        )

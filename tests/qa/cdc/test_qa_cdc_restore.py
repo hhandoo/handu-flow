@@ -75,7 +75,7 @@ def test_restore_to_the_empty_first_version_deletes_every_key(world: World) -> N
 def test_c24_interrupted_run_then_restore_then_rerun(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """QA-DEFECT C24. docs/load-types.md, "The standard load sequence": "If a run stops
+    """Regression for QA defect C24 (fixed). docs/load-types.md, "The standard load sequence": "If a run stops
     between steps 6 and 7, the next run reads the same change range again. Every load
     type is safe to re-run in that case"; and "INCREMENTAL_CDC": "After every load, the
     target's business columns hold exactly the source snapshot at V."

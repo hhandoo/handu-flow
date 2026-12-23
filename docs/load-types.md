@@ -46,6 +46,10 @@ Every load type, every run, follows the same steps in this order:
 If a run stops between steps 6 and 7, the next run reads the same change range again.
 Every load type is safe to re-run in that case: see "Re-runs" below.
 
+Right before step 6, an incremental load reads the target's `handuflow.sourceVersion`
+again. If another run of the same feed recorded progress in the meantime, this run
+writes nothing and starts again from step 1 (see "Overlapping runs" below).
+
 A load also returns the target's Delta version after its commit (and after any
 optimize). The system restore point records it (see `restore.md`).
 
@@ -58,8 +62,9 @@ The business key is `feed_specs.composite_key` when that list is given, otherwis
 
 - A key column missing from the source: `KEY_COLUMN_MISSING`.
 - A null in any key column of the change set: `NULL_KEY`.
-- The same key twice in an initial-load snapshot, or twice in one source commit:
-  `DUPLICATE_KEY`.
+- The same key twice in an initial-load snapshot, twice in one source commit, or twice
+  in the source snapshot at `V` for a key whose changes in `L+1 … V` show it was held
+  twice (see "Turning the change feed into one change per key"): `DUPLICATE_KEY`.
 
 `APPEND_LOAD` does not match on keys.
 
@@ -72,6 +77,7 @@ The business key is `feed_specs.composite_key` when that list is given, otherwis
 | Each target table is written by only one feed | all | validation | validation error |
 | Source has `delta.enableChangeDataFeed = true` | `APPEND_LOAD`, `INCREMENTAL_CDC`, `SCD_TYPE_2` | load | `CHANGE_FEED_NOT_ENABLED` |
 | Change data exists for every version `L+1 … V` (not vacuumed, enabled in time) | incremental loads | load | `CHANGE_FEED_UNAVAILABLE` |
+| Change data (or the older snapshot of a snapshot comparison) can be read | incremental loads | load | `CHANGE_FEED_READ_FAILED` |
 | An existing target was loaded by the same load type (`handuflow.loadType`) | all | load | `LOAD_TYPE_MISMATCH` |
 | An existing target without `handuflow.loadType` is not reused | `APPEND_LOAD`, `INCREMENTAL_CDC`, `SCD_TYPE_2` | load | `TARGET_NOT_MANAGED` |
 | No source column starts with `__x_` or is named `_change_type`, `_commit_version` or `_commit_timestamp` | all | load | `RESERVED_COLUMN` |
@@ -80,8 +86,41 @@ The business key is `feed_specs.composite_key` when that list is given, otherwis
 always has. It refuses a target that another load type manages. This stops, for example,
 a `FULL_LOAD` feed from overwriting `SCD_TYPE_2` history.
 
-The `CHANGE_FEED_UNAVAILABLE` and `SOURCE_VERSION_REGRESSED` errors say how to recover:
-drop the target, so the next run does an initial load.
+`CHANGE_FEED_UNAVAILABLE` is only raised when the change data (or a snapshot) really
+does not exist: Delta reports it missing, a change data or data file was vacuumed, the
+history no longer holds the versions, or the change feed cannot be read across a schema
+change. Any other failure while reading it (a network or storage error, a lost executor)
+is `CHANGE_FEED_READ_FAILED`. Nothing has been written then and the change data may
+still exist: run the load again, and do not drop the target.
+
+### Recovering from CHANGE_FEED_UNAVAILABLE
+
+Set this property on the target:
+
+```sql
+ALTER TABLE <target> SET TBLPROPERTIES ('handuflow.nextLoadMode' = 'SNAPSHOT_COMPARISON')
+```
+
+The next run then works out the changes of `L+1 … V` by a snapshot comparison (as in
+"When the change feed cannot be trusted" below) instead of reading the change feed, and
+removes the property once it has recorded its progress. Nothing already in the target is
+lost. Changes that cancel out inside the range are not seen: an `APPEND_LOAD` does not
+append a row that was inserted and deleted again within `L+1 … V`, and an `SCD_TYPE_2`
+target gets one new version per key for the whole range.
+
+This needs the source snapshot at `L` (for `APPEND_LOAD`: at the highest
+`__x_source_version` already appended). If that snapshot is no longer readable either,
+the load fails with `CHANGE_FEED_UNAVAILABLE` again. The only remaining recovery is to
+drop the target, so the next run does an initial load from the source snapshot at `V`:
+
+- `INCREMENTAL_CDC` loses nothing (the target only holds the current state).
+- `APPEND_LOAD` **loses every appended row that the source no longer holds** at `V`
+  (rows deleted or updated at the source since they were appended).
+- `SCD_TYPE_2` **loses all history**: only the current state at `V` is loaded.
+
+Keep a copy of an `APPEND_LOAD` or `SCD_TYPE_2` target before dropping it.
+`SOURCE_VERSION_REGRESSED` (the source was recreated or went back in time) has the same
+recovery and the same losses.
 
 ## Metadata columns
 
@@ -122,18 +161,24 @@ A source's history can contain a `RESTORE` commit in the range `L+1 … V`. This
 when the source is another feed's target and a system restore rolled it back (see
 `restore.md`). It is not certain that the change feed represents a `RESTORE` correctly.
 
-In that case, `APPEND_LOAD`, `INCREMENTAL_CDC` and `SCD_TYPE_2` work out the changes by
-comparing the source snapshots at `L` and at `V` (time travel) instead of reading the
-change feed:
+In that case (and when the target property `handuflow.nextLoadMode` asks for it, see
+"Recovering from CHANGE_FEED_UNAVAILABLE"), `APPEND_LOAD`, `INCREMENTAL_CDC` and
+`SCD_TYPE_2` work out the changes by a snapshot comparison (time travel) instead of
+reading the change feed:
 
-- **`INCREMENTAL_CDC` and `SCD_TYPE_2`:** compare the two snapshots on the key and the
-  row hash. A key that is new or whose hash changed becomes an upsert; a key that is
-  gone becomes a delete.
+- **`INCREMENTAL_CDC` and `SCD_TYPE_2`:** compare the source snapshot at `V` with what
+  the target holds now (for `SCD_TYPE_2`, its current rows), on the key and the row
+  hash. A key that is new or whose hash differs becomes an upsert; a key the target has
+  but the snapshot at `V` does not becomes a delete. Comparing with the target, not
+  with the source snapshot at `L`, keeps the result right after a run that stopped
+  between steps 6 and 7: such a target already holds changes after `L`.
 - **`APPEND_LOAD`:** rows present at `V` and not at `L` (`EXCEPT ALL` on the business
   columns) are appended.
 
-The load logs at WARNING that it used a snapshot comparison, and why. If either snapshot
-is no longer readable, the load fails with `CHANGE_FEED_UNAVAILABLE`.
+The load logs at WARNING that it used a snapshot comparison, and why. The source snapshot
+at `L` must be readable for every load type; if either snapshot does not exist any more,
+the load fails with `CHANGE_FEED_UNAVAILABLE` (a read that fails for another reason is
+`CHANGE_FEED_READ_FAILED`).
 
 ## Turning the change feed into one change per key
 
@@ -149,6 +194,16 @@ most one change per key:
    upsert), key changes (the old key gets a delete, the new key an upsert) and overwrites
    (delete plus insert of the same key, so the result is an upsert).
 2. **Across commits:** the change from the highest commit version wins.
+
+   This is only right while the key is unique in the source at every commit. So, per
+   key, the load counts each `insert` and `update_postimage` row as +1 and each
+   `delete` and `update_preimage` row as -1, commit by commit. For a key that existed
+   at `L` the running total stays at 0 or -1. A key whose total goes above 0 (it was
+   inserted, or another row was moved onto it, perhaps while it already existed) or
+   below -1 is resolved from the source snapshot at `V` instead: held once at `V`, it
+   is an upsert of that row; not held, a delete; held more than once, `DUPLICATE_KEY`.
+   Such a key keeps the commit version of its last change as `__x_source_version`.
+   Ordinary updates and deletes never need the snapshot; new keys always do.
 
 ## Loading the target from staging
 
@@ -175,6 +230,13 @@ source columns appear, dropped ones disappear and type changes apply.
   This check reads the data itself, not Delta transaction ids. A system restore
   (`RESTORE TABLE`) rolls back data and table properties but not transaction ids, so
   only the data-based check stays correct after a restore.
+
+  The append itself is also an idempotent Delta write (`txnAppId` =
+  `handuflow:APPEND_LOAD:<target table id>`, `txnVersion` = `V`), which Delta checks
+  inside the commit: of two overlapping runs that both passed the check above for the
+  same `V`, only one appends. When Delta skips the append but the target does not hold
+  rows of the range (it was restored), the rows are appended under a transaction id of
+  their own.
 
 ### INCREMENTAL_CDC
 
@@ -239,9 +301,37 @@ duplicates or loses data:
 - **`APPEND_LOAD`:** target rows with `__x_source_version > L` show that the range was
   already appended, so nothing is appended again.
 - **`INCREMENTAL_CDC`:** upserts with the same hash do nothing, and deletes of missing
-  keys do nothing.
+  keys do nothing. A snapshot comparison compares with the target itself, so it also
+  converges when the source was restored before the re-run.
 - **`SCD_TYPE_2`:** upserts with the same hash as the current row do nothing, and deletes
   of keys without a current row do nothing.
+
+## Overlapping runs
+
+Two runs of the same feed should not run at the same time; handu-flow has no run lock.
+When they do overlap (a scheduler overrun, a retry started while the first attempt is
+still alive), the load guards against the common cases:
+
+- Right before writing the target, an incremental load checks that the target's
+  `handuflow.sourceVersion` and Delta table id are what it planned with. If another run
+  recorded progress in the meantime, this run writes nothing and starts again from
+  step 1 (it then usually finds the source unchanged).
+- The same check runs again after the target commit, before recording progress. If
+  another run recorded progress while this run wrote the target, this run's commit may
+  have overwritten the other run's changes: it sets `handuflow.sourceVersion` to the
+  lower of the two versions (so the range is applied again) and starts again.
+- The staging table has one name per target, so another run can rewrite it between this
+  run's staging write and its target load. Staged rows carry this run's `__x_run_id` and
+  load time; reading a row of another run fails the target commit (nothing is
+  committed), and a staging table that was replaced is detected after the target load.
+  Either way progress is not recorded and the run starts again from step 1.
+- `APPEND_LOAD` appends with Delta transaction ids keyed on the target and `V`, so two
+  runs that pinned the same `V` never both append it.
+
+After three attempts the load fails with `CONCURRENT_LOAD`; run it again later. These
+guards narrow the window but are not a lock: runs that pinned different versions `V`
+and pass the checks within moments of each other can still both write. Schedule each
+feed so that its runs never overlap.
 
 ## Choosing a load type
 
@@ -260,7 +350,7 @@ ALTER TABLE <source> SET TBLPROPERTIES (delta.enableChangeDataFeed = true)
 
 Change data is only recorded from that point on. A target can only be loaded
 incrementally from versions after the change feed was enabled. Otherwise the load stops
-with `CHANGE_FEED_UNAVAILABLE`; drop the target to start again with an initial load.
+with `CHANGE_FEED_UNAVAILABLE`; see "Recovering from CHANGE_FEED_UNAVAILABLE".
 
 ## Reference
 
@@ -271,6 +361,7 @@ with `CHANGE_FEED_UNAVAILABLE`; drop the target to start again with an initial l
 | `handuflow.loadType` | target | Load type that manages the target |
 | `handuflow.sourceVersion` | target | Source version `V` the target holds (`L` for the next run) |
 | `handuflow.sourceTableId` | target | Delta table id of the source. If it changes, the source was recreated: `FULL_LOAD` reloads, the other load types fail with `SOURCE_VERSION_REGRESSED`. |
+| `handuflow.nextLoadMode` | target, by an operator | `SNAPSHOT_COMPARISON`: the next incremental load uses a snapshot comparison instead of the change feed, then removes the property. Other values are ignored with a WARNING. |
 
 An initial load creates the target with these properties in the same commit as its
 data. Later loads set them in one `ALTER TABLE` commit right after the data commit.
@@ -288,7 +379,7 @@ as described above; otherwise only the later inserts are appended.
 | Field | Meaning |
 |---|---|
 | `records_read` | Rows read from the source: the snapshot (initial load and `FULL_LOAD`), the change feed rows, or both snapshots (snapshot comparison) |
-| `records_inserted`, `records_updated`, `records_deleted` | What the target commit did. For `SCD_TYPE_2`, `records_updated` counts versions closed because their key changed, and `records_deleted` versions closed because their key was deleted |
+| `records_inserted`, `records_updated`, `records_deleted` | What the target commit did. For `SCD_TYPE_2`, `records_updated` counts versions closed because their key changed, and `records_deleted` versions closed because their key was deleted. The counts come from this load's own commit (the metrics its `MERGE` returns, its tagged append commit, or version 0 of a new target), never from a later commit such as auto compaction; a load whose write Delta skipped because it changed nothing reports 0 |
 | `records_written` | Rows written to the target: inserted plus updated |
 | `source_version` | The pinned source version `V` (`-1` for a `FULL_LOAD` source without a Delta version) |
 | `target_version` | The target's Delta version after the load and its maintenance |
@@ -309,6 +400,8 @@ as described above; otherwise only the later inserts are appended.
 | `DUPLICATE_KEY` | `HF-LOAD-018` |
 | `SCHEMA_CHANGE_INCOMPATIBLE` | `HF-LOAD-019` |
 | `CUSTOM_SELECTION_NOT_SUPPORTED` (custom selection enabled on a change-feed load type that skipped validation) | `HF-LOAD-020` |
+| `CHANGE_FEED_READ_FAILED` (reading the change data failed for another reason than missing data; recoverable) | `HF-LOAD-021` |
+| `CONCURRENT_LOAD` (another run kept loading the target during this run; recoverable) | `HF-LOAD-022` |
 
 The validation errors are `LOAD_TYPE_REQUIRES_DELTA` (`HF-VALIDATION-103`),
 `LOAD_TYPE_CUSTOM_SELECTION_UNSUPPORTED` (`HF-VALIDATION-104`) and
