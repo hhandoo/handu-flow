@@ -96,7 +96,7 @@ def test_null_check_counts_sql_nulls_only(world: World, project: DQProject) -> N
 def test_not_blank_check_fails_ascii_whitespace_only_values(
     world: World, project: DQProject
 ) -> None:
-    """QA-DEFECT C19. README: not_blank_check fails a row when "the column is empty or only
+    """Regression for QA defect C19 (fixed). README: not_blank_check fails a row when "the column is empty or only
     whitespace (NULLs are left to null_check)".
 
     Tab, newline, CR/LF, vertical tab and form feed are whitespace in every definition
@@ -126,7 +126,7 @@ def test_not_blank_check_fails_ascii_whitespace_only_values(
 def test_not_blank_check_fails_unicode_whitespace_only_values(
     world: World, project: DQProject
 ) -> None:
-    """QA-DEFECT C19. README: not_blank_check fails a row that is "only whitespace".
+    """Regression for QA defect C19 (fixed). README: not_blank_check fails a row that is "only whitespace".
 
     NO-BREAK SPACE (U+00A0), EM SPACE (U+2003), LINE SEPARATOR (U+2028) and IDEOGRAPHIC
     SPACE (U+3000) are Unicode White_Space characters (Python str.isspace() is True),

@@ -100,7 +100,7 @@ def test_custom_check_counts_total_from_full_query_and_failures_from_fail_query(
 def test_custom_check_fails_when_the_full_query_returns_no_rows_but_the_fail_query_does(
     world: World, project: DQProject
 ) -> None:
-    """QA-DEFECT C15. README: custom_check fails a row when "your SQL returns it";
+    """Regression for QA defect C15 (fixed). README: custom_check fails a row when "your SQL returns it";
     "without [a threshold], any failing row fails the check".
 
     sql_query_full_dataset selects today's partition, which is empty (late upstream
@@ -126,7 +126,7 @@ def test_custom_check_fails_when_the_full_query_returns_no_rows_but_the_fail_que
 def test_custom_check_with_empty_full_query_does_not_let_the_load_run(
     world: World, project: DQProject
 ) -> None:
-    """QA-DEFECT C15. README: "A failed PRE_LOAD check stops the run before any load";
+    """Regression for QA defect C15 (fixed). README: "A failed PRE_LOAD check stops the run before any load";
     ARCHITECTURE.md step 3: "Any failed check -> RunResult(success=False,
     stage=PRE_LOAD_CHECKS)".
 
@@ -164,7 +164,7 @@ def test_custom_check_with_both_queries_empty_passes(world: World, project: DQPr
 def test_custom_check_counts_stay_consistent_when_failures_exceed_the_full_dataset(
     world: World, project: DQProject
 ) -> None:
-    """QA-DEFECT NEW-dq-2. Invariant, not stated in docs: a CheckResult's counts describe
+    """Regression for QA defect NEW-dq-2 (fixed). Invariant, not stated in docs: a CheckResult's counts describe
     rows, so passed_rows is never negative and pass_pct/fail_pct stay within 0..100.
 
     sql_query_full_dataset returns the 2 positive 'us' rows, sql_query_fail_dataset the 3
@@ -242,7 +242,7 @@ def test_custom_check_sql_error_stops_the_orchestrator_before_any_table_changes(
 def test_custom_check_query_failing_at_execution_raises_a_data_quality_error(
     world: World, project: DQProject
 ) -> None:
-    """QA-DEFECT NEW-dq-3. ERROR_CODES.md HF-DATA-QUALITY-012 SQL_QUERY_ERROR "Failed to
+    """Regression for QA defect NEW-dq-3 (fixed). ERROR_CODES.md HF-DATA-QUALITY-012 SQL_QUERY_ERROR "Failed to
     execute the SQL query for the data quality check" (or -013 CHECK_EXECUTION_FAILED);
     API_REFERENCE: check problems are DataQualityError.
 

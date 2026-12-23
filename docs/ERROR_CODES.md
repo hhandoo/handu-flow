@@ -170,6 +170,7 @@ Raised as `DataQualityError`.
 | `HF-DATA-QUALITY-013` | `CHECK_EXECUTION_FAILED` | The data quality check execution failed. |
 | `HF-DATA-QUALITY-014` | `INVALID_DEPENDENCY_DATASET` | Dependency dataset configuration is invalid or missing required fields. |
 | `HF-DATA-QUALITY-015` | `INVALID_FEED_TARGET_CONFIGURATION` | The feed target configuration specified in YML is invalid, please check the YML file and ensure that the target configuration is correct. |
+| `HF-DATA-QUALITY-016` | `INVALID_RUN_TYPE` | Unsupported data quality run type; expected PRE_LOAD or POST_LOAD. |
 | `HF-DATA-QUALITY-999` | `UNKNOWN` | An unexpected error occurred while executing data quality checks. |
 
 ## ManifestErrors

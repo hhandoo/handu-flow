@@ -187,3 +187,30 @@ exist before the run, so use `POST_LOAD` for such feeds.
 
 `threshold` is the tolerated fraction of failing rows (`0.1` = 10%). Without it, one
 failing row fails the check. Unknown parameters are rejected.
+
+How each check reads its data and counts rows:
+
+- Every check except `custom_check` reads exactly the feed's source (`PRE_LOAD`) or
+  target (`POST_LOAD`) table, by its full identifier: `catalog` (when set), every
+  `namespace` part and `name`, the same table the load reads or writes. No other table
+  is tried, and `environment` does not change which table is read. A missing table, or a
+  missing namespace or catalog, raises `HF-DATA-QUALITY-010`.
+- `not_blank_check`: a value is blank when it is empty or made only of Unicode
+  `White_Space` characters: tab, line feed, vertical tab, form feed, carriage return,
+  space, U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F and
+  U+3000. NULL is not blank (use `null_check`).
+- `range_check` with `spark_timestamp_format`: the format describes the bounds and the
+  text values of a STRING column. A DATE, TIMESTAMP or TIMESTAMP_NTZ column is compared
+  as the point in time it holds (a date is its midnight); its values are not parsed with
+  the format. A text value that does not match the format fails.
+- `range_check` with numeric bounds: a DECIMAL column is compared with the bounds as the
+  exact decimals written in YAML (`0.1` is 0.1, not the nearest binary double). A STRING
+  column is read as a number (DOUBLE); a value that is not a number fails. NULL never
+  fails a `range_check`.
+- `custom_check`: total rows are the rows of `sql_query_full_dataset`, failing rows the
+  rows of `sql_query_fail_dataset`. Failing rows always count: with an empty full dataset
+  and failing rows the check fails (100% failed). When the fail query returns more rows
+  than the full query, the check fails, `passed_rows` is 0 and `fail_pct` is 100. A query
+  that fails to analyse or to run raises `HF-DATA-QUALITY-012`.
+- Any other Spark error while a check runs raises `HF-DATA-QUALITY-013`, with the Spark
+  error as its cause.

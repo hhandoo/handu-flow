@@ -44,7 +44,7 @@ from handuflow.orchestrator.run_result import RunStage
 def test_unknown_run_type_is_not_reported_as_no_failures(
     run_type: str, world: World, project: DQProject
 ) -> None:
-    """QA-DEFECT C14. API_REFERENCE: run(run_type) runs the groups of "the given run_type
+    """Regression for QA defect C14 (fixed). API_REFERENCE: run(run_type) runs the groups of "the given run_type
     (PRE_LOAD or POST_LOAD)". Any other value is outside the contract; invariant, not
     stated in docs: the caller must not get "no results" (= nothing failed) while a
     PRE_LOAD group that fails exists. Expected: an error, or the failing result.
@@ -101,7 +101,7 @@ def _lake_feed(world: World, catalog: str, groups: list[dict], name: str = "orde
 def test_pre_load_check_counts_the_rows_the_loader_loads(
     environment: str, world: World, tmp_path: Path, dq_spy: DQSpy
 ) -> None:
-    """QA-DEFECT C17 (environment 'local'). CONFIGURATION.md: PRE_LOAD groups run "on one
+    """Regression for QA defect C17 (fixed) (environment 'local'). CONFIGURATION.md: PRE_LOAD groups run "on one
     column of the feed's source"; catalog + namespace + name identify that table.
 
     The feed's source is <lake>.<db>.orders (3 rows, 1 NULL id). A same-named table
@@ -142,7 +142,7 @@ def test_pre_load_check_counts_the_rows_the_loader_loads(
 def test_pre_load_check_on_the_feed_source_stops_a_bad_load(
     environment: str, world: World, tmp_path: Path, dq_spy: DQSpy
 ) -> None:
-    """QA-DEFECT C17 (environment 'local'). README: "A failed PRE_LOAD check stops the run
+    """Regression for QA defect C17 (fixed) (environment 'local'). README: "A failed PRE_LOAD check stops the run
     before any load"; ARCHITECTURE.md step 3: any failed check -> RunResult(success=False,
     stage=PRE_LOAD_CHECKS).
 
@@ -172,7 +172,7 @@ def test_pre_load_check_on_the_feed_source_stops_a_bad_load(
 def test_missing_source_is_not_replaced_by_a_same_named_table_in_another_catalog(
     environment: str, world: World, project: DQProject
 ) -> None:
-    """QA-DEFECT C17. CONFIGURATION.md: catalog, namespace and name identify the table;
+    """Regression for QA defect C17 (fixed). CONFIGURATION.md: catalog, namespace and name identify the table;
     ERROR_CODES.md HF-DATA-QUALITY-010 TABLE_NOT_FOUND "The requested table was not found."
 
     The feed's source <lake>.<db>.orders does not exist (the namespace does); the session
@@ -199,7 +199,7 @@ def test_missing_source_is_not_replaced_by_a_same_named_table_in_another_catalog
 def test_multi_level_namespace_is_not_truncated_to_its_last_part(
     with_catalog: bool, world: World, project: DQProject
 ) -> None:
-    """QA-DEFECT C17. CONFIGURATION.md: "namespace (list of parts)" and name identify the
+    """Regression for QA defect C17 (fixed). CONFIGURATION.md: "namespace (list of parts)" and name identify the
     table. A source with namespace [<src_db>, <tgt_db>] is <src_db>.<tgt_db>.orders (with
     or without a catalog); it does not exist. The session catalog has <tgt_db>.orders.
     The check must report TABLE_NOT_FOUND (HF-DATA-QUALITY-010) instead of checking

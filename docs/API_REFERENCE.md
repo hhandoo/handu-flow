@@ -70,7 +70,10 @@ DataQualityManager(context).run(run_type: str = "PRE_LOAD") -> list[CheckResult]
 ```
 
 Runs every check group of the given `run_type` (`PRE_LOAD` or `POST_LOAD`) and returns
-one result per check, with the counts and whether it passed.
+one result per check, with the counts and whether it passed. `run_type` is matched
+case-insensitively, ignoring surrounding whitespace; any other value raises
+`DataQualityError` `HF-DATA-QUALITY-016`. Feed files are read through the configured
+`StorageProvider`.
 
 ### Storage
 

@@ -11,6 +11,8 @@ from .base import BaseDataQualityCheck
 from .checks import CustomCheck, DuplicateCheck, NotBlankCheck, NullCheck, RangeCheck
 from .dataclass import CheckDC, CheckObj, CheckResult
 
+RUN_TYPES = ("PRE_LOAD", "POST_LOAD")
+
 CHECK_REGISTRY: dict[str, type[BaseDataQualityCheck]] = {
     "custom_check": CustomCheck,
     "null_check": NullCheck,
@@ -39,7 +41,8 @@ class DataQualityManager:
             )
 
             try:
-                # The bytes validation checked (read once per run), not a fresh read.
+                # The bytes validation checked (read once per run through the configured
+                # storage provider), not a fresh read.
                 content = self.config_context.read_feed_file(current_feed).decode("utf-8")
                 config = cast(
                     dict[str, Any] | None,
@@ -52,7 +55,7 @@ class DataQualityManager:
                     file_path=current_feed.uri,
                 ) from ex
 
-            except yaml.YAMLError as ex:
+            except (yaml.YAMLError, UnicodeDecodeError) as ex:
                 raise DataQualityError(
                     DataQualityErrors.INVALID_YAML,
                     file_path=current_feed.uri,
@@ -204,7 +207,7 @@ class DataQualityManager:
                     )
 
                 run_type = dq_check.get("run_type", "")
-                full_table_path, table_path = table_paths.get(
+                full_table_path, table_path, full_namespace_path = table_paths.get(
                     run_type.strip().upper() if isinstance(run_type, str) else "",
                     table_paths["PRE_LOAD"],
                 )
@@ -230,6 +233,7 @@ class DataQualityManager:
                         dependency_datasets=cast(list[str], dependency_datasets),
                         column=dq_check.get("column", ""),
                         checks=checklist,
+                        full_namespace_path=full_namespace_path,
                     )
                 )
 
@@ -251,8 +255,9 @@ class DataQualityManager:
         section_name: str,
         error: ErrorDefinition,
         file_uri: str,
-    ) -> tuple[str, str]:
-        """Return (full table path, namespace.table path) of a feed's source or target.
+    ) -> tuple[str, str, str]:
+        """Return (full table path, namespace.table path, full namespace path) of a feed's
+        source or target.
 
         Reads the address the same way validation and the load manager do:
         optional catalog, namespace as a list of names.
@@ -289,10 +294,32 @@ class DataQualityManager:
         # Keep the unqualified namespace + table path for compatibility
         # with existing CheckObj consumers.
         table_path = ".".join(f"`{part}`" for part in (*address.namespace, address.name))
-        return address.table_identifier, table_path
+        return address.table_identifier, table_path, address.namespace_identifier
+
+    @staticmethod
+    def __normalize_run_type(run_type: object) -> str:
+        """Return PRE_LOAD or POST_LOAD for ``run_type`` (case and padding ignored).
+
+        Feed files are read the same way. Any other value raises INVALID_RUN_TYPE,
+        so an unknown run type is never reported as "no checks, nothing failed".
+        """
+        normalized = run_type.strip().upper() if isinstance(run_type, str) else ""
+        if normalized not in RUN_TYPES:
+            raise DataQualityError(
+                DataQualityErrors.INVALID_RUN_TYPE,
+                run_type=repr(run_type),
+                supported=", ".join(RUN_TYPES),
+            )
+        return normalized
 
     def run(self, run_type: str = "PRE_LOAD") -> list[CheckResult]:
+        """Run every check group of ``run_type`` (PRE_LOAD or POST_LOAD).
+
+        ``run_type`` is matched case-insensitively, ignoring surrounding
+        whitespace; any other value raises DataQualityError INVALID_RUN_TYPE.
+        """
         logger = self.config_context.logging.logger
+        run_type = self.__normalize_run_type(run_type)
 
         logger.info(
             "Starting data quality execution. Run type: [%s]",
@@ -317,7 +344,8 @@ class DataQualityManager:
         results: list[CheckResult] = []
 
         for feed in data_quality_manifest:
-            if feed.run_type != run_type:
+            feed_run_type = feed.run_type.strip().upper() if isinstance(feed.run_type, str) else ""
+            if feed_run_type != run_type:
                 logger.debug(
                     "Skipping check group [%s]. Run type [%s] does not match [%s].",
                     feed.check_group_identifier,

@@ -89,6 +89,37 @@ starting a release, rename `Unreleased` to the version and date.
   Spark as `tgt` and could write another feed's target).
 - `HF-VALIDATION-108`: a feed whose target is its own source table is rejected (a
   `FULL_LOAD` of such a feed replaced its source).
+### Fixed
+
+- Data quality checks read exactly the feed's source or target table (catalog, every
+  namespace part, name), the table the load reads. Before, `environment=local` checked
+  a same-named table of the current catalog first, a missing table fell back to
+  `namespace.name` in another catalog, and multi-part namespaces were cut to their last
+  part. A missing table now raises `HF-DATA-QUALITY-010`.
+- `custom_check` no longer passes when `sql_query_full_dataset` returns no rows while
+  `sql_query_fail_dataset` returns failing rows; such a check fails. When the fail query
+  returns more rows than the full query, `passed_rows`, `pass_pct` and `fail_pct` stay
+  within their ranges (0 passed, 100% failed).
+- A `custom_check` query that fails while it runs (not only while it is analysed) raises
+  `HF-DATA-QUALITY-012`; any other Spark error raised while a check runs raises
+  `HF-DATA-QUALITY-013` instead of escaping as a raw Spark exception.
+- `not_blank_check` treats every Unicode `White_Space` character (tab, newline, CR,
+  NO-BREAK SPACE, IDEOGRAPHIC SPACE, ...) as whitespace, not only U+0020.
+- `range_check` with `spark_timestamp_format` compares DATE, TIMESTAMP and TIMESTAMP_NTZ
+  columns as points in time instead of parsing their text form with the format, which
+  failed valid rows.
+- `range_check` compares DECIMAL columns with float bounds as exact decimals (not as
+  DOUBLE), and reports non-numeric values of a STRING column checked against numeric
+  bounds as failing rows instead of aborting with a Spark cast error.
+- `DataQualityManager` reads feed files through the configured `StorageProvider`
+  instead of the builtin `open()`.
+- `DataQualityManager.run()` matches `run_type` case-insensitively and raises
+  `HF-DATA-QUALITY-016` for any value other than `PRE_LOAD` or `POST_LOAD`, instead of
+  returning no results.
+
+### Added
+
+- Error `HF-DATA-QUALITY-016` (`INVALID_RUN_TYPE`).
 
 ## [1.0.1] - 2026-12-22
 

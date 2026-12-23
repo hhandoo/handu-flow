@@ -1,6 +1,17 @@
 from __future__ import annotations
 
+import math
+from decimal import Decimal
+
+from pyspark.sql import Column, DataFrame
 from pyspark.sql import functions as F
+from pyspark.sql.types import (
+    DateType,
+    DecimalType,
+    StringType,
+    TimestampNTZType,
+    TimestampType,
+)
 
 from ...platform.exceptions.errors.data_quality import DataQualityErrors
 from ..base import BaseDataQualityCheck
@@ -65,7 +76,7 @@ class RangeCheck(BaseDataQualityCheck):
                     ),
                 )
 
-            parsed = F.try_to_timestamp(F.col(column).cast("string"), timestamp_format)
+            parsed = self._as_timestamp(dataframe, column, timestamp_format)
             in_range = (parsed >= F.lit(bounds[0])) & (parsed < F.lit(bounds[1]))
             failed_rows = dataframe.filter(
                 F.col(column).isNotNull() & ~F.coalesce(in_range, F.lit(False))
@@ -88,6 +99,58 @@ class RangeCheck(BaseDataQualityCheck):
                     ),
                 )
 
-            condition = (F.col(column) >= F.lit(from_inc)) & (F.col(column) < F.lit(to_exc))
-            failed_rows = dataframe.filter(~condition).count()
+            value = self._comparable_value(dataframe, column, from_inc)
+            condition = (value >= self._bound(dataframe, column, from_inc)) & (
+                value < self._bound(dataframe, column, to_exc)
+            )
+            failed_rows = dataframe.filter(
+                F.col(column).isNotNull() & ~F.coalesce(condition, F.lit(False))
+            ).count()
         return self._build_result(total_rows=total_rows, failed_rows=failed_rows)
+
+    @staticmethod
+    def _as_timestamp(dataframe: DataFrame, column: str, timestamp_format: Column) -> Column:
+        """Return the column as a TIMESTAMP to compare with the parsed bounds.
+
+        DATE, TIMESTAMP and TIMESTAMP_NTZ columns already hold a point in time and
+        are compared as they are (a date is its midnight): spark_timestamp_format
+        describes the bounds, not the stored value. Any other column holds text
+        that is parsed with the format; a value that does not match it becomes
+        NULL and fails the check.
+        """
+        data_type = dataframe.schema[column].dataType
+        if isinstance(data_type, (DateType, TimestampType, TimestampNTZType)):
+            return F.col(column).cast("timestamp")
+        return F.try_to_timestamp(F.col(column).cast("string"), timestamp_format)
+
+    @staticmethod
+    def _is_number(value: object) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+    @classmethod
+    def _comparable_value(cls, dataframe: DataFrame, column: str, bound: object) -> Column:
+        """Return the column in the form it is compared with numeric bounds in.
+
+        A text column checked against numeric bounds is read as a number with
+        try_cast: a value that is not a number cannot be inside the range, so it
+        becomes NULL and fails the check instead of aborting it (ANSI cast).
+        """
+        data_type = dataframe.schema[column].dataType
+        if cls._is_number(bound) and isinstance(data_type, StringType):
+            return F.col(column).try_cast("double")
+        return F.col(column)
+
+    @staticmethod
+    def _bound(dataframe: DataFrame, column: str, bound: object) -> Column:
+        """Return a bound as a literal of a type that compares exactly with the column.
+
+        A float bound compared with a DECIMAL column would make Spark compare both
+        as DOUBLE, which rounds high-precision decimals onto the bound; the bound
+        is therefore the exact decimal it was written as (``repr`` of the float,
+        for example 0.1 -> Decimal('0.1')). Infinite and NaN bounds have no
+        decimal form and stay DOUBLE.
+        """
+        data_type = dataframe.schema[column].dataType
+        if isinstance(bound, float) and math.isfinite(bound) and isinstance(data_type, DecimalType):
+            return F.lit(Decimal(repr(bound)))
+        return F.lit(bound)
