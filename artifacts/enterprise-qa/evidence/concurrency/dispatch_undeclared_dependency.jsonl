@@ -1,0 +1,1 @@
+{"recorded_at": "2026-12-23T08:29:05", "runs": [{"error": "None", "one_parallel_wave": true, "order": "A then B", "source_version": 1, "success": true, "t_b_equals_source_at_v": true}, {"error": "None", "one_parallel_wave": true, "order": "B then A", "source_version": 6, "success": true, "t_b_equals_source_at_v": false}]}

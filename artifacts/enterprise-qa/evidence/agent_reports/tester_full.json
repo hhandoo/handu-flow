@@ -1,0 +1,470 @@
+{
+ "area": "full",
+ "summary": "I wrote 43 tests (pytest node ids) for the FULL_LOAD strategy (src/handuflow/data_flow_manager/load_strategy/full_load.py and base.py). They are in 8 test files plus 2 helper/child modules, all under /home/user/handuflow/tests/qa/full/. The final complete run of the folder wrote /home/user/handuflow/artifacts/enterprise-qa/evidence/full/junit.xml: 43 tests, 35 passed, 8 failed, 0 errors, 0 skipped, 610.2 s. All 8 failures are defect reproductions, and each fails for the intended reason (I checked every failure message in the junit file). No test is xfailed, skipped or weakened.\n\nCandidates:\n- C37: reproduced. A recreated source whose new Delta version is below the recorded version L fails with HF-LOAD-010 instead of reloading. A recreated source whose table id cannot be read is reported UNCHANGED at V == L. The same-version recreation with a readable id does reload (QA-REFUTES test passes).\n- C38: reproduced. The initial load commits its data at v0 with no handuflow properties, then writes a separate SET TBLPROPERTIES commit at v1.\n- C39: reproduced. With target.format 'parquet' the target is still written as Delta, but no handuflow properties are recorded.\n- C40: reproduced twice. The custom_selection SQL is not pinned to V: a commit made after the pin is loaded while V is recorded. Change detection only follows the declared source, so the target goes stale when a joined table changes.\n- C48 (FULL_LOAD side): refuted as a contract violation. Metadata-only source commits (OPTIMIZE, SET TBLPROPERTIES) cause a RELOAD with identical rows in one data-changing commit, which is the documented behaviour (\"whenever its version changed\").\n- NEW-full-1 (new): feed_meta.vacuum_hours is ignored by VACUUM under Delta 4.5. With vacuum_hours = 720, a 10-day-old unreferenced file is deleted.\n\nCovered and passing: initial load, reload with changed/added/removed rows, unchanged re-runs (no new commit, idempotent), empty and emptied source, duplicate and NULL keys as a multiset, a 5,000-row source (seed 20261223), schema add/drop/type change, enforce_schema cast and mismatch, partition_columns, optimize_command with WHERE and ZORDER, reserved column refusal, pinning against a commit after the pin (monkeypatch), custom_selection SQL through Project, metadata columns with an independently recomputed __x_row_hash (sha256 over JSON of sorted non-null fields), table properties checked per commit in _delta_log and DESCRIBE HISTORY, LoadResult fields, L > V regression, TARGET_NOT_MANAGED / LOAD_TYPE_MISMATCH for 3 load types, unmanaged target replacement, non-Delta source (V = -1), failed staging write and failed target write (Python UDF tripwire inside the Spark job) leaving the target unchanged and recovered by a re-run, a stop between the data and progress commits (in-process), and a hard process death (SIGKILL of the child JVM plus os._exit, own warehouse and Derby, child cleaned up) followed by recovery.\n\nObservations that are not defects: records_deleted is 0 for FULL_LOAD overwrites (the \"What the target commit did\" doc wording is ambiguous). Every load runs a VACUUM listing job with 10,000 tasks by default; in a profile it was about 35-40% of each load's time even with parallelism 4 (performance, spark_delta/C51 owner). Docs contradict each other: the ERROR_CODES.md HF-LOAD-010 text says a recreated source raises this error, while the docs/load-types.md sourceTableId row says FULL_LOAD reloads.\n\nFor memory, learned in this session: in this repo's Delta 4.5 setup, VACUUM RETAIN N HOURS is ignored by default (spark.databricks.delta.vacuum.retentionWindowIgnore.enabled). Setting spark.sql.sources.parallelPartitionDiscovery.parallelism=4 makes FULL_LOAD tests much faster. Nothing in memory affected this task beyond its general project context.",
+ "final_counts": {
+  "passed": 35,
+  "failed": 8,
+  "skipped": 0,
+  "errors": 0
+ },
+ "tests": [
+  {
+   "test_id": "tests/qa/full/test_qa_full_core.py::test_initial_load_copies_the_pinned_snapshot_with_result_and_properties",
+   "component": "full_load.py",
+   "scenario": "First FULL_LOAD of a 3-commit Delta source",
+   "expected": "Target row multiset == source snapshot at V (time travel), LoadResult INITIAL with records/versions correct, handuflow.loadType/sourceVersion=V/sourceTableId set, metadata columns present",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_core.py::test_reload_replaces_changed_added_and_removed_rows",
+   "component": "full_load.py",
+   "scenario": "Source UPDATE + DELETE + INSERT after the initial load, then FULL_LOAD",
+   "expected": "RELOAD; target == snapshot at the new V (changed, added and removed rows all reflected); sourceVersion advanced",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_core.py::test_unchanged_source_reruns_write_nothing_and_are_idempotent",
+   "component": "full_load.py",
+   "scenario": "Re-run with an unchanged source",
+   "expected": "UNCHANGED, no new target commit, fingerprint (version, id, properties, rows incl. run_id) identical",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_core.py::test_empty_source_initial_load_creates_an_empty_copy",
+   "component": "full_load.py",
+   "scenario": "Initial load of an empty source",
+   "expected": "Empty target with business schema + metadata columns, properties recorded, records 0",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_core.py::test_emptied_source_empties_the_target",
+   "component": "full_load.py",
+   "scenario": "Source DELETE of all rows after a load",
+   "expected": "RELOAD; target empty; sourceVersion = V",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_core.py::test_duplicate_and_null_business_keys_are_copied_as_a_multiset",
+   "component": "full_load.py",
+   "scenario": "Duplicate rows and NULL keys in the source",
+   "expected": "Target multiset (with duplicate counts) equals the source multiset",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_core.py::test_large_source_of_5000_rows_reloads_to_the_exact_snapshot",
+   "component": "full_load.py",
+   "scenario": "5,000-row seeded source (seed 20261223), changed and reloaded",
+   "expected": "Exact snapshot multiset at V, row hashes recomputed independently",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_metadata.py::test_metadata_columns_match_the_documented_meaning",
+   "component": "full_load.py / base.py metadata",
+   "scenario": "Check __x_run_id, __x_load_type, __x_source_version, __x_ingestion_date and __x_row_hash on int and string columns",
+   "expected": "Values match docs; __x_row_hash equals an independent sha256(json of sorted non-null fields)",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_metadata.py::test_row_hash_ignores_column_order_and_added_null_columns",
+   "component": "base.py row hash",
+   "scenario": "Source rewritten with reordered columns and an added all-NULL column",
+   "expected": "Row hashes unchanged per the documented definition",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_metadata.py::test_initial_load_sets_the_properties_in_the_data_commit",
+   "component": "full_load.py",
+   "scenario": "Initial load; inspect _delta_log metaData configuration of v0",
+   "expected": "docs/load-types.md: the initial load creates the target with the handuflow properties in the same commit as its data",
+   "actual": "v0 'CREATE OR REPLACE TABLE AS SELECT' configuration {}; properties only at v1 'SET TBLPROPERTIES'",
+   "status": "failed",
+   "defect_ids": "C38"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_metadata.py::test_later_load_sets_the_properties_in_one_alter_commit_after_the_data_commit",
+   "component": "full_load.py",
+   "scenario": "Reload; inspect commits",
+   "expected": "One data commit followed immediately by one SET TBLPROPERTIES commit with sourceVersion=V",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_schema_specs.py::test_source_schema_changes_reach_the_target",
+   "component": "full_load.py",
+   "scenario": "Three reloads in a row: ADD COLUMNS, drop columns (rewritten source), type change INT->BIGINT/STRING",
+   "expected": "Target takes the new schema each time; old rows NULL in added columns; exact snapshot rows",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_schema_specs.py::test_enforce_schema_selects_and_casts_the_rows",
+   "component": "base.py enforce_schema",
+   "scenario": "feed_specs.enforce_schema with long/decimal/string fields",
+   "expected": "Target has the enforced columns, order and types; values cast per independent oracle",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_schema_specs.py::test_enforce_schema_mismatch_fails_before_anything_is_written",
+   "component": "base.py enforce_schema",
+   "scenario": "enforce_schema names a column missing from the source",
+   "expected": "HF-LOAD-005; target and staging not created",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_schema_specs.py::test_partition_columns_are_applied_and_changed_with_the_data_commit",
+   "component": "full_load.py",
+   "scenario": "partition_columns set, then changed",
+   "expected": "Target partitioned as configured; the partitioning changes in the data commit; rows exact",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_schema_specs.py::test_optimize_command_runs_where_and_zorder_after_the_load",
+   "component": "base.py _optimize_table",
+   "scenario": "optimize_command with WHERE p='a' and ZORDER BY v",
+   "expected": "OPTIMIZE runs after the data and property commits, zOrderBy [v], the predicate on p, only p='a' rewritten, no data change",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_schema_specs.py::test_reserved_source_column_is_refused_before_anything_is_written[__x_custom]",
+   "component": "full_load.py _check_reserved_columns",
+   "scenario": "Source has reserved column __x_custom",
+   "expected": "HF-LOAD-015; nothing written",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_schema_specs.py::test_reserved_source_column_is_refused_before_anything_is_written[__X_Mixed]",
+   "component": "full_load.py _check_reserved_columns",
+   "scenario": "Reserved prefix in mixed case",
+   "expected": "HF-LOAD-015; nothing written",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_schema_specs.py::test_reserved_source_column_is_refused_before_anything_is_written[_change_type]",
+   "component": "full_load.py _check_reserved_columns",
+   "scenario": "Source has CDF column _change_type",
+   "expected": "HF-LOAD-015; nothing written",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_schema_specs.py::test_reserved_source_column_is_refused_before_anything_is_written[_commit_version]",
+   "component": "full_load.py _check_reserved_columns",
+   "scenario": "Source has CDF column _commit_version",
+   "expected": "HF-LOAD-015; nothing written",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_pinning.py::test_source_commits_after_the_pin_are_not_loaded",
+   "component": "full_load.py pinning",
+   "scenario": "Monkeypatch commits source rows after V is pinned (in _read_source_table and _write_staging)",
+   "expected": "Target == snapshot at V, __x_source_version = V; next run reloads the newer version",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_pinning.py::test_custom_selection_sql_result_is_loaded_with_its_metadata",
+   "component": "base.py _run_custom_selection",
+   "scenario": "Project feed with custom_selection sql/selection.sql (filter + computed column)",
+   "expected": "Target == independent Spark SQL result plus metadata columns; run_id set; an unchanged re-run writes nothing",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_pinning.py::test_custom_selection_reads_the_pinned_source_version",
+   "component": "base.py _run_custom_selection / full_load.py",
+   "scenario": "custom_selection; a source commit inserting (99,'late-commit') lands after V is pinned, before staging",
+   "expected": "Target == SQL result over the snapshot at V (the rows that go with the recorded V)",
+   "actual": "The late row (99,'late-commit') is loaded while __x_source_version / sourceVersion record V",
+   "status": "failed",
+   "defect_ids": "C40"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_pinning.py::test_custom_selection_target_follows_a_change_of_a_joined_table",
+   "component": "full_load.py _decide / base.py",
+   "scenario": "custom_selection LEFT JOINs the source with a dim table; only dim changes (UPDATE + INSERT); re-run",
+   "expected": "Successful run leaves target == current SQL result (reload or refuse, not a stale success)",
+   "actual": "Run succeeds but the target keeps the old values: (1,'a','EMEA') and (3,'c',NULL) instead of EMEA-NEW / AMER",
+   "status": "failed",
+   "defect_ids": "C40"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_pinning.py::test_metadata_only_source_commits_reload_identical_rows",
+   "component": "full_load.py _decide",
+   "scenario": "OPTIMIZE + SET TBLPROPERTIES on the source (no data change), then FULL_LOAD",
+   "expected": "Documented: RELOAD whenever the version changed; identical rows and row hashes; one data commit; __x_source_version = new V",
+   "actual": "As expected (QA-REFUTES C48 FULL_LOAD side)",
+   "status": "passed",
+   "defect_ids": "C48"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_versions.py::test_recreated_source_at_a_lower_version_is_reloaded",
+   "component": "full_load.py _decide",
+   "scenario": "Target loaded at L=3; source dropped and recreated with 2 commits (V=1, new table id)",
+   "expected": "docs/load-types.md sourceTableId: 'If it changes, the source was recreated: FULL_LOAD reloads'",
+   "actual": "DataFlowError HF-LOAD-010 SOURCE_VERSION_REGRESSED (source_version=1, last_loaded_version=3)",
+   "status": "failed",
+   "defect_ids": "C37"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_versions.py::test_recreated_source_at_the_same_version_is_reloaded",
+   "component": "full_load.py _decide",
+   "scenario": "Source recreated and reaching V == L with a new table id",
+   "expected": "RELOAD to the new rows; new sourceTableId recorded",
+   "actual": "As expected (QA-REFUTES C37 for V == L)",
+   "status": "passed",
+   "defect_ids": "C37"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_versions.py::test_recreated_source_is_not_reported_unchanged_when_its_id_cannot_be_read",
+   "component": "full_load.py _decide / _source_table_id",
+   "scenario": "Source recreated at V == L; reading the source table id fails (monkeypatched _describe_table)",
+   "expected": "Not reported UNCHANGED with a stale target (reload or fail)",
+   "actual": "LoadResult success=True load_mode=UNCHANGED source_version=2; target keeps the old table's rows",
+   "status": "failed",
+   "defect_ids": "C37"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_versions.py::test_recorded_version_above_the_source_version_fails_regressed",
+   "component": "full_load.py _decide",
+   "scenario": "handuflow.sourceVersion set above the source's version, same table id",
+   "expected": "HF-LOAD-010; target unchanged",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_versions.py::test_restored_source_is_reloaded_to_the_restored_snapshot",
+   "component": "full_load.py",
+   "scenario": "RESTORE TABLE on the source (new version, old content)",
+   "expected": "RELOAD; target == restored snapshot",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_versions.py::test_target_managed_by_another_load_type_is_refused[SCD_TYPE_2]",
+   "component": "full_load.py",
+   "scenario": "Target has handuflow.loadType=SCD_TYPE_2",
+   "expected": "HF-LOAD-013 LOAD_TYPE_MISMATCH; target fingerprint unchanged",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_versions.py::test_target_managed_by_another_load_type_is_refused[APPEND_LOAD]",
+   "component": "full_load.py",
+   "scenario": "Target has handuflow.loadType=APPEND_LOAD",
+   "expected": "HF-LOAD-013; target unchanged",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_versions.py::test_target_managed_by_another_load_type_is_refused[INCREMENTAL_CDC]",
+   "component": "full_load.py",
+   "scenario": "Target has handuflow.loadType=INCREMENTAL_CDC",
+   "expected": "HF-LOAD-013; target unchanged",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_versions.py::test_existing_unmanaged_target_is_replaced",
+   "component": "full_load.py",
+   "scenario": "Target exists without handuflow properties",
+   "expected": "INITIAL; target replaced by the snapshot at V; properties recorded",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_versions.py::test_non_delta_target_format_still_records_progress",
+   "component": "base.py _set_table_properties / _read_delta_version",
+   "scenario": "FULL_LOAD (World) with target.format 'parquet'",
+   "expected": "Either refused before writing, or properties recorded so an unchanged re-run writes nothing",
+   "actual": "Load succeeds; the target is written as a Delta table with handuflow properties {}",
+   "status": "failed",
+   "defect_ids": "C39"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_versions.py::test_non_delta_target_format_through_the_orchestrator",
+   "component": "base.py / enforce_load_details.py",
+   "scenario": "Project feed YAML with target.format 'parquet' through the orchestrator",
+   "expected": "Refused at VALIDATION or progress recorded and the re-run writes nothing",
+   "actual": "Passes validation, writes a Delta table, properties {}",
+   "status": "failed",
+   "defect_ids": "C39"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_versions.py::test_non_delta_source_reports_version_minus_one_and_stays_a_copy",
+   "component": "full_load.py",
+   "scenario": "Parquet source",
+   "expected": "source_version -1, records 2, target == source, no sourceTableId",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_failures.py::test_failed_staging_write_leaves_the_target_unchanged",
+   "component": "full_load.py _write_staging",
+   "scenario": "saveAsTable of staging fails (monkeypatch) during a reload",
+   "expected": "Load fails; target fingerprint unchanged; clean re-run reloads V",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_failures.py::test_target_write_failing_inside_the_spark_job_commits_nothing",
+   "component": "full_load.py target write",
+   "scenario": "Python UDF tripwire (armed in _target_prep) fails one task of the target overwrite after other tasks wrote files",
+   "expected": "No new target commit; rows, version and properties unchanged; re-run recovers",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_failures.py::test_stop_between_data_commit_and_progress_rerun_produces_the_same_table",
+   "component": "full_load.py",
+   "scenario": "_set_table_properties raises after the reload's data commit",
+   "expected": "Re-run reloads V to the same business rows and records V",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_failures.py::test_stop_after_the_initial_data_commit_is_recovered_by_a_rerun",
+   "component": "full_load.py",
+   "scenario": "_set_table_properties raises after the initial data commit",
+   "expected": "Re-run produces the snapshot at V and records the properties",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_maintenance.py::test_vacuum_applies_the_configured_vacuum_hours",
+   "component": "base.py _enforce_vacuum_on_table",
+   "scenario": "Unreferenced target files aged 1h/10d/40d (os.utime), FULL_LOAD with vacuum_hours=720",
+   "expected": "docs/CONFIGURATION.md feed_meta.vacuum_hours = VACUUM retention: 1h and 10d files kept, 40d file removed",
+   "actual": "The 10-day-old file is deleted (Delta used its default 7-day retention; RETAIN 720 HOURS ignored)",
+   "status": "failed",
+   "defect_ids": "NEW-full-1"
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_process_death.py::test_hard_death_between_data_and_progress_commits_then_recovery",
+   "component": "full_load.py",
+   "scenario": "Child process (own warehouse + Derby) SIGKILLs its JVM and os._exit(17) right after the reload's data commit; a new process inspects and re-runs twice",
+   "expected": "Target holds the V2 rows with sourceVersion still V1; re-run RELOAD to the same rows and hashes and records V2; next run UNCHANGED, no commit",
+   "actual": "As expected",
+   "status": "passed"
+  }
+ ],
+ "defects": [
+  {
+   "id": "C37",
+   "title": "FULL_LOAD of a recreated source fails SOURCE_VERSION_REGRESSED (lower version) or is reported UNCHANGED (id unreadable) instead of reloading",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "src/handuflow/data_flow_manager/load_strategy/full_load.py _decide",
+   "reproduction": "Load the target at L=3. Drop and recreate the source with 2 commits (V=1, new Delta table id). The FULL_LOAD raises HF-LOAD-010 (source_version=1, last_loaded_version=3) (test_recreated_source_at_a_lower_version_is_reloaded). Variant: recreate at V == L while reading the source's table id fails; the load returns success, UNCHANGED, with the old table's rows (test_recreated_source_is_not_reported_unchanged_when_its_id_cannot_be_read). Refuted part: recreation at V == L with a readable id reloads correctly (test_recreated_source_at_the_same_version_is_reloaded passes).",
+   "root_cause": "_decide checks L > V (regression) before comparing handuflow.sourceTableId, so a recreated table with a lower version never reaches the id check. When the source id is None, the id comparison is skipped and L == V gives UNCHANGED. Docs conflict: the docs/load-types.md sourceTableId row says FULL_LOAD reloads; the ERROR_CODES.md HF-LOAD-010 text mentions a recreated source.",
+   "data_integrity_impact": "Lower version: the feed is blocked until someone drops the target by hand (fail-safe, no corruption). Unreadable id: a successful run leaves a stale target copied from a table that no longer exists, so downstream readers see data that disagrees with the source.",
+   "suggested_fix": "In _decide, compare the recorded sourceTableId with the current id first: if they differ, RELOAD for FULL_LOAD, whatever the version numbers. If the target has a recorded id but the source id cannot be read, fail or RELOAD rather than UNCHANGED. Align the HF-LOAD-010 text with load-types.md.",
+   "expected_per": "docs/load-types.md table properties, handuflow.sourceTableId: 'If it changes, the source was recreated: FULL_LOAD reloads'",
+   "test_ids": "tests/qa/full/test_qa_full_versions.py::test_recreated_source_at_a_lower_version_is_reloaded; tests/qa/full/test_qa_full_versions.py::test_recreated_source_is_not_reported_unchanged_when_its_id_cannot_be_read; tests/qa/full/test_qa_full_versions.py::test_recreated_source_at_the_same_version_is_reloaded"
+  },
+  {
+   "id": "C38",
+   "title": "Initial FULL_LOAD records the handuflow properties in a separate ALTER commit, not in the data commit",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": "src/handuflow/data_flow_manager/load_strategy/full_load.py (initial overwrite then _set_table_properties)",
+   "reproduction": "Run the initial FULL_LOAD and read the target's _delta_log. Commits: v0 'CREATE OR REPLACE TABLE AS SELECT' with configuration {}, v1 'SET TBLPROPERTIES' (loadType, sourceVersion, sourceTableId), then v2/v3 VACUUM START/END.",
+   "root_cause": "The initial path writes with saveAsTable(overwrite) without the properties, then calls _set_table_properties as a separate ALTER TABLE, the same as later loads.",
+   "data_integrity_impact": "Low. Between v0 and v1 the table is unmanaged (no loadType). A crash there leaves a table that the next run treats as INITIAL, and a re-run recovers it (test_stop_after_the_initial_data_commit_is_recovered_by_a_rerun and the process-death test pass). Time travel to v0 shows a table without progress properties, and another load type could claim it during the window.",
+   "suggested_fix": "Create the initial target with .option/TBLPROPERTIES (for example DataFrameWriterV2 tableProperty(...) or CREATE TABLE ... TBLPROPERTIES AS SELECT) so the properties are in the data commit. Otherwise change the docs.",
+   "expected_per": "docs/load-types.md 'Reference / Table properties': 'An initial load creates the target with these properties in the same commit as its data.'",
+   "test_ids": "tests/qa/full/test_qa_full_metadata.py::test_initial_load_sets_the_properties_in_the_data_commit"
+  },
+  {
+   "id": "C39",
+   "title": "FULL_LOAD ignores target.format; a non-delta format silently skips progress recording",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": "src/handuflow/data_flow_manager/load_strategy/base.py _read_delta_version / _set_table_properties (line ~200); validation in enforce_load_details.py",
+   "reproduction": "Set target.format to 'parquet' for a FULL_LOAD feed (directly or through the Project orchestrator). Validation passes and the load succeeds. The target is written as a Delta table, but handuflow_properties(target) == {}.",
+   "root_cause": "The target write always uses format('delta'), but _read_delta_version returns -1 whenever Address.format != 'delta'. _set_table_properties therefore returns False without error, and target_version is reported from the declared format. Validation requires delta only for the change-feed load types.",
+   "data_integrity_impact": "No progress is recorded. Per the code, every later run is INITIAL and rewrites the target, so re-runs are not idempotent and UNCHANGED is never reached. The declared format does not match the real table format. No row loss.",
+   "suggested_fix": "Reject a non-delta target.format for FULL_LOAD at validation (HF config error), or base the version and property calls on the real table format (DESCRIBE DETAIL) rather than the declared string.",
+   "expected_per": "docs/load-types.md step 7 'Record progress' and step 4 'L == V ... Nothing is written'; docs/CONFIGURATION.md format field",
+   "test_ids": "tests/qa/full/test_qa_full_versions.py::test_non_delta_target_format_still_records_progress; tests/qa/full/test_qa_full_versions.py::test_non_delta_target_format_through_the_orchestrator"
+  },
+  {
+   "id": "C40",
+   "title": "FULL_LOAD custom_selection SQL is not pinned to V, and change detection ignores tables joined in the SQL",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "src/handuflow/data_flow_manager/load_strategy/base.py _run_custom_selection (~283); full_load.py _generate_source_data_frame (~48) and _decide",
+   "reproduction": "(1) A custom_selection feed; a commit inserting (99,'late-commit') lands after V is pinned and before staging (monkeypatched _write_staging). The target contains row 99 while __x_source_version and handuflow.sourceVersion say V. (2) The SQL LEFT JOINs the source with a dim table; only dim changes (UPDATE id 1 to EMEA-NEW, INSERT (3,'AMER')). The next run succeeds, but the target keeps (1,'a','EMEA') and (3,'c',NULL).",
+   "root_cause": "_run_custom_selection runs spark.sql(file) on the latest snapshot of every referenced table (Delta resolves at execution), ignoring V. Change detection only compares the declared source's Delta version, so changes in other tables of the query are never seen (UNCHANGED).",
+   "data_integrity_impact": "The recorded version no longer describes the loaded rows (rows from after V are labelled V). A successful run can leave a stale target that disagrees with its own query.",
+   "suggested_fix": "Expose the source at V to the SQL (for example a temp view over versionAsOf V that the SQL must reference, or rewrite the source reference to VERSION AS OF V). Either track the versions of all Delta tables in the analyzed plan (and record them), or document that custom_selection only follows the declared source and reload on every run when other tables are referenced.",
+   "expected_per": "docs/load-types.md 'FULL_LOAD | An exact copy of the source' and pinning of V; docs/CONFIGURATION.md 'The SQL file's query replaces reading the source table' (multi-table freshness is an invariant, not stated in docs)",
+   "test_ids": "tests/qa/full/test_qa_full_pinning.py::test_custom_selection_reads_the_pinned_source_version; tests/qa/full/test_qa_full_pinning.py::test_custom_selection_target_follows_a_change_of_a_joined_table"
+  },
+  {
+   "id": "C48",
+   "title": "(FULL_LOAD side) FULL_LOAD reloads on metadata-only source commits",
+   "status": "refuted",
+   "severity": "P3",
+   "component": "src/handuflow/data_flow_manager/load_strategy/full_load.py _decide",
+   "reproduction": "Load, then OPTIMIZE and SET TBLPROPERTIES on the source (2 new versions, no dataChange adds). The FULL_LOAD is a RELOAD in exactly one data-changing target commit, with business rows and row hashes identical to before and __x_source_version = new V.",
+   "root_cause": "This is the documented design (reload 'whenever its version changed'), not a contract violation. The overwrite is data-changing at the Delta level, so a downstream APPEND_LOAD on this target re-appends every row. That side is documented under APPEND_LOAD and is out of my area.",
+   "data_integrity_impact": "No FULL_LOAD integrity issue: the target is an exact copy. Design hazard: needless full rewrites on metadata-only commits, and a downstream change feed sees delete-all plus insert-all.",
+   "suggested_fix": "Optional: skip the reload when no commit in (L, V] has dataChange=true (and record V); this would also stop the downstream re-append.",
+   "expected_per": "docs/load-types.md: FULL_LOAD finds changes as 'The whole source, whenever its version changed'; step 4 'L < V ... FULL_LOAD reloads the snapshot at V'",
+   "test_ids": "tests/qa/full/test_qa_full_pinning.py::test_metadata_only_source_commits_reload_identical_rows"
+  },
+  {
+   "id": "NEW-full-1",
+   "title": "feed_meta.vacuum_hours is ignored: VACUUM uses Delta's default 7-day retention",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "src/handuflow/data_flow_manager/load_strategy/base.py _enforce_vacuum_on_table (VACUUM t RETAIN {vacuum_hours} HOURS) with delta-spark 4.5",
+   "reproduction": "Put unreferenced parquet files aged 1h, 10d (240h) and 40d (960h) in the target directory (os.utime). Run FULL_LOAD with feed_meta.vacuum_hours=720. The 40d file and the 10d file are both deleted (VACUUM log: 'Deleted 2 files'); only the 1h file is kept.",
+   "root_cause": "Delta 4.5 enables spark.databricks.delta.vacuum.retentionWindowIgnore.enabled by default. RETAIN N HOURS with N != 0 is ignored (warning: 'Vacuum with retention threshold other than 0 hours is ignored'), and the table's delta.deletedFileRetentionDuration (default 7 days) is used.",
+   "data_integrity_impact": "Files are removed after 7 days instead of the configured retention (up to 3 years). Time travel and recovery to target versions older than 7 days fail sooner than configured, which breaks the retention promise for audit and restore.",
+   "suggested_fix": "Before VACUUM, set delta.deletedFileRetentionDuration = 'interval <vacuum_hours> hours' (and if needed delta.logRetentionDuration) on the target, or set retentionWindowIgnore to false for this command only. Add a test asserting the retention.",
+   "expected_per": "docs/CONFIGURATION.md feed_meta.vacuum_hours: 'Integer from 168 (7 days) to 26280 (3 years); VACUUM retention for the target.'",
+   "test_ids": "tests/qa/full/test_qa_full_maintenance.py::test_vacuum_applies_the_configured_vacuum_hours"
+  }
+ ],
+ "untestable": [
+  {
+   "scenario": "Hard process death in the middle of Delta's _delta_log commit-file write (between the data files and the JSON commit)",
+   "reason": "The timing of the commit write inside the JVM cannot be hit deterministically without sleeps or a patched Delta jar; the rules forbid timing-based sync.",
+   "alternative": "Covered at the nearest deterministic points: a Spark task failing after other tasks wrote files (UDF tripwire, no commit) and SIGKILL right after the data commit (process-death test). A LogStore wrapper class injected via spark.delta.logStore.class, which raises before writing N.json, would make this reproducible."
+  },
+  {
+   "scenario": "FULL_LOAD of a source whose pinned V has been removed by the source's log retention or VACUUM",
+   "reason": "Needs delta.logRetentionDuration expiry over real days, or checkpoint and cleanup timing; no deterministic in-test clock control for Delta's log cleanup.",
+   "alternative": "Set delta.logRetentionDuration='interval 1 seconds' and delta.checkpointInterval=1 on a source in a child process, commit several versions, and age the log files with os.utime before forcing a checkpoint."
+  },
+  {
+   "scenario": "Concurrent writer to the target between handu-flow's staging write and its target overwrite",
+   "reason": "Not in the area scope; requires two Spark sessions on one Derby metastore, and two JVMs on the same Derby directory are forbidden.",
+   "alternative": "Use a monkeypatched _target_prep that commits to the target from the same session, then check that the overwrite does not lose an assertion of ownership."
+  },
+  {
+   "scenario": "Atomicity on cloud object stores (S3/ADLS)",
+   "reason": "No network or object store available; local filesystem only.",
+   "alternative": "Run the same failure tests against MinIO with an S3 LogStore in an integration environment."
+  }
+ ],
+ "harness_problems": "1) Rule 7 deviation on the final run. The whole folder takes 610 s, which is more than the 600 s foreground tool limit. I therefore started the final complete run with the tool's background mode and blocked on it until it finished. Only one pytest process ran, nothing else ran at the same time, and I checked its exit before reporting. Output was redirected to /tmp/claude-0/s/646022601528/scratchpad/full_final.log rather than piped to tail. The junit file is at the required path. Earlier, a first full run piped to tail was moved to the background by the tool and killed at its time limit without output; iteration runs were then done in the foreground on file subsets with `timeout 590`.\n2) Performance. Every FULL_LOAD runs VACUUM, whose file listing uses spark.sql.sources.parallelPartitionDiscovery.parallelism (default 10000 tasks). This dominated test time (one 4-test file took 272 s). I worked around it in my own autouse fixture hf_qa_full_fast_listing (tests/qa/full/hf_qa_full_helpers.py), which sets the parallelism to 4 and restores it after; the child process sets the same. Even so, a profile shows VACUUM is about 35-40% of each load.\n3) tests/qa/hf_qa_helpers.py World.manifest hard-codes delta source and target formats. I worked around it with full_manifest(source_format=, target_format=) in my own helper.\n4) The machine was shared, with load average 6-13, so timings vary.\n5) A harmless Hive metastore WARN ('Unable to alter table ... incompatible types') appears when the source is rewritten with reordered columns.\n6) Out of my area, not tested: the docs/CONFIGURATION.md staging table name format differs from the code.\nNothing outside tests/qa/full and artifacts/enterprise-qa/evidence/full was modified, and no git state was changed.",
+ "junit_path": "/home/user/handuflow/artifacts/enterprise-qa/evidence/full/junit.xml"
+}

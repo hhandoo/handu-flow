@@ -1,0 +1,521 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="9" skipped="0" tests="54" time="1319.479" timestamp="2026-12-23T06:59:58.786092+00:00" hostname="vm"><testcase classname="tests.qa.cdc.test_qa_cdc_basics" name="test_initial_snapshot_load_then_unchanged_rerun" time="71.640" /><testcase classname="tests.qa.cdc.test_qa_cdc_basics" name="test_inserts_updates_and_deletes_in_separate_commits" time="44.957" /><testcase classname="tests.qa.cdc.test_qa_cdc_basics" name="test_change_patterns_on_single_keys_between_two_loads" time="45.923" /><testcase classname="tests.qa.cdc.test_qa_cdc_basics" name="test_same_value_update_changes_nothing_and_counts_zero" time="25.467" /><testcase classname="tests.qa.cdc.test_qa_cdc_change_feed" name="test_change_feed_not_enabled" time="11.805" /><testcase classname="tests.qa.cdc.test_qa_cdc_change_feed" name="test_change_feed_gap_is_unavailable_and_drop_target_recovers" time="18.988" /><testcase classname="tests.qa.cdc.test_qa_cdc_change_feed" name="test_vacuumed_change_data_is_unavailable" time="17.322" /><testcase classname="tests.qa.cdc.test_qa_cdc_change_feed" name="test_c35_ignore_missing_files_does_not_hide_vacuumed_change_data" time="18.421"><failure message="AssertionError: INCREMENTAL_CDC contract violated:&#10;  - target vs source@V rows differ on columns ['id', 'name', 'qty']: expected 10 rows, got 10; missing from the target (4): [((1, 'lost-update', 10), 1), ((2, 'lost-update', 20), 1), ((3, 'lost-update', 30), 1), ((4, 'lost-update', 40), 1)]; unexpected in the target (4): [((1, 'n1', 10), 1), ((2, 'n2', 20), 1), ((3, 'n3', 30), 1), ((4, 'n4', 40), 1)]&#10;[+1 more line; full report in element text]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f1631001010&gt;, tag='e185732276', logger=&lt;Logger HFQAe185732276 (WARNING)&gt;)
+set_conf = &lt;function set_conf.&lt;locals&gt;.setter at 0x7f162a27fe20&gt;
+
+    def test_c35_ignore_missing_files_does_not_hide_vacuumed_change_data(
+        world: World, set_conf: Callable[[str, str], None]
+    ) -&gt; None:
+        """QA-DEFECT C35. docs/load-types.md, "Preconditions": "Change data exists
+        for every version L+1 … V (not vacuumed, enabled in time)", else
+        CHANGE_FEED_UNAVAILABLE; and "After every load, the target's business columns hold
+        exactly the source snapshot at V." With spark.sql.files.ignoreMissingFiles=true the
+        change data files of an UPDATE are deleted from disk (what VACUUM does). The load
+        must not silently skip the update: it fails with CHANGE_FEED_UNAVAILABLE, or (if it
+        succeeds) the target equals the source at V.
+        """
+    
+        world.create_source(SCHEMA, ROWS)
+        checker = CdcChecker(world)
+        checker.load(expect_mode="INITIAL")
+        world.sql(f"UPDATE {checker.src} SET name = 'lost-update' WHERE id &lt;= 4")
+        files = _change_data_files(world.spark, checker.src)
+        assert files
+        for path in files:
+            path.unlink()
+        set_conf("spark.sql.files.ignoreMissingFiles", "true")
+    
+&gt;       checker.load_or_refuse([LoadErrors.CHANGE_FEED_UNAVAILABLE], expect_mode="INCREMENTAL")
+
+tests/qa/cdc/test_qa_cdc_change_feed.py:117: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/qa/cdc/hf_qa_cdc_oracle.py:422: in load_or_refuse
+    self.verify(
+tests/qa/cdc/hf_qa_cdc_oracle.py:647: in verify
+    self._finish(problems, result)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = CdcChecker(world=World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f1631001010&gt;, tag='e185732276', logger=&lt;Lo...nance=('VACUUM START', 'VACUUM END'), runs=2, log=['INITIAL V=1: 0 problems', 'INCREMENTAL V=2: 1 problems'], notes=[])
+problems = ["target vs source@V rows differ on columns ['id', 'name', 'qty']: expected 10 rows, got 10; missing from the target (..., 1)]; unexpected in the target (4): [((1, 'n1', 10), 1), ((2, 'n2', 20), 1), ((3, 'n3', 30), 1), ((4, 'n4', 40), 1)]"]
+result = LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 7, 4, 6, 407337), com...records_deleted=0, records_rejected=0, error_message=None, source_version=2, target_version=5, load_mode='INCREMENTAL')
+
+    def _finish(self, problems: list[str], result: LoadResult) -&gt; None:
+        self.log.append(f"{result.load_mode} V={result.source_version}: {len(problems)} problems")
+        if problems:
+&gt;           raise AssertionError(
+                "INCREMENTAL_CDC contract violated:\n  - "
+                + "\n  - ".join(problems)
+                + f"\n  result: {result}"
+                + (f"\n  notes: {self.notes}" if self.notes else "")
+            )
+E           AssertionError: INCREMENTAL_CDC contract violated:
+E             - target vs source@V rows differ on columns ['id', 'name', 'qty']: expected 10 rows, got 10; missing from the target (4): [((1, 'lost-update', 10), 1), ((2, 'lost-update', 20), 1), ((3, 'lost-update', 30), 1), ((4, 'lost-update', 40), 1)]; unexpected in the target (4): [((1, 'n1', 10), 1), ((2, 'n2', 20), 1), ((3, 'n3', 30), 1), ((4, 'n4', 40), 1)]
+E             result: LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 7, 4, 6, 407337), completed_at=datetime.datetime(2026, 12, 23, 7, 4, 11, 931280), records_read=0, records_written=0, records_updated=0, records_inserted=0, records_deleted=0, records_rejected=0, error_message=None, source_version=2, target_version=5, load_mode='INCREMENTAL')
+
+tests/qa/cdc/hf_qa_cdc_oracle.py:693: AssertionError</failure></testcase><testcase classname="tests.qa.cdc.test_qa_cdc_change_feed" name="test_target_not_managed_and_reserved_columns" time="3.489" /><testcase classname="tests.qa.cdc.test_qa_cdc_faults_merge" name="test_merge_fails_inside_its_job_then_rerun[same-range]" time="21.577" /><testcase classname="tests.qa.cdc.test_qa_cdc_faults_merge" name="test_merge_fails_inside_its_job_then_rerun[more-commits]" time="21.902" /><testcase classname="tests.qa.cdc.test_qa_cdc_faults_merge" name="test_merge_commits_then_the_run_stops_then_rerun[same-range]" time="18.032" /><testcase classname="tests.qa.cdc.test_qa_cdc_faults_merge" name="test_merge_commits_then_the_run_stops_then_rerun[more-commits]" time="22.155" /><testcase classname="tests.qa.cdc.test_qa_cdc_faults_progress" name="test_progress_recording_fails_then_rerun[same-range]" time="21.182" /><testcase classname="tests.qa.cdc.test_qa_cdc_faults_progress" name="test_progress_recording_fails_then_rerun[more-commits]" time="24.058" /><testcase classname="tests.qa.cdc.test_qa_cdc_faults_progress" name="test_progress_recording_fails_twice_then_rerun" time="23.064" /><testcase classname="tests.qa.cdc.test_qa_cdc_faults_progress" name="test_staging_write_fails_then_rerun" time="15.661" /><testcase classname="tests.qa.cdc.test_qa_cdc_key_defects" name="test_c25_duplicate_key_built_across_commits_is_not_loaded_silently" time="12.088"><failure message="AssertionError: the load succeeded, expected HF-LOAD-018: Outcome(result=LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 7, 7, 10, 716611), completed_at=datetime.datetime(2026, 12, 23, 7, 7, 15, 791488), records_read=1, records_written=1, records_updated=1, records_inserted=0, records_deleted=0, records_rejected=0, error_message=None, source_version=2, target_version=6, load_mode='INCREMENTAL'), error=None)">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f1631001010&gt;, tag='86698abe83', logger=&lt;Logger HFQA86698abe83 (WARNING)&gt;)
+
+    def test_c25_duplicate_key_built_across_commits_is_not_loaded_silently(world: World) -&gt; None:
+        """QA-DEFECT C25. Invariant, not stated in docs: "After every load, the target's
+        business columns hold exactly the source snapshot at V" (docs/load-types.md,
+        "INCREMENTAL_CDC") cannot hold when the source at V holds one key twice, so such a
+        load must not succeed. The same source state is refused with DUPLICATE_KEY by the
+        initial load ("The same key twice in an initial-load snapshot"). Here the second row
+        for key 2 arrives in a later commit than the first.
+        """
+    
+        world.create_source(SCHEMA, ROWS)
+        checker = CdcChecker(world)
+        checker.load(expect_mode="INITIAL")
+        world.insert(SCHEMA, [(2, "second-row-for-2", 0)])
+    
+&gt;       expect_error(checker, LoadErrors.DUPLICATE_KEY)
+
+tests/qa/cdc/test_qa_cdc_key_defects.py:34: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+checker = CdcChecker(world=World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f1631001010&gt;, tag='86698abe83', logger=&lt;Lo...rget='tgt', manifest={}, maintenance=('VACUUM START', 'VACUUM END'), runs=2, log=['INITIAL V=1: 0 problems'], notes=[])
+error = ErrorDefinition(code='HF-LOAD-018', message='The same key appears twice in the initial-load snapshot, or twice in one source commit.', recoverable=False)
+staging = True, overrides = {}
+
+    def expect_error(
+        checker: CdcChecker,
+        error: Any,
+        *,
+        staging: bool = True,
+        **overrides: Any,
+    ) -&gt; HanduflowError:
+        """The load fails with ``error`` and leaves the target (and staging) untouched.
+    
+        docs/load-types.md, "The standard load sequence" 3: "Any failure stops the load
+        before anything is written."
+        """
+    
+        before = checker.freeze()
+        outcome = checker.attempt(**overrides)
+        after = checker.freeze()
+&gt;       assert outcome.error is not None, f"the load succeeded, expected {error.code}: {outcome}"
+               ^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError: the load succeeded, expected HF-LOAD-018: Outcome(result=LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 7, 7, 10, 716611), completed_at=datetime.datetime(2026, 12, 23, 7, 7, 15, 791488), records_read=1, records_written=1, records_updated=1, records_inserted=0, records_deleted=0, records_rejected=0, error_message=None, source_version=2, target_version=6, load_mode='INCREMENTAL'), error=None)
+
+tests/qa/cdc/hf_qa_cdc_oracle.py:730: AssertionError</failure></testcase><testcase classname="tests.qa.cdc.test_qa_cdc_key_defects" name="test_c25_transient_duplicate_across_commits_deletes_a_live_key" time="14.039"><failure message="AssertionError: INCREMENTAL_CDC contract violated:&#10;  - target vs source@V rows differ on columns ['id', 'name', 'qty']: expected 10 rows, got 9; missing from the target (1): [((2, 'n2', 20), 1)]; unexpected in the target (0): []&#10;  - records_deleted=1, expected 0&#10;  - staging key (2,): __x_change='delete', expected upsert&#10;  - staging upsert (2,) is not the source row at V: {'id': 2, 'name': 'transient', 'qty': 0}&#10;  - staging key (2,): wrong __x_row_hash&#10;[+1 more line; full report in element text]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f1631001010&gt;, tag='c1a40f8bd2', logger=&lt;Logger HFQAc1a40f8bd2 (WARNING)&gt;)
+
+    def test_c25_transient_duplicate_across_commits_deletes_a_live_key(world: World) -&gt; None:
+        """QA-DEFECT C25. docs/load-types.md, "INCREMENTAL_CDC": "After every load, the
+        target's business columns hold exactly the source snapshot at V." The source holds
+        unique keys at L and at V: commit 1 appends a second row for key 2, commit 2 deletes
+        that row again. The source at V equals the source at L, so a successful load must
+        leave the target equal to it. (A DUPLICATE_KEY failure would be acceptable too; a
+        silent loss of key 2 is not.)
+        """
+    
+        world.create_source(SCHEMA, ROWS)
+        checker = CdcChecker(world)
+        checker.load(expect_mode="INITIAL")
+        world.insert(SCHEMA, [(2, "transient", 0)])
+        world.sql(f"DELETE FROM {checker.src} WHERE name = 'transient'")
+        assert checker.source_rows() == sorted(ROWS, key=repr)
+    
+&gt;       checker.load_or_refuse([LoadErrors.DUPLICATE_KEY], expect_mode="INCREMENTAL")
+
+tests/qa/cdc/test_qa_cdc_key_defects.py:53: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/qa/cdc/hf_qa_cdc_oracle.py:422: in load_or_refuse
+    self.verify(
+tests/qa/cdc/hf_qa_cdc_oracle.py:647: in verify
+    self._finish(problems, result)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = CdcChecker(world=World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f1631001010&gt;, tag='c1a40f8bd2', logger=&lt;Lo...nance=('VACUUM START', 'VACUUM END'), runs=2, log=['INITIAL V=1: 0 problems', 'INCREMENTAL V=3: 5 problems'], notes=[])
+problems = ["target vs source@V rows differ on columns ['id', 'name', 'qty']: expected 10 rows, got 9; missing from the target (1...ert (2,) is not the source row at V: {'id': 2, 'name': 'transient', 'qty': 0}", 'staging key (2,): wrong __x_row_hash']
+result = LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 7, 7, 24, 763406), co...records_deleted=1, records_rejected=0, error_message=None, source_version=3, target_version=6, load_mode='INCREMENTAL')
+
+    def _finish(self, problems: list[str], result: LoadResult) -&gt; None:
+        self.log.append(f"{result.load_mode} V={result.source_version}: {len(problems)} problems")
+        if problems:
+&gt;           raise AssertionError(
+                "INCREMENTAL_CDC contract violated:\n  - "
+                + "\n  - ".join(problems)
+                + f"\n  result: {result}"
+                + (f"\n  notes: {self.notes}" if self.notes else "")
+            )
+E           AssertionError: INCREMENTAL_CDC contract violated:
+E             - target vs source@V rows differ on columns ['id', 'name', 'qty']: expected 10 rows, got 9; missing from the target (1): [((2, 'n2', 20), 1)]; unexpected in the target (0): []
+E             - records_deleted=1, expected 0
+E             - staging key (2,): __x_change='delete', expected upsert
+E             - staging upsert (2,) is not the source row at V: {'id': 2, 'name': 'transient', 'qty': 0}
+E             - staging key (2,): wrong __x_row_hash
+E             result: LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 7, 7, 24, 763406), completed_at=datetime.datetime(2026, 12, 23, 7, 7, 29, 475330), records_read=2, records_written=0, records_updated=0, records_inserted=0, records_deleted=1, records_rejected=0, error_message=None, source_version=3, target_version=6, load_mode='INCREMENTAL')
+
+tests/qa/cdc/hf_qa_cdc_oracle.py:693: AssertionError</failure></testcase><testcase classname="tests.qa.cdc.test_qa_cdc_key_defects" name="test_c25_key_change_into_an_existing_key_and_back_deletes_a_live_key" time="13.589"><failure message="AssertionError: INCREMENTAL_CDC contract violated:&#10;  - target vs source@V rows differ on columns ['id', 'name', 'qty']: expected 10 rows, got 9; missing from the target (1): [((2, 'n2', 20), 1)]; unexpected in the target (0): []&#10;  - records_deleted=1, expected 0&#10;  - staging key (2,): __x_change='delete', expected upsert&#10;  - staging upsert (2,) is not the source row at V: {'id': 2, 'name': 'n1', 'qty': 10}&#10;  - staging key (2,): wrong __x_row_hash&#10;[+1 more line; full report in element text]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f1631001010&gt;, tag='05a0ba8f62', logger=&lt;Logger HFQA05a0ba8f62 (WARNING)&gt;)
+
+    def test_c25_key_change_into_an_existing_key_and_back_deletes_a_live_key(world: World) -&gt; None:
+        """QA-DEFECT C25. docs/load-types.md, "INCREMENTAL_CDC": "After every load, the
+        target's business columns hold exactly the source snapshot at V." Commit 1 moves id 1
+        onto the existing key 2 (UPDATE SET id = 2 WHERE id = 1), commit 2 moves it back.
+        The source at V equals the source at L (unique keys), so a successful load must
+        leave the target equal to it. (DUPLICATE_KEY would be acceptable; losing key 2 is
+        not.)
+        """
+    
+        world.create_source(SCHEMA, ROWS)
+        checker = CdcChecker(world)
+        checker.load(expect_mode="INITIAL")
+        world.sql(f"UPDATE {checker.src} SET id = 2 WHERE id = 1")
+        world.sql(f"UPDATE {checker.src} SET id = 1 WHERE name = 'n1'")
+        assert checker.source_rows() == sorted(ROWS, key=repr)
+    
+&gt;       checker.load_or_refuse([LoadErrors.DUPLICATE_KEY], expect_mode="INCREMENTAL")
+
+tests/qa/cdc/test_qa_cdc_key_defects.py:72: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/qa/cdc/hf_qa_cdc_oracle.py:422: in load_or_refuse
+    self.verify(
+tests/qa/cdc/hf_qa_cdc_oracle.py:647: in verify
+    self._finish(problems, result)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = CdcChecker(world=World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f1631001010&gt;, tag='05a0ba8f62', logger=&lt;Lo...nance=('VACUUM START', 'VACUUM END'), runs=2, log=['INITIAL V=1: 0 problems', 'INCREMENTAL V=3: 5 problems'], notes=[])
+problems = ["target vs source@V rows differ on columns ['id', 'name', 'qty']: expected 10 rows, got 9; missing from the target (1...ng upsert (2,) is not the source row at V: {'id': 2, 'name': 'n1', 'qty': 10}", 'staging key (2,): wrong __x_row_hash']
+result = LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 7, 7, 38, 684790), co...records_deleted=1, records_rejected=0, error_message=None, source_version=3, target_version=6, load_mode='INCREMENTAL')
+
+    def _finish(self, problems: list[str], result: LoadResult) -&gt; None:
+        self.log.append(f"{result.load_mode} V={result.source_version}: {len(problems)} problems")
+        if problems:
+&gt;           raise AssertionError(
+                "INCREMENTAL_CDC contract violated:\n  - "
+                + "\n  - ".join(problems)
+                + f"\n  result: {result}"
+                + (f"\n  notes: {self.notes}" if self.notes else "")
+            )
+E           AssertionError: INCREMENTAL_CDC contract violated:
+E             - target vs source@V rows differ on columns ['id', 'name', 'qty']: expected 10 rows, got 9; missing from the target (1): [((2, 'n2', 20), 1)]; unexpected in the target (0): []
+E             - records_deleted=1, expected 0
+E             - staging key (2,): __x_change='delete', expected upsert
+E             - staging upsert (2,) is not the source row at V: {'id': 2, 'name': 'n1', 'qty': 10}
+E             - staging key (2,): wrong __x_row_hash
+E             result: LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 7, 7, 38, 684790), completed_at=datetime.datetime(2026, 12, 23, 7, 7, 43, 389936), records_read=4, records_written=0, records_updated=0, records_inserted=0, records_deleted=1, records_rejected=0, error_message=None, source_version=3, target_version=6, load_mode='INCREMENTAL')
+
+tests/qa/cdc/hf_qa_cdc_oracle.py:693: AssertionError</failure></testcase><testcase classname="tests.qa.cdc.test_qa_cdc_key_defects" name="test_c28_bad_key_commit_keeps_failing_after_the_source_is_fixed" time="23.779" /><testcase classname="tests.qa.cdc.test_qa_cdc_key_defects" name="test_c32_key_column_named_count" time="1.820"><failure message="pyspark.errors.exceptions.captured.AnalysisException: [AMBIGUOUS_REFERENCE] Reference `count` is ambiguous, could be: [`count`, `spark_catalog`.`qa_src_02643c3bce`.`src`.`count`]. SQLSTATE: 42704">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f1631001010&gt;, tag='02643c3bce', logger=&lt;Logger HFQA02643c3bce (WARNING)&gt;)
+
+    def test_c32_key_column_named_count(world: World) -&gt; None:
+        """QA-DEFECT C32. docs/load-types.md, "Keys": the business key is
+        [feed_specs.primary_key]; only names starting with __x_ and the three change feed
+        names are reserved ("Preconditions", RESERVED_COLUMN), so `count` is a valid key
+        column. The initial and the incremental load must work and keep the target equal to
+        the source.
+        """
+    
+        schema = "count INT, name STRING"
+        world.create_source(schema, [(1, "a"), (2, "b"), (3, "c")])
+        checker = CdcChecker(world, key=("count",))
+&gt;       checker.load(expect_mode="INITIAL")
+
+tests/qa/cdc/test_qa_cdc_key_defects.py:118: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/qa/cdc/hf_qa_cdc_oracle.py:377: in load
+    result = self.load_or_refuse(
+tests/qa/cdc/hf_qa_cdc_oracle.py:410: in load_or_refuse
+    result = self.raw_load(run_id, **overrides)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/qa/cdc/hf_qa_cdc_oracle.py:355: in raw_load
+    return self.world.load(
+tests/qa/hf_qa_helpers.py:283: in load
+    return STRATEGIES[manifest.load_type](manifest, self.context(run_id)).execute()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/handuflow/data_flow_manager/load_strategy/incremental.py:197: in execute
+    change_set = self._initial_change_set(snapshot, context)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/handuflow/data_flow_manager/load_strategy/incremental.py:519: in _initial_change_set
+    self._check_snapshot_keys(snapshot, context.source_version)
+src/handuflow/data_flow_manager/load_strategy/incremental.py:583: in _check_snapshot_keys
+    .where(F.col("count") &gt; 1)
+     ^^^^^^^^^^^^^^^^^^^^^^^^^
+/tmp/claude-0/s/646022601528/scratchpad/venv/lib/python3.13/site-packages/pyspark/sql/classic/dataframe.py:1930: in where
+    return self.filter(condition)
+           ^^^^^^^^^^^^^^^^^^^^^^
+/tmp/claude-0/s/646022601528/scratchpad/venv/lib/python3.13/site-packages/pyspark/sql/classic/dataframe.py:1131: in filter
+    jdf = self._jdf.filter(condition._jc)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/tmp/claude-0/s/646022601528/scratchpad/venv/lib/python3.13/site-packages/py4j/java_gateway.py:1362: in __call__
+    return_value = get_return_value(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+a = ('xro15700', &lt;py4j.clientserver.JavaClient object at 0x7f16311ef8c0&gt;, 'o15695', 'filter')
+kw = {}
+
+    def deco(*a: Any, **kw: Any) -&gt; Any:
+        from py4j.protocol import Py4JJavaError
+    
+        try:
+            return f(*a, **kw)
+        except Py4JJavaError as e:
+            converted = convert_exception(e.java_exception)
+            if not isinstance(converted, UnknownException):
+                # Hide where the exception came from that shows a non-Pythonic
+                # JVM exception message.
+&gt;               raise converted from None
+E               pyspark.errors.exceptions.captured.AnalysisException: [AMBIGUOUS_REFERENCE] Reference `count` is ambiguous, could be: [`count`, `spark_catalog`.`qa_src_02643c3bce`.`src`.`count`]. SQLSTATE: 42704
+
+/tmp/claude-0/s/646022601528/scratchpad/venv/lib/python3.13/site-packages/pyspark/errors/exceptions/captured.py:262: AnalysisException</failure></testcase><testcase classname="tests.qa.cdc.test_qa_cdc_key_defects" name="test_c31_working_column_names_collide_with_business_columns" time="16.347"><failure message="AssertionError: INCREMENTAL_CDC contract violated:&#10;  - target vs source@V rows differ on columns ['id', '__hf_rank', '__hf_is_upsert']: expected 3 rows, got 3; missing from the target (2): [((1, 'r1-new', 'u1-new'), 1), ((3, 'r3', 'u3'), 1)]; unexpected in the target (2): [((1, '1', 'true'), 1), ((3, '1', 'true'), 1)]&#10;  - key (1,): __x_row_hash='68e7b4516a0e83df29a17d0909af574fb62c2431cedfb6aa171fdd2c71fd380e', expected '00309f54f52d5b33ee4ca75611f7d7076731b447a4cdea25606011a64dc8a585'&#10;[+6 more lines; full report in element text]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f1631001010&gt;, tag='58c223d553', logger=&lt;Logger HFQA58c223d553 (WARNING)&gt;)
+
+    def test_c31_working_column_names_collide_with_business_columns(world: World) -&gt; None:
+        """QA-DEFECT C31. docs/load-types.md, "Metadata columns": "Business columns are all
+        source columns except the reserved ones", and only __x_* and the change feed names
+        are reserved. Source columns named __hf_rank and __hf_is_upsert are business columns:
+        after an incremental load the target must hold their source values (and the hash
+        must cover the real values).
+        """
+    
+        schema = "id INT, __hf_rank STRING, __hf_is_upsert STRING"
+        world.create_source(schema, [(1, "r1", "u1"), (2, "r2", "u2")])
+        checker = CdcChecker(world)
+        checker.load(expect_mode="INITIAL")
+        world.sql(
+            f"UPDATE {checker.src} SET __hf_rank = 'r1-new', __hf_is_upsert = 'u1-new' WHERE id = 1"
+        )
+        world.insert(schema, [(3, "r3", "u3")])
+&gt;       checker.load(expect_mode="INCREMENTAL")
+
+tests/qa/cdc/test_qa_cdc_key_defects.py:140: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/qa/cdc/hf_qa_cdc_oracle.py:377: in load
+    result = self.load_or_refuse(
+tests/qa/cdc/hf_qa_cdc_oracle.py:422: in load_or_refuse
+    self.verify(
+tests/qa/cdc/hf_qa_cdc_oracle.py:647: in verify
+    self._finish(problems, result)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = CdcChecker(world=World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f1631001010&gt;, tag='58c223d553', logger=&lt;Lo...nance=('VACUUM START', 'VACUUM END'), runs=2, log=['INITIAL V=1: 0 problems', 'INCREMENTAL V=3: 7 problems'], notes=[])
+problems = ["target vs source@V rows differ on columns ['id', '__hf_rank', '__hf_is_upsert']: expected 3 rows, got 3; missing fro..._x_row_hash', "staging upsert (3,) is not the source row at V: {'id': 3, '__hf_rank': 1, '__hf_is_upsert': True}", ...]
+result = LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 7, 8, 18, 557590), co...records_deleted=0, records_rejected=0, error_message=None, source_version=3, target_version=6, load_mode='INCREMENTAL')
+
+    def _finish(self, problems: list[str], result: LoadResult) -&gt; None:
+        self.log.append(f"{result.load_mode} V={result.source_version}: {len(problems)} problems")
+        if problems:
+&gt;           raise AssertionError(
+                "INCREMENTAL_CDC contract violated:\n  - "
+                + "\n  - ".join(problems)
+                + f"\n  result: {result}"
+                + (f"\n  notes: {self.notes}" if self.notes else "")
+            )
+E           AssertionError: INCREMENTAL_CDC contract violated:
+E             - target vs source@V rows differ on columns ['id', '__hf_rank', '__hf_is_upsert']: expected 3 rows, got 3; missing from the target (2): [((1, 'r1-new', 'u1-new'), 1), ((3, 'r3', 'u3'), 1)]; unexpected in the target (2): [((1, '1', 'true'), 1), ((3, '1', 'true'), 1)]
+E             - key (1,): __x_row_hash='68e7b4516a0e83df29a17d0909af574fb62c2431cedfb6aa171fdd2c71fd380e', expected '00309f54f52d5b33ee4ca75611f7d7076731b447a4cdea25606011a64dc8a585'
+E             - key (3,): __x_row_hash='15c163407fd62c476d600287ce0f5796e8e669d89b58b3e03c2b8b078920402c', expected '2a2d12267df05c1040c596da0eec4bf7933de1aea2701ae143a5a08bfbead981'
+E             - staging upsert (1,) is not the source row at V: {'id': 1, '__hf_rank': 1, '__hf_is_upsert': True}
+E             - staging key (1,): wrong __x_row_hash
+E             - staging upsert (3,) is not the source row at V: {'id': 3, '__hf_rank': 1, '__hf_is_upsert': True}
+E             - staging key (3,): wrong __x_row_hash
+E             result: LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 7, 8, 18, 557590), completed_at=datetime.datetime(2026, 12, 23, 7, 8, 24, 643600), records_read=3, records_written=2, records_updated=1, records_inserted=1, records_deleted=0, records_rejected=0, error_message=None, source_version=3, target_version=6, load_mode='INCREMENTAL')
+
+tests/qa/cdc/hf_qa_cdc_oracle.py:693: AssertionError</failure></testcase><testcase classname="tests.qa.cdc.test_qa_cdc_keys" name="test_primary_key_changes" time="23.993" /><testcase classname="tests.qa.cdc.test_qa_cdc_keys" name="test_composite_keys_and_composite_key_changes" time="21.715" /><testcase classname="tests.qa.cdc.test_qa_cdc_keys" name="test_null_key_in_the_initial_snapshot" time="3.438" /><testcase classname="tests.qa.cdc.test_qa_cdc_keys" name="test_null_key_in_the_change_feed" time="17.375" /><testcase classname="tests.qa.cdc.test_qa_cdc_keys" name="test_key_column_missing" time="8.506" /><testcase classname="tests.qa.cdc.test_qa_cdc_keys" name="test_duplicate_key_in_the_initial_snapshot_and_in_one_commit" time="19.263" /><testcase classname="tests.qa.cdc.test_qa_cdc_keys" name="test_key_named_in_another_case_than_the_source_column" time="16.632" /><testcase classname="tests.qa.cdc.test_qa_cdc_orchestrator" name="test_two_orchestrator_runs_keep_the_target_equal_to_the_source" time="15.961" /><testcase classname="tests.qa.cdc.test_qa_cdc_process_death" name="test_hard_death_after_the_merge_commit_then_rerun_in_a_new_process" time="110.960" /><testcase classname="tests.qa.cdc.test_qa_cdc_property" name="test_random_change_sequences_keep_target_equal_to_source[0]" time="25.346" /><testcase classname="tests.qa.cdc.test_qa_cdc_property" name="test_random_change_sequences_keep_target_equal_to_source[1]" time="17.442" /><testcase classname="tests.qa.cdc.test_qa_cdc_property" name="test_random_change_sequences_keep_target_equal_to_source[2]" time="21.292" /><testcase classname="tests.qa.cdc.test_qa_cdc_property" name="test_random_change_sequences_keep_target_equal_to_source[3]" time="42.307" /><testcase classname="tests.qa.cdc.test_qa_cdc_property" name="test_random_change_sequences_keep_target_equal_to_source[4]" time="51.934" /><testcase classname="tests.qa.cdc.test_qa_cdc_restore" name="test_restore_in_the_range_uses_snapshot_comparison" time="52.137" /><testcase classname="tests.qa.cdc.test_qa_cdc_restore" name="test_restore_to_the_empty_first_version_deletes_every_key" time="34.576" /><testcase classname="tests.qa.cdc.test_qa_cdc_restore" name="test_c24_interrupted_run_then_restore_then_rerun" time="29.653"><failure message="AssertionError: INCREMENTAL_CDC contract violated:&#10;  - target vs source@V rows differ on columns ['id', 'name', 'qty']: expected 3 rows, got 3; missing from the target (2): [((2, 'n2', 20), 1), ((1, 'n1', 10), 1)]; unexpected in the target (2): [((1, 'X', 10), 1), ((9, 'new', 90), 1)]&#10;  - records_inserted=1, expected 0&#10;  - records_updated=1, expected 0&#10;  - records_written=2, expected 0&#10;[+1 more line; full report in element text]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f1631001010&gt;, tag='0a8f9188e8', logger=&lt;Logger HFQA0a8f9188e8 (WARNING)&gt;)
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7f162a3bbd40&gt;
+
+    def test_c24_interrupted_run_then_restore_then_rerun(
+        world: World, monkeypatch: pytest.MonkeyPatch
+    ) -&gt; None:
+        """QA-DEFECT C24. docs/load-types.md, "The standard load sequence": "If a run stops
+        between steps 6 and 7, the next run reads the same change range again. Every load
+        type is safe to re-run in that case"; and "INCREMENTAL_CDC": "After every load, the
+        target's business columns hold exactly the source snapshot at V."
+    
+        The source is {1:n1, 2:n2, 3:n3}, loaded at L. Then: UPDATE id 1, DELETE id 2,
+        INSERT id 9. The load's MERGE commits, and the run stops before recording progress
+        (fault injected in _record_progress). The source is then restored to L. The re-run
+        sees the RESTORE and compares the source at L with the source at V, which are equal,
+        so it changes nothing; the target must still end up equal to the source at V.
+        """
+    
+        rows = [(1, "n1", 10), (2, "n2", 20), (3, "n3", 30)]
+        world.create_source(SCHEMA, rows)
+        checker = CdcChecker(world)
+        checker.load(expect_mode="INITIAL")
+        good = checker.source_version()
+        src = checker.src
+        world.sql(f"UPDATE {src} SET name = 'X' WHERE id = 1")
+        world.sql(f"DELETE FROM {src} WHERE id = 2")
+        world.insert(SCHEMA, [(9, "new", 90)])
+    
+        def crash(self: IncrementalLoadStrategy, pinned: object) -&gt; None:
+            raise RuntimeError("QA: the run stops between steps 6 and 7")
+    
+        monkeypatch.setattr(IncrementalLoadStrategy, "_record_progress", crash)
+        with pytest.raises(RuntimeError, match="between steps 6 and 7"):
+            checker.raw_load()
+        monkeypatch.undo()
+        assert checker.target_rows(["id", "name"]) == [(1, "X"), (3, "n3"), (9, "new")]
+    
+        world.sql(f"RESTORE TABLE {src} TO VERSION AS OF {good}")
+        assert checker.source_rows() == sorted(rows, key=repr)
+&gt;       checker.load(expect_mode="SNAPSHOT_COMPARISON")
+
+tests/qa/cdc/test_qa_cdc_restore.py:111: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/qa/cdc/hf_qa_cdc_oracle.py:377: in load
+    result = self.load_or_refuse(
+tests/qa/cdc/hf_qa_cdc_oracle.py:422: in load_or_refuse
+    self.verify(
+tests/qa/cdc/hf_qa_cdc_oracle.py:647: in verify
+    self._finish(problems, result)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = CdcChecker(world=World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f1631001010&gt;, tag='0a8f9188e8', logger=&lt;Lo...VACUUM START', 'VACUUM END'), runs=3, log=['INITIAL V=1: 0 problems', 'SNAPSHOT_COMPARISON V=5: 4 problems'], notes=[])
+problems = ["target vs source@V rows differ on columns ['id', 'name', 'qty']: expected 3 rows, got 3; missing from the target (2)..., 'new', 90), 1)]", 'records_inserted=1, expected 0', 'records_updated=1, expected 0', 'records_written=2, expected 0']
+result = LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 7, 16, 49, 932811), c...deleted=1, records_rejected=0, error_message=None, source_version=5, target_version=6, load_mode='SNAPSHOT_COMPARISON')
+
+    def _finish(self, problems: list[str], result: LoadResult) -&gt; None:
+        self.log.append(f"{result.load_mode} V={result.source_version}: {len(problems)} problems")
+        if problems:
+&gt;           raise AssertionError(
+                "INCREMENTAL_CDC contract violated:\n  - "
+                + "\n  - ".join(problems)
+                + f"\n  result: {result}"
+                + (f"\n  notes: {self.notes}" if self.notes else "")
+            )
+E           AssertionError: INCREMENTAL_CDC contract violated:
+E             - target vs source@V rows differ on columns ['id', 'name', 'qty']: expected 3 rows, got 3; missing from the target (2): [((2, 'n2', 20), 1), ((1, 'n1', 10), 1)]; unexpected in the target (2): [((1, 'X', 10), 1), ((9, 'new', 90), 1)]
+E             - records_inserted=1, expected 0
+E             - records_updated=1, expected 0
+E             - records_written=2, expected 0
+E             result: LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 7, 16, 49, 932811), completed_at=datetime.datetime(2026, 12, 23, 7, 16, 57, 314711), records_read=6, records_written=2, records_updated=1, records_inserted=1, records_deleted=1, records_rejected=0, error_message=None, source_version=5, target_version=6, load_mode='SNAPSHOT_COMPARISON')
+
+tests/qa/cdc/hf_qa_cdc_oracle.py:693: AssertionError</failure></testcase><testcase classname="tests.qa.cdc.test_qa_cdc_restore" name="test_old_snapshot_vacuumed_is_change_feed_unavailable" time="18.209" /><testcase classname="tests.qa.cdc.test_qa_cdc_restore" name="test_replaced_source_with_a_higher_version_is_regressed" time="13.435" /><testcase classname="tests.qa.cdc.test_qa_cdc_restore" name="test_recreated_source_at_the_same_version_is_regressed_not_unchanged" time="13.123" /><testcase classname="tests.qa.cdc.test_qa_cdc_restore" name="test_c31_compare_hash_working_column_on_the_snapshot_path" time="19.596"><failure message="pyspark.errors.exceptions.captured.AnalysisException: [NUM_COLUMNS_MISMATCH] UNION can only be performed on inputs with the same number of columns, but the first input has 2 columns and the second input has 3 columns. SQLSTATE: 42826;&#10;'Union false, false&#10;:- Project [id#465055, true AS __hf_is_upsert#465956]&#10;:  +- Project [id#465055]&#10;:     +- Project [id#465055, __hf_compare_hash#465952]&#10;[+23 more lines; full report in element text]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f1631001010&gt;, tag='3d2e1fdfb5', logger=&lt;Logger HFQA3d2e1fdfb5 (WARNING)&gt;)
+
+    def test_c31_compare_hash_working_column_on_the_snapshot_path(world: World) -&gt; None:
+        """QA-DEFECT C31. docs/load-types.md, "Metadata columns": every source column except
+        the reserved ones (__x_*, _change_type, _commit_version, _commit_timestamp) is a
+        business column. A source column named __hf_compare_hash must load like any other,
+        also on the snapshot comparison path (RESTORE in the range): target == source at V.
+        """
+    
+        schema = "id INT, __hf_compare_hash STRING"
+        world.create_source(schema, [(1, "h1"), (2, "h2")])
+        checker = CdcChecker(world)
+        checker.load(expect_mode="INITIAL")
+        good = checker.source_version()
+        world.sql(f"UPDATE {checker.src} SET __hf_compare_hash = 'h1-new' WHERE id = 1")
+        world.sql(f"RESTORE TABLE {checker.src} TO VERSION AS OF {good}")
+        world.sql(f"UPDATE {checker.src} SET __hf_compare_hash = 'h2-new' WHERE id = 2")
+    
+&gt;       checker.load(expect_mode="SNAPSHOT_COMPARISON")
+
+tests/qa/cdc/test_qa_cdc_restore.py:203: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/qa/cdc/hf_qa_cdc_oracle.py:377: in load
+    result = self.load_or_refuse(
+tests/qa/cdc/hf_qa_cdc_oracle.py:410: in load_or_refuse
+    result = self.raw_load(run_id, **overrides)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/qa/cdc/hf_qa_cdc_oracle.py:355: in raw_load
+    return self.world.load(
+tests/qa/hf_qa_helpers.py:283: in load
+    return STRATEGIES[manifest.load_type](manifest, self.context(run_id)).execute()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/handuflow/data_flow_manager/load_strategy/incremental.py:210: in execute
+    change_set = self._incremental_change_set(snapshot, start, context)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/handuflow/data_flow_manager/load_strategy/incremental.py:541: in _incremental_change_set
+    return self._snapshot_change_set(snapshot, old, context)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/handuflow/data_flow_manager/load_strategy/incremental.py:672: in _snapshot_change_set
+    upserts.withColumn(_IS_UPSERT, F.lit(True)).unionByName(
+/tmp/claude-0/s/646022601528/scratchpad/venv/lib/python3.13/site-packages/pyspark/sql/classic/dataframe.py:1286: in unionByName
+    return DataFrame(self._jdf.unionByName(other._jdf, allowMissingColumns), self.sparkSession)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/tmp/claude-0/s/646022601528/scratchpad/venv/lib/python3.13/site-packages/py4j/java_gateway.py:1362: in __call__
+    return_value = get_return_value(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+a = ('xro30922', &lt;py4j.clientserver.JavaClient object at 0x7f16311ef8c0&gt;, 'o30919', 'unionByName')
+kw = {}
+
+    def deco(*a: Any, **kw: Any) -&gt; Any:
+        from py4j.protocol import Py4JJavaError
+    
+        try:
+            return f(*a, **kw)
+        except Py4JJavaError as e:
+            converted = convert_exception(e.java_exception)
+            if not isinstance(converted, UnknownException):
+                # Hide where the exception came from that shows a non-Pythonic
+                # JVM exception message.
+&gt;               raise converted from None
+E               pyspark.errors.exceptions.captured.AnalysisException: [NUM_COLUMNS_MISMATCH] UNION can only be performed on inputs with the same number of columns, but the first input has 2 columns and the second input has 3 columns. SQLSTATE: 42826;
+E               'Union false, false
+E               :- Project [id#465055, true AS __hf_is_upsert#465956]
+E               :  +- Project [id#465055]
+E               :     +- Project [id#465055, __hf_compare_hash#465952]
+E               :        +- Join LeftAnti, ((id#465055 = id#465222) AND (__hf_compare_hash#465952 = __hf_compare_hash#465953))
+E               :           :- Project [id#465055, sha2(cast(to_json((timestampNTZFormat,yyyy-MM-dd'T'HH:mm:ss.SSSSSS), (timeZone,UTC), (timestampFormat,yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX), struct(__hf_compare_hash, __hf_compare_hash#465056, id, id#465055), Some(Etc/UTC)) as binary), 256) AS __hf_compare_hash#465952]
+E               :           :  +- Project [id#465055, __hf_compare_hash#465056]
+E               :           :     +- SubqueryAlias spark_catalog.qa_src_3d2e1fdfb5.src
+E               :           :        +- Relation spark_catalog.qa_src_3d2e1fdfb5.src[id#465055,__hf_compare_hash#465056] parquet
+E               :           +- Project [id#465222, __hf_compare_hash#465953]
+E               :              +- Project [id#465222, sha2(cast(to_json((timestampNTZFormat,yyyy-MM-dd'T'HH:mm:ss.SSSSSS), (timeZone,UTC), (timestampFormat,yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX), struct(__hf_compare_hash, __hf_compare_hash#465223, id, id#465222), Some(Etc/UTC)) as binary), 256) AS __hf_compare_hash#465953]
+E               :                 +- Project [id#465222, __hf_compare_hash#465223]
+E               :                    +- SubqueryAlias spark_catalog.qa_src_3d2e1fdfb5.src
+E               :                       +- Relation spark_catalog.qa_src_3d2e1fdfb5.src[id#465222,__hf_compare_hash#465223] parquet
+E               +- Project [id#465954, __hf_is_upsert#465957, __hf_compare_hash#465955]
+E                  +- Project [id#465954, __hf_compare_hash#465955, false AS __hf_is_upsert#465957]
+E                     +- Project [cast(id#465958 as int) AS id#465954, cast(__hf_compare_hash#465959 as string) AS __hf_compare_hash#465955]
+E                        +- Deduplicate [id#465958]
+E                           +- Project [id#465958, __hf_compare_hash#465959]
+E                              +- Join LeftAnti, (id#465958 = id#465960)
+E                                 :- Project [id#465958, __hf_compare_hash#465959]
+E                                 :  +- SubqueryAlias spark_catalog.qa_src_3d2e1fdfb5.src
+E                                 :     +- Relation spark_catalog.qa_src_3d2e1fdfb5.src[id#465958,__hf_compare_hash#465959] parquet
+E                                 +- Project [id#465960]
+E                                    +- Project [id#465960, __hf_compare_hash#465961]
+E                                       +- SubqueryAlias spark_catalog.qa_src_3d2e1fdfb5.src
+E                                          +- Relation spark_catalog.qa_src_3d2e1fdfb5.src[id#465960,__hf_compare_hash#465961] parquet
+
+/tmp/claude-0/s/646022601528/scratchpad/venv/lib/python3.13/site-packages/pyspark/errors/exceptions/captured.py:262: AnalysisException</failure></testcase><testcase classname="tests.qa.cdc.test_qa_cdc_schema" name="test_added_column" time="24.045" /><testcase classname="tests.qa.cdc.test_qa_cdc_schema" name="test_removed_column" time="20.193" /><testcase classname="tests.qa.cdc.test_qa_cdc_schema" name="test_renamed_column_keeps_target_equal_to_source" time="21.038"><failure message="AssertionError: INCREMENTAL_CDC contract violated:&#10;[+2 more lines; full report in element text]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f1631001010&gt;, tag='0caddad41b', logger=&lt;Logger HFQA0caddad41b (WARNING)&gt;)
+
+    def test_renamed_column_keeps_target_equal_to_source(world: World) -&gt; None:
+        """QA-DEFECT NEW-cdc-1. Invariant, not stated in docs ("Schema changes in the source"
+        describes added and removed columns, not renames): docs/load-types.md,
+        "INCREMENTAL_CDC": "After every load, the target's business columns hold exactly the
+        source snapshot at V."
+    
+        After ALTER TABLE RENAME COLUMN name TO title (column mapping) the source's title
+        holds the old name values of every row. A successful load must leave the target's
+        title equal to the source for every row (or refuse the change with
+        SCHEMA_CHANGE_INCOMPATIBLE and write nothing). Only the rows changed after the
+        rename may have name NULL ("A removed column stays in the target. Rows loaded after
+        the removal have NULL there.").
+        """
+    
+        _mapped_source(world)
+        checker = CdcChecker(world)
+        checker.load(expect_mode="INITIAL")
+        world.sql(f"ALTER TABLE {checker.src} RENAME COLUMN name TO title")
+        world.sql(f"UPDATE {checker.src} SET title = 't1' WHERE id = 1")
+        world.insert("id INT, title STRING, qty INT", [(11, "t11", 110)])
+    
+&gt;       checker.load_or_refuse([LoadErrors.SCHEMA_CHANGE_INCOMPATIBLE], expect_mode="INCREMENTAL")
+
+tests/qa/cdc/test_qa_cdc_schema.py:112: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/qa/cdc/hf_qa_cdc_oracle.py:422: in load_or_refuse
+    self.verify(
+tests/qa/cdc/hf_qa_cdc_oracle.py:647: in verify
+    self._finish(problems, result)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = CdcChecker(world=World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f1631001010&gt;, tag='0caddad41b', logger=&lt;Lo...nance=('VACUUM START', 'VACUUM END'), runs=2, log=['INITIAL V=1: 0 problems', 'INCREMENTAL V=4: 1 problems'], notes=[])
+problems = ["target vs source@V rows differ on columns ['id', 'title', 'qty']: expected 11 rows, got 11; missing from the target ... None, 50), 1), ((6, None, 60), 1), ((7, None, 70), 1), ((8, None, 80), 1), ((9, None, 90), 1), ((10, None, 100), 1)]"]
+result = LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 7, 18, 58, 635197), c...records_deleted=0, records_rejected=0, error_message=None, source_version=4, target_version=6, load_mode='INCREMENTAL')
+
+    def _finish(self, problems: list[str], result: LoadResult) -&gt; None:
+        self.log.append(f"{result.load_mode} V={result.source_version}: {len(problems)} problems")
+        if problems:
+&gt;           raise AssertionError(
+                "INCREMENTAL_CDC contract violated:\n  - "
+                + "\n  - ".join(problems)
+                + f"\n  result: {result}"
+                + (f"\n  notes: {self.notes}" if self.notes else "")
+            )
+E           AssertionError: INCREMENTAL_CDC contract violated:
+E             - target vs source@V rows differ on columns ['id', 'title', 'qty']: expected 11 rows, got 11; missing from the target (9): [((2, 'n2', 20), 1), ((3, 'n3', 30), 1), ((4, 'n4', 40), 1), ((5, 'n5', 50), 1), ((6, 'n6', 60), 1), ((7, 'n7', 70), 1), ((8, 'n8', 80), 1), ((9, 'n9', 90), 1), ((10, 'n10', 100), 1)]; unexpected in the target (9): [((2, None, 20), 1), ((3, None, 30), 1), ((4, None, 40), 1), ((5, None, 50), 1), ((6, None, 60), 1), ((7, None, 70), 1), ((8, None, 80), 1), ((9, None, 90), 1), ((10, None, 100), 1)]
+E             result: LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 7, 18, 58, 635197), completed_at=datetime.datetime(2026, 12, 23, 7, 19, 6, 864331), records_read=3, records_written=2, records_updated=1, records_inserted=1, records_deleted=0, records_rejected=0, error_message=None, source_version=4, target_version=6, load_mode='INCREMENTAL')
+
+tests/qa/cdc/hf_qa_cdc_oracle.py:693: AssertionError</failure></testcase><testcase classname="tests.qa.cdc.test_qa_cdc_schema" name="test_type_change_with_type_widening_fails_before_any_write" time="11.680" /><testcase classname="tests.qa.cdc.test_qa_cdc_schema" name="test_type_change_by_schema_overwrite_fails_before_any_write" time="10.650" /><testcase classname="tests.qa.cdc.test_qa_cdc_schema" name="test_reordered_columns_do_not_look_like_a_change" time="17.926" /><testcase classname="tests.qa.cdc.test_qa_cdc_sequences" name="test_many_source_commits_between_loads" time="41.895" /><testcase classname="tests.qa.cdc.test_qa_cdc_sequences" name="test_source_overwrite_is_an_upsert_per_key" time="32.390" /><testcase classname="tests.qa.cdc.test_qa_cdc_sequences" name="test_a_commit_during_the_load_is_left_for_the_next_run" time="35.968" /><testcase classname="tests.qa.cdc.test_qa_cdc_sequences" name="test_a_source_commit_without_data_changes_loads_nothing" time="19.095" /></testsuite></testsuites>

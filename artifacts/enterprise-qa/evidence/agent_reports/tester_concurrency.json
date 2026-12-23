@@ -1,0 +1,418 @@
+{
+ "area": "concurrency",
+ "summary": "Concurrency QA for handu-flow: orchestration, planning, parallel waves and reliability (Orchestrator.run, LoadPlanner, LoadDispatcher, LoadManager, platform/logging, platform/configurator, staging layer). The final run covered the whole folder tests/qa/concurrency in one pytest process and wrote /home/user/handuflow/artifacts/enterprise-qa/evidence/concurrency/junit.xml: 25 tests, 12 passed, 13 failed, 0 skipped, 0 errors (1532.8 s). All 13 failures are intended QA-DEFECT reproductions. Each one asserts the correct behaviour and fails on the current code. None of them is a harness failure.\n\nWhat works, checked against an independent oracle (source time travel, a plain-Python hash and SCD2 history, full row multisets, metadata, properties and Delta history):\n- A 10-feed parallel wave of all four load types, with several feeds reading the same sources, over 5 runs. Each run used 10 distinct wave threads, 10 feeds were active at once, each target got exactly 1 data commit per run, there were 10 distinct staging tables, and each run log held one start line and one success line per feed.\n- A diamond of SCD2, FULL and custom-selection feeds over 5 runs: order was correct and every level pinned its upstream's latest version.\n- Two different projects running at once in one process with a shared staging namespace, over 5 trials: all six targets were correct and the logs stayed isolated.\n- Idempotency over 5 runs (UNCHANGED, 0 rows, no new commits on targets or staging, rows and properties identical, session conf unchanged).\n- 10 repeated runs leaked no handlers, file descriptors, threads or handler objects.\n- Line integrity with 8 threads through one handler, standard and rotating.\n- The documented wave-failure semantics, over 5 trials plus a recovery run.\n- A hard driver kill (SIGKILL of the JVM plus os._exit) in the middle of a wave.\n\nAtomicity actually provided, with evidence:\n- Per feed (per target): one data commit per target per run. A failing feed writes nothing. After a hard kill, a feed that committed keeps its new data and progress, while a sibling feed killed just before its MERGE has its history, data and sourceVersion exactly as after the previous run.\n- Not per wave: committed siblings of a failed feed stay committed (A and U in every trial).\n- Not per run: after the kill, C was stale against t_a. There is no multi-table atomicity.\n- Recovery: the next run converges, with UNCHANGED for the committed feed, the pending range for the others and a reload for dependents.\n\nConfirmed defects:\n- P1: C30 (overlapping runs of the same project). APPEND_LOAD duplicated 10 of 10 new rows in 5 of 5 trials, and a CDC run lost an update permanently through the shared staging table.\n- P1: C56 (staging-name collision). Rows of feed Y were loaded into feed X's target and the run reported success.\n- P1: C53 (a strategy returning None is treated as success; the dependent feed ran and the run was COMPLETED).\n- P1: C55 (an undeclared dependency on another feed's target is silently nondeterministic).\n- P2: C11, C52, C54 (Spark local properties are lost in wave threads), C58 (O(n^2) log I/O, about 100x bytes written for 200 records and 400x for 800; a line is lost across processes on the rotating log).\n\nRefuted or documented: C23 (POST_LOAD runs after all waves by design) and C11 (the handler and fd leak part).\n\nC57 is partially reproduced. It is an API gap consistent with API_REFERENCE: per-feed results are only available through LoadManager.dispatch_load.\n\nFiles are under /home/user/handuflow/tests/qa/concurrency/: conftest.py, hf_qa_concurrency_harness.py, hf_qa_concurrency_logcost.py, hf_qa_concurrency_child.py, and test_qa_concurrency_{wide_wave,diamond,wave_failure,overlap,logging,dispatch,projects,idempotency,process_death}.py. Evidence (JSONL plus junit.xml) is under /home/user/handuflow/artifacts/enterprise-qa/evidence/concurrency/. Memory notes I used: no subagents were spawned and no git commands were run.",
+ "final_counts": {
+  "passed": 12,
+  "failed": 13,
+  "skipped": 0,
+  "errors": 0
+ },
+ "tests": [
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_wide_wave.py::test_ten_feeds_in_one_parallel_wave_match_the_oracle_on_every_trial",
+   "component": "load_dispatcher / orchestrator",
+   "scenario": "10 independent feeds (3 FULL, 2 APPEND, 3 CDC, 2 SCD2; several read the same source) in one parallel wave, initial run plus 4 changed-source runs (seed 20261223)",
+   "expected": "Each run: 10 distinct handuflow-wave-0 threads; every target equals the oracle at the pinned version (multiset, recomputed __x_row_hash, metadata, sourceVersion/loadType properties, SCD2 history); exactly 1 data commit per target per run; 10 distinct staging tables; one log per run with exactly one start and one success line per feed",
+   "actual": "Passed on all 5 runs (max_concurrent_feeds 10, 10 threads, 55-74 s per run)",
+   "status": "passed",
+   "defect_ids": "",
+   "preconditions": "Shared small_spark; parallelPartitionDiscovery.parallelism=2"
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_diamond.py::test_diamond_dependencies_run_in_order_and_every_level_sees_fresh_upstream_data",
+   "component": "load_planner / load_dispatcher",
+   "scenario": "Diamond A(CDC)->B(SCD2), A->C(FULL), B+C->D(FULL custom_selection join), 5 runs with source changes",
+   "expected": "A finishes before B and C start, B and C finish before D starts; B and C run in parallel wave threads; every level pins its upstream's latest version; all targets equal the oracle derived from the raw source; SCD2 history correct; one data commit per target per run",
+   "actual": "Passed on all 5 runs",
+   "status": "passed",
+   "defect_ids": "",
+   "preconditions": "CDF enabled by session default so that chained targets have a change feed"
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_wave_failure.py::test_a_failing_feed_in_a_parallel_wave_commits_its_siblings_and_stops_later_waves",
+   "component": "load_dispatcher / orchestrator",
+   "scenario": "Wave 0 with A FULL, U CDC, Y CDC without CDF, Z APPEND without CDF; wave 1 with B<-A, W<-U, DZ<-Z; 5 trials plus a recovery run",
+   "expected": "Per ARCHITECTURE: LoadExecutionError HF-DISPATCH-002 chained to HF-LOAD-011; A and U commit exactly once and match the oracle; Y and Z write nothing; no wave-1 feed runs; the recovery run makes every target match the oracle",
+   "actual": "Passed. In every trial the __cause__ was Y (first failed feed in sorted order); B, W and DZ were never created; recovery was correct",
+   "status": "passed",
+   "defect_ids": "C52",
+   "preconditions": ""
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_wave_failure.py::test_the_wave_failure_tells_the_caller_which_feeds_committed",
+   "component": "load_dispatcher / exceptions",
+   "scenario": "Same failing wave; inspect what the caller receives",
+   "expected": "The error or result identifies the committed feeds (A, U) as well as the failed ones",
+   "actual": "to_dict context is only {'wave': 0, 'feeds': ['Y','Z']}; A and U are not reported; only Y's error is chained",
+   "status": "failed",
+   "defect_ids": "C52",
+   "preconditions": ""
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_overlap.py::test_overlapping_append_load_runs_do_not_append_a_range_twice",
+   "component": "append_load / orchestrator",
+   "scenario": "Two Orchestrator.run() calls of the same APPEND_LOAD project, overlapped with a Barrier after the re-run check (_start_version); 5 trials of 10 new source rows each",
+   "expected": "Per load-types.md: re-runs neither duplicate nor lose data; the target gains exactly the 10 new source rows",
+   "actual": "5 of 5 trials added 20 rows (10 duplicated) and both runs reported success",
+   "status": "failed",
+   "defect_ids": "C30",
+   "preconditions": "Project files written once; runs use write=False, close=False"
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_overlap.py::test_overlapping_cdc_runs_sharing_the_staging_table_do_not_lose_a_change",
+   "component": "base._write_staging / incremental_cdc",
+   "scenario": "Two overlapping CDC runs of the same project; R2 overwrites the shared staging table while R1 is mid-load; a source UPDATE (id 2 -> 2222) lands in between",
+   "expected": "The target equals source@recorded sourceVersion; no change is lost",
+   "actual": "sourceVersion is recorded as 3, but target id 2 has amount 480 instead of 2222; the next run is UNCHANGED, so the change is lost permanently",
+   "status": "failed",
+   "defect_ids": "C30",
+   "preconditions": ""
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_logging.py::test_two_concurrent_runs_with_one_system_name_keep_their_own_run_logs",
+   "component": "platform/configurator, logging",
+   "scenario": "Two projects with the same system_name run concurrently; run B configures while A is inside its feed load",
+   "expected": "CONFIGURATION.md 'one file per run': A's remaining lines stay in A's log and B's log has none of A's lines",
+   "actual": "A's log stops at 'Starting feed: fa'; 8 of A's lines (feed result, post-load DQ) are in B's log; both loads were correct",
+   "status": "failed",
+   "defect_ids": "C11",
+   "preconditions": ""
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_logging.py::test_system_name_root_does_not_take_over_the_host_applications_root_logger",
+   "component": "platform/configurator",
+   "scenario": "system_name 'root' (valid per ^[A-Za-z0-9]+$) with SystemConfigurator.configure()",
+   "expected": "The host's root handler survives and other libraries' records do not go into the run log (invariant, not stated in docs)",
+   "actual": "Root handlers were replaced with [StorageFileHandler, StreamHandler]; the host sentinel was removed; the host library's line was written to the handu-flow run log",
+   "status": "failed",
+   "defect_ids": "C11",
+   "preconditions": "The autouse fixture restores root handlers afterwards"
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_logging.py::test_ten_repeated_runs_leak_no_handlers_descriptors_or_threads",
+   "component": "platform/configurator, logging",
+   "scenario": "10 runs of a 2-feed parallel project in one process without closing handlers between runs",
+   "expected": "Always 1 file handler plus 1 stream handler; growth of at most 3 fds, 2 threads and 1 live handler",
+   "actual": "Passed: 17 fds, 3 threads and 1 live StorageFileHandler on every run",
+   "status": "passed",
+   "defect_ids": "C11",
+   "preconditions": ""
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_logging.py::test_log_handler_io_grows_linearly_with_the_number_of_records[standard]",
+   "component": "platform/logging/standard.py",
+   "scenario": "200 and 800 records of 101 bytes through StorageFileHandler with a counting provider",
+   "expected": "Bytes written / final size <= 3 (linear I/O)",
+   "actual": "100.5x (2,030,100 bytes for a 20,200-byte file) and 400.5x (32,360,400 bytes for 80,800)",
+   "status": "failed",
+   "defect_ids": "C58",
+   "preconditions": ""
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_logging.py::test_log_handler_io_grows_linearly_with_the_number_of_records[rotating]",
+   "component": "platform/logging/rotating.py",
+   "scenario": "Same with StorageRotatingFileHandler (1 MiB max)",
+   "expected": "Bytes written / final size <= 3",
+   "actual": "100.5x and 400.5x",
+   "status": "failed",
+   "defect_ids": "C58",
+   "preconditions": ""
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_logging.py::test_many_threads_logging_through_one_handler_lose_and_mangle_no_line[standard]",
+   "component": "platform/logging/standard.py",
+   "scenario": "8 threads x 100 records through one handler, started together by a Barrier",
+   "expected": "Every line present exactly once and intact",
+   "actual": "Passed",
+   "status": "passed",
+   "defect_ids": "C58",
+   "preconditions": ""
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_logging.py::test_many_threads_logging_through_one_handler_lose_and_mangle_no_line[rotating]",
+   "component": "platform/logging/rotating.py",
+   "scenario": "8 threads x 100 records with max_bytes 8000 and 200 backups (many rotations)",
+   "expected": "Every line present exactly once and intact; more than 5 files",
+   "actual": "Passed",
+   "status": "passed",
+   "defect_ids": "C58",
+   "preconditions": ""
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_logging.py::test_two_processes_sharing_a_rotating_log_do_not_lose_a_line",
+   "component": "platform/logging/rotating.py",
+   "scenario": "Two spawn processes write the same rotating log file; 'fast' appends while 'slow' is between its read and its rewrite (mp.Events)",
+   "expected": "All 3 lines (pre-existing, slow, fast) are present",
+   "actual": "Only the pre-existing and slow lines remain; fast's line was overwritten",
+   "status": "failed",
+   "defect_ids": "C58",
+   "preconditions": "multiprocessing spawn context; both processes exit with code 0"
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_dispatch.py::test_a_strategy_that_returns_no_load_result_does_not_count_as_a_successful_load",
+   "component": "load_dispatcher",
+   "scenario": "A registered FULL_LOAD strategy returns None for feed A (no load); B depends_on A",
+   "expected": "The run fails and B does not run (API_REFERENCE: execute() -> LoadResult; depends_on must finish)",
+   "actual": "A WARNING says 'treating the load as successful'; t_a does not exist, but t_b was created and the RunResult is success=True COMPLETED",
+   "status": "failed",
+   "defect_ids": "C53",
+   "preconditions": "monkeypatch.setitem(STRATEGIES, 'FULL_LOAD', ...)"
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_dispatch.py::test_parallel_feeds_run_with_the_callers_spark_local_properties",
+   "component": "load_dispatcher",
+   "scenario": "The caller sets spark.scheduler.pool, a job group and a custom local property, then runs a 2-feed parallel wave plus a 1-feed wave",
+   "expected": "Every feed's thread sees the caller's local properties (invariant, not stated in docs)",
+   "actual": "Q (MainThread) sees them; P1 and P2 (wave threads) see None for all three",
+   "status": "failed",
+   "defect_ids": "C54",
+   "preconditions": "Local properties cleared afterwards"
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_dispatch.py::test_a_feed_reading_another_feeds_target_without_depends_on_is_ordered_or_flagged",
+   "component": "load_planner / validation",
+   "scenario": "B reads A's target without depends_on; run 1 forced A then B, run 2 (after source changes) forced B then A",
+   "expected": "Deterministic: either B holds this run's A output or a warning or error names the missing depends_on",
+   "actual": "Both runs succeeded in one parallel wave with no warning; in run 2, B silently loaded the previous run's copy of t_a",
+   "status": "failed",
+   "defect_ids": "C55",
+   "preconditions": ""
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_dispatch.py::test_two_different_targets_never_share_a_staging_table_name",
+   "component": "dataclasses/staging_layer.py, address.namespace_str",
+   "scenario": "Targets sales.x_<h2>__b and sales_<h1>__x.b",
+   "expected": "Different staging identifiers",
+   "actual": "Both map to `stg`.`t_sales_1cb3dfbf__x_e687b93b__b_s`",
+   "status": "failed",
+   "defect_ids": "C56",
+   "preconditions": ""
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_dispatch.py::test_colliding_staging_names_do_not_load_one_feeds_rows_into_another_target",
+   "component": "base._write_staging / full_load",
+   "scenario": "FULL_LOAD feeds X and Y with colliding staging names in one parallel wave; Y rewrites the shared staging table after X's write and before X's target load",
+   "expected": "X's target equals X's source and Y's target equals Y's source",
+   "actual": "The run succeeded, but X's target holds Y's 4 rows (y100..y103) instead of X's 5 rows; there is only 1 staging table",
+   "status": "failed",
+   "defect_ids": "C56",
+   "preconditions": "Extra namespace dropped in cleanup"
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_dispatch.py::test_per_feed_load_results_are_reachable_only_through_the_lower_level_api",
+   "component": "orchestrator.RunResult / LoadManager",
+   "scenario": "Check RunResult's shape; LoadManager.dispatch_load() on 2 feeds",
+   "expected": "RunResult has exactly run_id, success, stage, reason (as documented); PlanResult per-feed LoadResults are correct against the oracle",
+   "actual": "Passed",
+   "status": "passed",
+   "defect_ids": "C57",
+   "preconditions": ""
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_dispatch.py::test_post_load_checks_run_after_all_waves_so_a_dependent_feed_copies_bad_rows",
+   "component": "orchestrator / DQ",
+   "scenario": "Raw source with a NULL id; A (POST_LOAD null_check) -> B depends_on A",
+   "expected": "As documented: POST_LOAD runs after all feeds, both targets hold the null row, RunResult is POST_LOAD_CHECKS with reason '[2] post-load ...'",
+   "actual": "Passed",
+   "status": "passed",
+   "defect_ids": "C23",
+   "preconditions": ""
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_dispatch.py::test_load_execution_error_is_the_documented_dataflow_error",
+   "component": "data_flow_manager/exceptions",
+   "scenario": "LoadExecutionError identity",
+   "expected": "DataFlowError with HF-DISPATCH-002 and the documented message and context",
+   "actual": "Passed",
+   "status": "passed",
+   "defect_ids": "",
+   "preconditions": ""
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_projects.py::test_two_projects_running_at_once_in_one_process_stay_isolated_and_correct",
+   "component": "orchestrator / staging / logging",
+   "scenario": "Two projects with different system_names and 3 feeds each (all four load types, one shared append-only source) dispatched together via a Barrier, with a shared staging namespace; 5 trials",
+   "expected": "Both succeed; all 6 targets equal the oracle; 1 data commit per target per run; 6 distinct staging tables; each log holds only its own feeds",
+   "actual": "Passed on all 5 trials",
+   "status": "passed",
+   "defect_ids": "",
+   "preconditions": ""
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_idempotency.py::test_repeated_runs_are_idempotent_and_leave_the_spark_session_untouched",
+   "component": "orchestrator / all strategies",
+   "scenario": "5 runs (initial, unchanged, unchanged, changed, unchanged) with all four load types in one wave",
+   "expected": "Unchanged runs: UNCHANGED with 0 rows, no new target or staging commits, identical rows and properties; changed runs: 1 data commit and the oracle; spark.conf unchanged apart from Delta's own lastCommitVersionInSession; 5 logs",
+   "actual": "Passed",
+   "status": "passed",
+   "defect_ids": "C54",
+   "preconditions": ""
+  },
+  {
+   "test_id": "tests/qa/concurrency/test_qa_concurrency_process_death.py::test_a_driver_killed_mid_wave_leaves_only_whole_feeds_committed_then_recovers",
+   "component": "orchestrator / atomicity",
+   "scenario": "Child process: an initial run, then source changes, then a run in which B (CDC) waits before its MERGE until A (FULL, same wave) has returned, and the JVM is SIGKILLed plus os._exit(17); a second child inspects and re-runs",
+   "expected": "Per-feed atomicity: t_a is new and committed; t_b's history, data and sourceVersion are unchanged; t_c (next wave) is unchanged and stale; recovery succeeds with A UNCHANGED and every target matching the oracle",
+   "actual": "Passed",
+   "status": "passed",
+   "defect_ids": "",
+   "preconditions": "Own warehouse and Derby under tmp_path; phases sequential; process group killed afterwards"
+  }
+ ],
+ "defects": [
+  {
+   "id": "C30",
+   "title": "Overlapping runs of the same project duplicate APPEND rows and lose CDC changes while both runs report success",
+   "status": "reproduced",
+   "severity": "P1",
+   "component": "data_flow_manager/load_strategy/append_load.py (_start_version), load_strategy/base.py (_write_staging), orchestrator",
+   "reproduction": "test_qa_concurrency_overlap.py. APPEND: two Orchestrator(...).run() calls of one project in threads, synchronised with a Barrier in _start_version so that both pass the re-run check before either commits. In 5 of 5 trials the target added 20 rows for 10 new source rows. CDC: R2 drops and rewrites the shared staging table while R1 is between its staging write and its MERGE; a source UPDATE lands in between; the target records sourceVersion 3 but holds the old value, and the next run is UNCHANGED.",
+   "root_cause": "There is no run lock or lease per project or target. APPEND's re-run check (max __x_source_version > L) is check-then-act. The staging table is a fixed name per target, dropped and rewritten by each run, and _write_staging returns the lazy spark.table(staging), so a concurrent run's rewrite changes what the other run merges. Progress (sourceVersion) is then written for data that was never loaded.",
+   "data_integrity_impact": "Silent duplicate rows in APPEND targets. A permanently lost update in CDC targets (the progress property claims version V while the data reflects an earlier change set). Both runs report success. Re-runs cannot repair it because L == V afterwards.",
+   "suggested_fix": "Take an exclusive lease per project or target (for example a Delta-table-based lock or a run-id compare-and-set on the target properties) before planning. Make the staging name unique per run (include run_id) or materialise the staged frame. Commit progress in the same Delta transaction as the data, or verify that the target version has not moved since the start (optimistic concurrency check).",
+   "test_ids": "tests/qa/concurrency/test_qa_concurrency_overlap.py::test_overlapping_append_load_runs_do_not_append_a_range_twice; tests/qa/concurrency/test_qa_concurrency_overlap.py::test_overlapping_cdc_runs_sharing_the_staging_table_do_not_lose_a_change",
+   "expected_per": "docs/load-types.md 'Re-runs': none of the load types duplicates or loses data; CDC: 'After every load, the target's business columns hold exactly the source snapshot at V'; README: schedule a run (Airflow, cron, Databricks job), so overlaps are realistic"
+  },
+  {
+   "id": "C56",
+   "title": "Different targets can map to the same staging table; one feed's rows are loaded into another feed's target",
+   "status": "reproduced",
+   "severity": "P1",
+   "component": "dataclasses/address.py (namespace_str), dataclasses/staging_layer.py (get_table_identifier)",
+   "reproduction": "Targets sales.x_<h2>__b and sales_<h1>__x.b, where h1 is the 8-hex hash of namespace 'sales' and h2 the hash of 'sales_<h1>__x', both give the staging name t_sales_<h1>__x_<h2>__b_s. In a run, FULL_LOAD feeds X and Y with these targets pass validation, share one staging table, and with a forced interleaving X's target receives Y's 4 rows instead of its own 5. The run reports success.",
+   "root_cause": "The staging name joins '<namespace readable>_<hash>__<name>' with the separator '__', which is legal inside identifiers. The hash covers only catalog and namespace, not the table name, so the encoding is not injective. Validation only checks that targets are distinct, not that their staging names are.",
+   "data_integrity_impact": "Cross-target contamination: a target holds another source's rows with its own progress property. This is silent (success=True) and needs crafted or unlucky names, so the likelihood is low but the impact is severe.",
+   "suggested_fix": "Hash the full target identity (catalog, namespace parts and name) into the staging name, or escape the separators. Add a validation rule that rejects two feeds with the same staging identifier.",
+   "test_ids": "tests/qa/concurrency/test_qa_concurrency_dispatch.py::test_two_different_targets_never_share_a_staging_table_name; tests/qa/concurrency/test_qa_concurrency_dispatch.py::test_colliding_staging_names_do_not_load_one_feeds_rows_into_another_target",
+   "expected_per": "docs/load-types.md step 5: 'The staging table (one per target ...)'; CONFIGURATION.md [STAGING_LAYER] name formula; FULL_LOAD 'An exact copy of the source'"
+  },
+  {
+   "id": "C53",
+   "title": "A strategy that returns a non-LoadResult is counted as a successful load and dependents run",
+   "status": "reproduced",
+   "severity": "P1",
+   "component": "data_flow_manager/load_dispatcher.py (_run_feed, about line 121)",
+   "reproduction": "Register a FULL_LOAD strategy whose execute() returns None for feed A (STRATEGIES is a documented extension point). B depends_on A. Result: WARNING 'Strategy for feed A returned NoneType, not a LoadResult; treating the load as successful.'; t_a does not exist; t_b is loaded; RunResult(success=True, stage=COMPLETED).",
+   "root_cause": "_run_feed only logs a warning when the result is not a LoadResult and records the feed as successful, so the wave passes and later waves start.",
+   "data_integrity_impact": "Dependents load on top of a load that never happened, and the run reports success. Downstream consumers see COMPLETED with a missing or stale upstream table.",
+   "suggested_fix": "Treat a non-LoadResult (or LoadResult.success is False) as a failed feed: put it in failed_results and raise HF-DISPATCH-002 after the wave.",
+   "test_ids": "tests/qa/concurrency/test_qa_concurrency_dispatch.py::test_a_strategy_that_returns_no_load_result_does_not_count_as_a_successful_load",
+   "expected_per": "docs/API_REFERENCE.md: Strategy.execute() -> LoadResult; ARCHITECTURE 'Return a LoadResult'; CONFIGURATION.md depends_on 'must finish before this feed loads'"
+  },
+  {
+   "id": "C55",
+   "title": "A feed reading another feed's target without depends_on runs in the same wave; the result depends on thread timing, with no warning",
+   "status": "reproduced",
+   "severity": "P1",
+   "component": "load_planner / validation",
+   "reproduction": "A FULL s->t_a; B FULL t_a->t_b without depends_on. Both are in wave 0 '(2 feeds, parallel)'. With A forced first, t_b is fresh. After a source change, with B forced first, t_b holds the previous run's data. Both runs succeed, and the log has no WARNING or ERROR mentioning depends_on.",
+   "root_cause": "The planner builds waves only from declared depends_on. Neither validation nor the planner compares a feed's source address with the other feeds' target addresses.",
+   "data_integrity_impact": "Silent staleness: downstream tables can lag one run behind nondeterministically while the run reports success.",
+   "suggested_fix": "Infer an edge when a feed's source equals another feed's target (or at least warn or fail validation), and include custom_selection sources where they can be parsed.",
+   "test_ids": "tests/qa/concurrency/test_qa_concurrency_dispatch.py::test_a_feed_reading_another_feeds_target_without_depends_on_is_ordered_or_flagged",
+   "expected_per": "Invariant, not stated in docs (CONFIGURATION.md depends_on is optional; ARCHITECTURE step 5 orders only by depends_on): a successful run must be deterministic"
+  },
+  {
+   "id": "C11",
+   "title": "The logger is keyed only by system_name: concurrent runs with the same system_name swap log files, and system_name 'root' takes over the host's root logger",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "platform/configurator/configurator.py (about lines 237-240)",
+   "reproduction": "(a) Two projects with the same system_name run in two threads; B configures while A is loading. A's log ends at 'Starting feed: fa' and 8 of A's lines (feed result, POST_LOAD DQ) are in B's log. (b) system_name='root' (valid per the regex): configure() removes the host's root handlers and installs its own, and an unrelated library's records are written into the handu-flow run log.",
+   "root_cause": "configure() does logging.getLogger(system_name), handlers.clear() and adds new handlers. The logger is process-global and named only by system_name, and getLogger('root') returns the root logger. The handler and fd leak part is refuted: 10 repeated runs keep exactly 2 handlers, 17 fds, 3 threads and 1 live StorageFileHandler.",
+   "data_integrity_impact": "No table data impact. Audit and log integrity is lost: run logs are incomplete and mixed, and a host application's logging is disabled or redirected.",
+   "suggested_fix": "Use a per-run child logger (for example f'handuflow.{system_name}.{run_id}') or a per-run handler with a run-id filter. Reject reserved names such as 'root'. Never clear handlers that handu-flow did not add.",
+   "test_ids": "tests/qa/concurrency/test_qa_concurrency_logging.py::test_two_concurrent_runs_with_one_system_name_keep_their_own_run_logs; tests/qa/concurrency/test_qa_concurrency_logging.py::test_system_name_root_does_not_take_over_the_host_applications_root_logger; tests/qa/concurrency/test_qa_concurrency_logging.py::test_ten_repeated_runs_leak_no_handlers_descriptors_or_threads",
+   "expected_per": "CONFIGURATION.md: 'standard (one file per run)', system_name 'Also the logger name'; README 'Each run logs to ..._<run_id>.log'"
+  },
+  {
+   "id": "C52",
+   "title": "A wave failure does not tell the caller which feeds already committed; only the first failed feed (sorted order) is chained as __cause__",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "data_flow_manager/load_dispatcher.py (about line 58), orchestrator",
+   "reproduction": "Wave 0: A, U succeed; Y, Z fail (no CDF). In 5 of 5 trials the error was LoadExecutionError HF-DISPATCH-002 with context {'wave': 0, 'feeds': ['Y','Z']}, __cause__ was Y's HF-LOAD-011, and no RunResult was returned. A and U were committed (Delta history) but are not reported anywhere in the error. The documented semantics hold: siblings complete, no later-wave feed runs (including W, whose dependency succeeded), and the recovery run converges.",
+   "root_cause": "LoadExecutionError context only carries the failed feed ids. Orchestrator.run discards the PlanResult, and RunResult has no per-feed fields.",
+   "data_integrity_impact": "No direct corruption, but operators cannot tell from the result which tables moved forward, so they may wrongly roll back or re-run when the system is partially committed. Z's error is reachable only via failed_results.",
+   "suggested_fix": "Include succeeded, failed and not-started feed ids (with target versions) in the error context and in RunResult. Consider an ExceptionGroup for multiple failures.",
+   "test_ids": "tests/qa/concurrency/test_qa_concurrency_wave_failure.py::test_the_wave_failure_tells_the_caller_which_feeds_committed; tests/qa/concurrency/test_qa_concurrency_wave_failure.py::test_a_failing_feed_in_a_parallel_wave_commits_its_siblings_and_stops_later_waves",
+   "expected_per": "ARCHITECTURE 'Concurrency and consistency': 'There is no atomicity across tables: if a wave fails, feeds that already committed stay committed.' (the caller needs to know which)"
+  },
+  {
+   "id": "C54",
+   "title": "Wave threads do not inherit the caller's Spark local properties (scheduler pool, job group, description)",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "data_flow_manager/load_dispatcher.py (ThreadPoolExecutor, about line 84)",
+   "reproduction": "The caller sets spark.scheduler.pool=hfqa_pool, a job group and hfqa.caller. Feed Q (single-feed wave, MainThread) sees them; P1 and P2 (wave threads) see None for all three. The spark.conf mutation part is refuted: spark.conf.getAll is unchanged after 5 runs, apart from Delta's own lastCommitVersionInSession bookkeeping.",
+   "root_cause": "A plain concurrent.futures.ThreadPoolExecutor is used. PySpark thread-local properties are only propagated by pyspark.InheritableThread or inheritable_thread_target. max_workers=len(wave) is unbounded (documented as 'one thread per feed'), and future.result() has no timeout.",
+   "data_integrity_impact": "No direct data impact. Fair-scheduler pools and quotas are bypassed for parallel feeds, and cancelling a job group (notebook cell or job cancel) does not cancel those feeds' Spark jobs, so they can keep committing after the caller cancels.",
+   "suggested_fix": "Wrap the submitted callables with pyspark.inheritable_thread_target (or copy the local properties explicitly). Add an optional max_parallel_feeds and a timeout.",
+   "test_ids": "tests/qa/concurrency/test_qa_concurrency_dispatch.py::test_parallel_feeds_run_with_the_callers_spark_local_properties; tests/qa/concurrency/test_qa_concurrency_idempotency.py::test_repeated_runs_are_idempotent_and_leave_the_spark_session_untouched",
+   "expected_per": "Invariant, not stated in docs (ARCHITECTURE: feeds share the SparkSession you pass in)"
+  },
+  {
+   "id": "C58",
+   "title": "Log handlers re-read and rewrite the whole file on every record (O(n^2) I/O); the rotating log loses lines across processes",
+   "status": "partially_reproduced",
+   "severity": "P2",
+   "component": "platform/logging/standard.py (emit, about lines 138-150), platform/logging/rotating.py (emit, about lines 56-72)",
+   "reproduction": "With a counting provider: 200 records of 101 bytes write 2,030,100 bytes (100.5x the 20,200-byte file) and 800 records write 32,360,400 bytes (400.5x), for both handlers, while all feed threads wait on the handler lock. Cross-process: two spawn processes on the same rotating file; the 'fast' line written during 'slow''s read-modify-write is lost. In-process thread integrity is refuted: 8 threads x 100 lines, standard and rotating with many rotations, leave every line exactly once and intact.",
+   "root_cause": "emit() does current = _read_current(), then write_safe(path, current + data) (temp file plus move) under a per-handler threading.Lock. There is no append mode and no inter-process lock, and the rotating handler uses a fixed file name for every run.",
+   "data_integrity_impact": "No table data impact. Log I/O grows quadratically with log size (long runs slow down and serialise feed threads on logging), and log records are lost when overlapping runs share the rotating log.",
+   "suggested_fix": "Append (open in 'ab', or buffer and flush in batches for object stores). Use a per-run file name or an inter-process file lock for the rotating handler.",
+   "test_ids": "tests/qa/concurrency/test_qa_concurrency_logging.py::test_log_handler_io_grows_linearly_with_the_number_of_records[standard]; tests/qa/concurrency/test_qa_concurrency_logging.py::test_log_handler_io_grows_linearly_with_the_number_of_records[rotating]; tests/qa/concurrency/test_qa_concurrency_logging.py::test_two_processes_sharing_a_rotating_log_do_not_lose_a_line; tests/qa/concurrency/test_qa_concurrency_logging.py::test_many_threads_logging_through_one_handler_lose_and_mangle_no_line[standard]; tests/qa/concurrency/test_qa_concurrency_logging.py::test_many_threads_logging_through_one_handler_lose_and_mangle_no_line[rotating]",
+   "expected_per": "Invariant, not stated in docs (CONFIGURATION.md LOGGING types)"
+  },
+  {
+   "id": "C23",
+   "title": "POST_LOAD checks run only after all waves, so dependents copy rows that fail the upstream's checks",
+   "status": "refuted",
+   "severity": "P3",
+   "component": "orchestrator / data_quality",
+   "reproduction": "A loads a raw source with a NULL id and has a POST_LOAD null_check; B depends_on A and copies t_a. Both targets hold the null row; RunResult(success=False, stage=POST_LOAD_CHECKS, reason='[2] post-load data quality check(s) failed, the loads are not undone.').",
+   "root_cause": "Documented design: 'POST_LOAD, after all feeds loaded'; 'loads are not undone after a failed post-load check'.",
+   "data_integrity_impact": "As designed, bad rows propagate to dependents before the checks fail. This is recorded as a design risk, not a defect.",
+   "suggested_fix": "Optional enhancement: a per-feed POST_LOAD gate that runs before that feed's dependents.",
+   "test_ids": "tests/qa/concurrency/test_qa_concurrency_dispatch.py::test_post_load_checks_run_after_all_waves_so_a_dependent_feed_copies_bad_rows",
+   "expected_per": "docs/CONFIGURATION.md data_quality_checks run_type; ARCHITECTURE step 8"
+  },
+  {
+   "id": "C57",
+   "title": "Orchestrator.run() exposes no per-feed results (counts, versions, modes, committed feeds)",
+   "status": "partially_reproduced",
+   "severity": "P3",
+   "component": "orchestrator.RunResult",
+   "reproduction": "RunResult fields are exactly [run_id, success, stage, reason], as documented. Per-feed LoadResults (verified correct against the oracle) are only reachable through the lower-level LoadManager.dispatch_load() -> PlanResult.",
+   "root_cause": "Orchestrator.__load discards the PlanResult. This matches API_REFERENCE, so it is an API gap rather than a contract violation. It combines with C52: after a wave failure there is no RunResult at all.",
+   "data_integrity_impact": "Indirect: callers cannot audit what a run wrote without reading Delta history.",
+   "suggested_fix": "Add an optional feeds: tuple[FeedOutcome, ...] to RunResult and attach it to LoadExecutionError.",
+   "test_ids": "tests/qa/concurrency/test_qa_concurrency_dispatch.py::test_per_feed_load_results_are_reachable_only_through_the_lower_level_api",
+   "expected_per": "docs/API_REFERENCE.md RunResult and Lower-level API"
+  }
+ ],
+ "untestable": [
+  {
+   "scenario": "A feed thread that hangs forever (future.result() without a timeout) blocking the whole run",
+   "reason": "Asserting 'the run never returns' needs a sleep or timeout-based assertion, which the determinism rules forbid, and a real hang would also hold the shared Spark session.",
+   "alternative": "Code inspection: load_dispatcher.py calls future.result() with no timeout and max_workers=len(wave). Reproduce manually by monkeypatching FullLoadStrategy.execute to wait on an Event that is never set and observing that Orchestrator.run() does not return."
+  },
+  {
+   "scenario": "Spark Connect job tags and interrupt propagation for wave threads",
+   "reason": "The environment runs classic local Spark (no Spark Connect server).",
+   "alternative": "On a Spark Connect cluster, call spark.addTag('x') in the caller, run a 2-feed wave, then spark.interruptTag('x') and check whether the feed jobs are cancelled."
+  },
+  {
+   "scenario": "Truncated log on a cross-filesystem shutil.move from /tmp/handuflow to the log directory when the process dies mid-move",
+   "reason": "It needs two different filesystems and a kill timed inside shutil.move's copy phase; the container has one filesystem for tmp_path and /tmp.",
+   "alternative": "Mount a tmpfs for the project log directory, monkeypatch shutil.copy2 to os._exit after a partial write in a child process, then inspect the log file."
+  },
+  {
+   "scenario": "Two driver processes (two JVMs) loading the same Delta target at the same time (Delta optimistic concurrency conflicts)",
+   "reason": "Rule 6 forbids two JVMs on the same Derby metastore at once; the same-process overlap (C30) covers the logic race deterministically.",
+   "alternative": "Use a shared Hive metastore (or path-based tables) and two child drivers synchronised by file markers; expect ConcurrentAppendException or the C30 duplicates."
+  }
+ ],
+ "harness_problems": "1. tests/qa/hf_qa_helpers.py Project.run() always calls close_logger(system_name) in finally. For two concurrent runs that share a system_name (C11), or for runs that must keep their handlers (the leak test), this closes the other run's handlers. Workaround: hf_qa_concurrency_harness.run_project(close=False) calls Orchestrator directly, and the test closes the logger itself afterwards.\n\n2. Project.write() rewrites config.ini and every feed file. Two concurrent runs of the same Project would rewrite files while the other run reads them. Workaround: run_project(write=False), with project.write() called once beforehand.\n\n3. Bash tool limit: a foreground call is capped at 10 minutes, but the full folder takes about 25.5 minutes (1532.8 s). So the single final pytest process was started detached (setsid nohup) and I waited on it synchronously with tail --pid in foreground calls. No other pytest process of mine ran at the same time.\n\n4. Timing under a shared 4-CPU host with other agents running Spark: test_qa_concurrency_wide_wave.py took 421 s and test_qa_concurrency_process_death.py took 303 s in the final run, above the roughly 5 minute per-file target. Alone, they took about 270 s and 254 s.\n\n5. Benign noise in the output: 'Namespace ... was created concurrently. Ignoring.' from concurrent CREATE SCHEMA, Hive alter-table and SerDe warnings, and 7 pytest warnings.\n\n6. Delta writes spark.databricks.delta.lastCommitVersionInSession into the session conf on every commit. The session-conf check excludes this key; it is Delta bookkeeping, not a handu-flow change.\n\n7. Memory notes used (from the memory index, not from the user): do not spawn subagents (none spawned); only the dev and main branches (no git commands run).",
+ "junit_path": "/home/user/handuflow/artifacts/enterprise-qa/evidence/concurrency/junit.xml"
+}

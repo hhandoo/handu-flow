@@ -1,0 +1,9 @@
+{
+  "amplification_factor": 1490.5,
+  "fanout": 10,
+  "feed_file_bytes": 820,
+  "levels": 5,
+  "manifest_where_value_chars": 1222220,
+  "str_of_where_value_chars": 1222220,
+  "validation_passed": true
+}

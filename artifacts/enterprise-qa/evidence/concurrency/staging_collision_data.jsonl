@@ -1,0 +1,1 @@
+{"outcome": {"error": "None", "success": true}, "recorded_at": "2026-12-23T08:29:14", "staging_tables": ["t_stg__qa_tgt_68bd7a2300_9fa6417e__x_97de1544__b__qa"], "targets": ["qa_tgt_68bd7a2300.x_97de1544__b", "qa_tgt_68bd7a2300_9fa6417e__x.b"], "x_target_names": ["y100", "y101", "y102", "y103"], "x_target_source_version": "1"}

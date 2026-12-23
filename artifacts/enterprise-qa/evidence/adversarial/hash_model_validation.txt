@@ -1,0 +1,4 @@
+# hf_qa_adversarial_oracle.doc_row_hash (plain Python model of the documented to_json hash) vs Spark to_json+sha2 over the 18 rows of hf_qa_adversarial_data (initial_rows + new_rows): number of mismatching rows.
+rows 18 bad 0
+exact equal self True
+types [('id', 'bigint'), ('txt', 'string'), ('txt2', 'string'), ('i', 'int'), ('big', 'bigint'), ('sm', 'smallint'), ('ti', 'tinyint'), ('d', 'double'), ('f', 'float'), ('dec18', 'decimal(38,18)'), ('dec0', 'decimal(38,0)'), ('flag', 'boolean'), ('ts', 'timestamp'), ('ntz', 'timestamp_ntz'), ('dt', 'date'), ('bin', 'binary'), ('arr', 'array<string>'), ('mp', 'map<string,int>'), ('st', 'struct<a:int,b:struct<c:string,d:array<int>>,e:decimal(38,18),f:binary>')]

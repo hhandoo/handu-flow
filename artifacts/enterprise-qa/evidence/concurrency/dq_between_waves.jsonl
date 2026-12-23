@@ -1,0 +1,1 @@
+{"recorded_at": "2026-12-23T08:29:31", "result": "RunResult(run_id='aed4fc29-6279-4bf7-ad3b-124778263613', success=False, stage=<RunStage.POST_LOAD_CHECKS: 'POST_LOAD_CHECKS'>, reason='[2] post-load data quality check(s) failed, the loads are not undone.')", "t_b_null_ids": 1}

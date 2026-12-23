@@ -1,0 +1,887 @@
+{
+ "area": "dq",
+ "summary": "I wrote 82 tests in 6 files under /home/user/handuflow/tests/qa/dq, with my own helper module (hf_qa_dq_support.py) and conftest.py. Final complete run: 82 tests, 59 passed, 23 failed, 0 skipped, 0 errors, 373.6 s. Every failure is an intended defect reproduction marked QA-DEFECT. Evidence is in /home/user/handuflow/artifacts/enterprise-qa/evidence/dq/ (junit.xml, final_run.log).\n\nExpected results come from rows read back with Delta snapshot/time travel and plain Python oracles: Fraction-based threshold decisions, Python str.isspace whitespace, Spark-SQL equality for NaN and -0.0, Decimal bounds, and datetime parsing of the same SQL literals that were inserted. Every CheckResult field is compared. RunResult stage and reason (including the failed-check count) are compared. Table effects are checked through Delta versions, history, properties, full row multisets and staging/target table lists.\n\nCandidates:\n- Reproduced: C14, C15, C17, C18, C19, C20.\n- C21 refuted as a code defect: an empty dataset has no failing row, so it passes, as the docs say. Only a doc gap remains.\n- C22 partially reproduced: a doc gap only. NULL and NaN behaviour is consistent with the README wording but undocumented.\n\nNew defects:\n- NEW-dq-1: range_check with numeric bounds on a STRING column that holds non-numeric text aborts with a raw Spark NumberFormatException instead of failing rows or raising DataQualityError.\n- NEW-dq-2: custom_check reports passed_rows=-1, pass_pct=-50 and fail_pct=150 when the fail query is not a subset of the full query.\n- NEW-dq-3: custom_check SQL that fails while running escapes as a raw NumberFormatException, not SQL_QUERY_ERROR.\n- NEW-dq-4: range_check compares DECIMAL(38,18) with YAML float bounds as DOUBLE, which inverts decisions next to a bound.\n\nVerified correct:\n- Threshold arithmetic at every boundary I tried, including threshold 0 and the documented range [0, 1). A pure-Python sweep (totals up to 5000, thresholds with 2 to 4 decimals) found no mismatch; mismatches appear only with thresholds written to 15 or more decimal digits, beyond double precision.\n- A failed PRE_LOAD check changes no table, on a first run and on a re-run (rows, versions, history, properties and staging tables are unchanged).\n- A failed POST_LOAD check returns POST_LOAD_CHECKS with \"the loads are not undone\": the committed data stays; a re-run makes no new commit; fixing the source completes the next run.\n- PRE_LOAD checks read the source and POST_LOAD checks read the target (the 1.0.1 fix holds).\n- A PRE_LOAD check on another feed's target behaves as CONFIGURATION.md describes: it raises TABLE_NOT_FOUND with nothing created when that table is missing, and it checks the table's pre-run state when it exists.\n- Custom-check SQL that cannot be parsed or names a missing table or column raises HF-DATA-QUALITY-012 and nothing is created.\n- Every session-catalog spelling (catalog omitted, spark_catalog, SPARK_CATALOG, padded catalog with a string namespace, upper-case table name), in environment qa and local, checks the right table.\n\nMemory: none of the stored notes applied to this task; no memory facts were used. One fact from this session could be worth saving: Spark's JDBC table catalog over in-memory Derby (the derby jar ships in pyspark/jars) works offline as a second catalog for multi-catalog tests.",
+ "final_counts": {
+  "passed": 59,
+  "failed": 23,
+  "skipped": 0,
+  "errors": 0
+ },
+ "junit_path": "/home/user/handuflow/artifacts/enterprise-qa/evidence/dq/junit.xml",
+ "harness_problems": "None blocking. Workarounds, all inside tests/qa/dq:\n(1) The shared Project.write() always writes environment=qa, but the DQ table lookup treats 'local' specially. The DQProject subclass in hf_qa_dq_support.py rewrites that key; it also adds configure/validation_failures/run_checks for runs that only do DQ.\n(2) Orchestrator.run() throws away the CheckResults (RunResult only has a count in reason). The dq_spy fixture wraps DataQualityManager.run with monkeypatch to record them.\n(3) The tests/qa/cdc VACUUM slowdown also hits this area: spark.sql.sources.parallelPartitionDiscovery.parallelism defaults to 10000. The autouse dq_spark fixture sets it to 2. This setting might belong in the shared tests/qa/conftest.py.\n(4) The harness has no second catalog. jdbc_catalog() registers Spark's JDBCTableCatalog over in-memory Derby, and unsets its settings afterwards.",
+ "tests": [
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_column_checks.py::test_null_check_counts_sql_nulls_only",
+   "component": "data_quality/checks/null_check.py",
+   "scenario": "DOUBLE column with NaN, +-0.0, +-inf, NULL; STRING column with '', 'null', 'NULL', ' ', NULL; second group has threshold 0.3",
+   "expected": "Only SQL NULLs fail: d 2/7 fails (no threshold), s 2/7 passes at 0.3; all CheckResult fields as the oracle says",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C22 (refutes)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_column_checks.py::test_not_blank_check_fails_ascii_whitespace_only_values",
+   "component": "data_quality/checks/not_blank_check.py",
+   "scenario": "Values '\\t', '\\n', '\\r\\n', ' \\t ', '\\x0b', '\\x0c', NULL, 'a', ' b\\t', '\\tc'; not_blank_check with no threshold",
+   "expected": "(total, failed, passed, is_passed) = (10, 6, 4, False)",
+   "actual": "(10, 0, 10, True): tab, newline, CR and VT/FF-only values counted as not blank",
+   "status": "failed",
+   "defect_ids": "C19"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_column_checks.py::test_not_blank_check_fails_unicode_whitespace_only_values",
+   "component": "data_quality/checks/not_blank_check.py",
+   "scenario": "NBSP, ideographic space U+3000, em space U+2003, line separator U+2028, mixed whitespace, 'x\\u00a0', '\\u00a0y', NULL",
+   "expected": "(8, 5, 3, False)",
+   "actual": "(8, 0, 8, True)",
+   "status": "failed",
+   "defect_ids": "C19"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_column_checks.py::test_duplicate_check_counts_every_copy_and_ignores_nulls",
+   "component": "data_quality/checks/duplicate_check.py",
+   "scenario": "INT values with repeats and 3 NULLs; STRING values 'a', 'a ', 'A', '', '' and NULLs (threshold 0.4); unique id column",
+   "expected": "n: 5/10 fail (every copy, NULLs ignored); s: 4/10 passes at 0.4; id: 0",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C22 (refutes)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_column_checks.py::test_duplicate_check_uses_sql_equality_for_nan_and_signed_zero",
+   "component": "data_quality/checks/duplicate_check.py",
+   "scenario": "DOUBLE column NaN, NaN, 0.0, -0.0, 1.5, NULL, NULL, inf",
+   "expected": "4/8 fail (NaN = NaN, -0.0 = 0.0, NULLs not counted)",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C22 (refutes)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_column_checks.py::test_not_blank_check_fails_empty_and_space_only_values_not_nulls",
+   "component": "data_quality/checks/not_blank_check.py",
+   "scenario": "'', ' ', '     ', NULL, 'a', ' a ' with threshold 0.5; INT column with no threshold",
+   "expected": "3/6 fail (equal to the threshold, passes); NULL not counted; INT column 0 failures",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_counts_total_from_full_query_and_failures_from_fail_query",
+   "component": "data_quality/checks/custom_check.py",
+   "scenario": "Full query = eu rows (5), fail query = eu negative rows (2); thresholds 0.4, 0.39 and none",
+   "expected": "total 5, failed 2; passes at 0.4, fails at 0.39 and with no threshold",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_fails_when_the_full_query_returns_no_rows_but_the_fail_query_does",
+   "component": "data_quality/checks/custom_check.py",
+   "scenario": "sql_query_full_dataset returns 0 rows (empty 'apac' slice); sql_query_fail_dataset returns the 3 negative rows",
+   "expected": "failed_rows 3, is_passed False",
+   "actual": "total 0, failed 0, is_passed True",
+   "status": "failed",
+   "defect_ids": "C15"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_with_empty_full_query_does_not_let_the_load_run",
+   "component": "data_quality/checks/custom_check.py + orchestrator",
+   "scenario": "Same data through Orchestrator.run() with a PRE_LOAD custom_check",
+   "expected": "RunResult(success=False, stage=PRE_LOAD_CHECKS); target not created",
+   "actual": "RunResult(success=True, stage=COMPLETED); target loaded",
+   "status": "failed",
+   "defect_ids": "C15"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_with_both_queries_empty_passes",
+   "component": "data_quality/checks/custom_check.py",
+   "scenario": "Both queries return 0 rows",
+   "expected": "total = failed = passed = 0, is_passed True",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C21 (refutes)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_counts_stay_consistent_when_failures_exceed_the_full_dataset",
+   "component": "data_quality/base.py _build_result",
+   "scenario": "Full query returns 2 rows; fail query returns 3 rows that are not a subset",
+   "expected": "is_passed False; passed_rows >= 0; pct values within 0..100",
+   "actual": "is_passed False but passed_rows=-1, pass_pct=-50.0, fail_pct=150.0",
+   "status": "failed",
+   "defect_ids": "NEW-dq-2"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_sql_that_cannot_be_analysed_raises_sql_query_error[missing_column-full]",
+   "component": "data_quality/base.py",
+   "scenario": "Full query references a missing column",
+   "expected": "DataQualityError HF-DATA-QUALITY-012",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_sql_that_cannot_be_analysed_raises_sql_query_error[missing_column-fail]",
+   "component": "data_quality/base.py",
+   "scenario": "Fail query references a missing column",
+   "expected": "DataQualityError HF-DATA-QUALITY-012",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_sql_that_cannot_be_analysed_raises_sql_query_error[missing_table-full]",
+   "component": "data_quality/base.py",
+   "scenario": "Full query references a missing table",
+   "expected": "DataQualityError HF-DATA-QUALITY-012",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_sql_that_cannot_be_analysed_raises_sql_query_error[missing_table-fail]",
+   "component": "data_quality/base.py",
+   "scenario": "Fail query references a missing table",
+   "expected": "DataQualityError HF-DATA-QUALITY-012",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_sql_that_cannot_be_analysed_raises_sql_query_error[syntax-full]",
+   "component": "data_quality/base.py",
+   "scenario": "Full query does not parse",
+   "expected": "DataQualityError HF-DATA-QUALITY-012",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_sql_that_cannot_be_analysed_raises_sql_query_error[syntax-fail]",
+   "component": "data_quality/base.py",
+   "scenario": "Fail query does not parse",
+   "expected": "DataQualityError HF-DATA-QUALITY-012",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_sql_error_stops_the_orchestrator_before_any_table_changes",
+   "component": "orchestrator + data_quality",
+   "scenario": "PRE_LOAD custom_check references a missing table; Orchestrator.run()",
+   "expected": "DataQualityError HF-DATA-QUALITY-012; no target or staging table; source unchanged",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_query_failing_at_execution_raises_a_data_quality_error",
+   "component": "data_quality/checks/custom_check.py",
+   "scenario": "Fail query analyses fine but fails while it runs: CAST(code AS INT) on the value 'x9' (ANSI)",
+   "expected": "DataQualityError HF-DATA-QUALITY-012 or -013",
+   "actual": "Raw pyspark NumberFormatException [CAST_INVALID_INPUT] escapes DataQualityManager.run",
+   "status": "failed",
+   "defect_ids": "NEW-dq-3"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_custom_check.py::test_post_load_custom_check_sql_error_is_raised_after_the_load_was_committed",
+   "component": "orchestrator + data_quality",
+   "scenario": "POST_LOAD custom_check whose SQL names a missing table, after a FULL_LOAD",
+   "expected": "DataQualityError HF-DATA-QUALITY-012 raised (no RunResult); target equals source@V; handuflow.sourceVersion = V (behaviour pinned; docs are silent)",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_unknown_run_type_is_not_reported_as_no_failures[pre_load]",
+   "component": "data_quality/manager.py run()",
+   "scenario": "A failing PRE_LOAD group exists; DataQualityManager.run('pre_load')",
+   "expected": "An error, or the failing result",
+   "actual": "Returned [] (nothing failed)",
+   "status": "failed",
+   "defect_ids": "C14"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_unknown_run_type_is_not_reported_as_no_failures[PRE-LOAD]",
+   "component": "data_quality/manager.py run()",
+   "scenario": "run('PRE-LOAD')",
+   "expected": "An error, or the failing result",
+   "actual": "Returned []",
+   "status": "failed",
+   "defect_ids": "C14"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_unknown_run_type_is_not_reported_as_no_failures[BOGUS]",
+   "component": "data_quality/manager.py run()",
+   "scenario": "run('BOGUS')",
+   "expected": "An error",
+   "actual": "Returned []",
+   "status": "failed",
+   "defect_ids": "C14"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_pre_load_check_counts_the_rows_the_loader_loads[qa]",
+   "component": "data_quality/base.py _resolve_table_names",
+   "scenario": "Source lake.<db>.orders (JDBC catalog, 3 rows, 1 NULL id) plus a same-named NULL-free spark_catalog.<db>.orders decoy (2 rows); null_check with threshold 0.5; environment qa; Orchestrator run",
+   "expected": "PRE_LOAD total 3, failed 1 (= rows loaded); run COMPLETED",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_pre_load_check_counts_the_rows_the_loader_loads[local]",
+   "component": "data_quality/base.py _resolve_table_names",
+   "scenario": "Same setup with environment local",
+   "expected": "PRE_LOAD total 3, failed 1",
+   "actual": "total 2, failed 0: it checked the spark_catalog decoy while the loader loaded the lake table",
+   "status": "failed",
+   "defect_ids": "C17"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_pre_load_check_on_the_feed_source_stops_a_bad_load[qa]",
+   "component": "data_quality/base.py + orchestrator",
+   "scenario": "Same lake/decoy setup; null_check without threshold; environment qa",
+   "expected": "RunResult PRE_LOAD_CHECKS; nothing loaded",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_pre_load_check_on_the_feed_source_stops_a_bad_load[local]",
+   "component": "data_quality/base.py + orchestrator",
+   "scenario": "Same, environment local",
+   "expected": "RunResult PRE_LOAD_CHECKS; nothing loaded",
+   "actual": "RunResult COMPLETED; PRE_LOAD checked the decoy (2 rows, passed); the target holds the NULL-id row",
+   "status": "failed",
+   "defect_ids": "C17"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_missing_source_is_not_replaced_by_a_same_named_table_in_another_catalog[qa]",
+   "component": "data_quality/base.py _resolve_table_names",
+   "scenario": "lake.<db>.orders missing (namespace exists); spark_catalog.<db>.orders exists; environment qa",
+   "expected": "DataQualityError HF-DATA-QUALITY-010 TABLE_NOT_FOUND",
+   "actual": "Returned a CheckResult computed on spark_catalog.<db>.orders (total 2, failed 1)",
+   "status": "failed",
+   "defect_ids": "C17"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_missing_source_is_not_replaced_by_a_same_named_table_in_another_catalog[local]",
+   "component": "data_quality/base.py _resolve_table_names",
+   "scenario": "Same, environment local",
+   "expected": "TABLE_NOT_FOUND",
+   "actual": "Result computed on the decoy",
+   "status": "failed",
+   "defect_ids": "C17"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_multi_level_namespace_is_not_truncated_to_its_last_part[no_catalog]",
+   "component": "data_quality/base.py _resolve_table_names",
+   "scenario": "Source namespace [src_db, tgt_db], name orders, no catalog (table does not exist); <tgt_db>.orders exists",
+   "expected": "TABLE_NOT_FOUND",
+   "actual": "Checked `tgt_db`.`orders` and returned its result",
+   "status": "failed",
+   "defect_ids": "C17"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_multi_level_namespace_is_not_truncated_to_its_last_part[lake_catalog]",
+   "component": "data_quality/base.py _resolve_table_names",
+   "scenario": "Same with catalog lake (4-part identifier)",
+   "expected": "TABLE_NOT_FOUND",
+   "actual": "Checked `tgt_db`.`orders` in spark_catalog",
+   "status": "failed",
+   "defect_ids": "C17"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_session_catalog_spellings_check_the_feed_source[no_catalog-qa]",
+   "component": "data_quality/manager.py + base.py",
+   "scenario": "catalog omitted, environment qa",
+   "expected": "total and failed equal the source snapshot (4, 1)",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C17 (refutes for session catalog)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_session_catalog_spellings_check_the_feed_source[no_catalog-local]",
+   "component": "data_quality",
+   "scenario": "catalog omitted, environment local",
+   "expected": "(4, 1)",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C17 (refutes)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_session_catalog_spellings_check_the_feed_source[padded_catalog_string_namespace-qa]",
+   "component": "data_quality",
+   "scenario": "catalog ' spark_catalog ', namespace given as a string, environment qa",
+   "expected": "(4, 1)",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C17 (refutes)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_session_catalog_spellings_check_the_feed_source[padded_catalog_string_namespace-local]",
+   "component": "data_quality",
+   "scenario": "Same, environment local",
+   "expected": "(4, 1)",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C17 (refutes)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_session_catalog_spellings_check_the_feed_source[spark_catalog-qa]",
+   "component": "data_quality",
+   "scenario": "catalog spark_catalog, environment qa",
+   "expected": "(4, 1)",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C17 (refutes)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_session_catalog_spellings_check_the_feed_source[spark_catalog-local]",
+   "component": "data_quality",
+   "scenario": "catalog spark_catalog, environment local",
+   "expected": "(4, 1)",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C17 (refutes)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_session_catalog_spellings_check_the_feed_source[upper_catalog-qa]",
+   "component": "data_quality",
+   "scenario": "catalog SPARK_CATALOG, environment qa",
+   "expected": "(4, 1)",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C17 (refutes)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_session_catalog_spellings_check_the_feed_source[upper_catalog-local]",
+   "component": "data_quality",
+   "scenario": "catalog SPARK_CATALOG, environment local",
+   "expected": "(4, 1)",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C17 (refutes)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_session_catalog_spellings_check_the_feed_source[upper_table_name-qa]",
+   "component": "data_quality",
+   "scenario": "Table name 'SRC', environment qa",
+   "expected": "(4, 1)",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C17 (refutes)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_manager_api.py::test_session_catalog_spellings_check_the_feed_source[upper_table_name-local]",
+   "component": "data_quality",
+   "scenario": "Table name 'SRC', environment local",
+   "expected": "(4, 1)",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C17 (refutes)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_orchestrator.py::test_failed_pre_load_check_on_a_first_run_creates_no_table",
+   "component": "orchestrator",
+   "scenario": "FULL_LOAD feed (clean) plus APPEND_LOAD feed (NULL key) on a first run",
+   "expected": "PRE_LOAD_CHECKS, reason '[1] pre-load ... nothing was loaded.', UUID4 run_id, no POST_LOAD, no target db, no staging tables, sources unchanged",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_orchestrator.py::test_failed_pre_load_checks_on_a_rerun_leave_every_table_untouched",
+   "component": "orchestrator",
+   "scenario": "Good first run of FULL_LOAD, APPEND_LOAD and INCREMENTAL_CDC feeds; all sources change and 2 break PRE_LOAD checks",
+   "expected": "PRE_LOAD_CHECKS with '[2]'; every target, staging and source table has the same rows, version, history and properties",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_orchestrator.py::test_failed_post_load_check_keeps_the_committed_load_and_is_reported",
+   "component": "orchestrator",
+   "scenario": "POST_LOAD not_blank_check fails after a FULL_LOAD; re-run; fix the source; run again",
+   "expected": "POST_LOAD_CHECKS with '... the loads are not undone.'; target = source@V with this run's __x_run_id and sourceVersion V; re-run makes no target commit; the fixed run COMPLETES",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_orchestrator.py::test_pre_load_reads_the_source_and_post_load_reads_the_target",
+   "component": "orchestrator + data_quality manager",
+   "scenario": "FULL_LOAD with custom_selection dropping column note and NULL names; PRE groups on name and note (source-only column), POST groups on name and __x_run_id (target-only column)",
+   "expected": "PRE totals 4 from the source, POST totals 3 from the target; run COMPLETED",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_orchestrator.py::test_pre_load_check_on_another_feeds_missing_target_changes_nothing",
+   "component": "orchestrator + data_quality",
+   "scenario": "Feed b (depends_on a) has a PRE_LOAD group on a's target, which does not exist yet",
+   "expected": "TABLE_NOT_FOUND (HF-DATA-QUALITY-010) or PRE_LOAD_CHECKS; neither target created",
+   "actual": "DataQualityError HF-DATA-QUALITY-010; no target created",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_orchestrator.py::test_pre_load_check_on_another_feeds_target_sees_it_before_the_run",
+   "component": "orchestrator + data_quality",
+   "scenario": "t_a exists from an earlier run; a's source gains a NULL name; b has PRE and POST null_checks on name",
+   "expected": "b's PRE check sees t_a before the run (passes); loads run; POST catches it -> POST_LOAD_CHECKS; t_b equals s_a",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_orchestrator.py::test_rows_committed_after_the_pre_load_checks_are_not_loaded_unchecked[FULL_LOAD]",
+   "component": "orchestrator / load pinning",
+   "scenario": "LoadManager.dispatch_load is wrapped to commit a NULL-id row to the source between the PRE_LOAD stage and the load",
+   "expected": "A run that reports success loaded only checked data (or the run fails)",
+   "actual": "COMPLETED with a NULL id loaded (checked V1, loaded V2)",
+   "status": "failed",
+   "defect_ids": "C18"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_orchestrator.py::test_rows_committed_after_the_pre_load_checks_are_not_loaded_unchecked[APPEND_LOAD]",
+   "component": "orchestrator / load pinning",
+   "scenario": "Same injection for APPEND_LOAD",
+   "expected": "Same invariant",
+   "actual": "COMPLETED with a NULL id loaded (checked V1, loaded V2)",
+   "status": "failed",
+   "defect_ids": "C18"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_orchestrator.py::test_emptied_source_passes_pre_load_and_full_load_empties_the_target",
+   "component": "orchestrator + FULL_LOAD",
+   "scenario": "Good run, then DELETE all source rows, then run again",
+   "expected": "PRE_LOAD (0, 0, passed); COMPLETED; target empty via an overwrite commit",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C21 (refutes as code defect; doc gap)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_orchestrator.py::test_run_result_counts_every_failed_pre_load_check_of_every_type",
+   "component": "orchestrator + all checks",
+   "scenario": "7 groups (null, null at threshold 0.2, not_blank, duplicate at 0.39, range, range at 0.2, custom) on 5 rows",
+   "expected": "Each CheckResult equals the oracle; reason '[4] pre-load ...'; no target",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_numeric_bounds_null_nan_and_infinity",
+   "component": "data_quality/checks/range_check.py",
+   "scenario": "DOUBLE [0.0, 10.0) with 0.0, -0.0, 9.999, 10.0, -0.001, NaN, inf, -inf, NULL, 5.5; INT [0, 100) at threshold 0.4",
+   "expected": "d: 5 fail (10.0, -0.001, NaN, +-inf; NULL not counted); n: 4/10 passes at 0.4",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C22 (refutes)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_decimal_column_with_decimal_bounds",
+   "component": "data_quality/checks/range_check.py",
+   "scenario": "DECIMAL(10,2) 0.10, 0.09, 99.99, 100.00, NULL with bounds 0.1 and 100.0",
+   "expected": "2 fail",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_high_precision_decimal_is_not_compared_as_double",
+   "component": "data_quality/checks/range_check.py",
+   "scenario": "DECIMAL(38,18) 0.099999999999999999 and 0.999999999999999999 against [0.1, 1.0)",
+   "expected": "rng_lo (1, False), rng_hi (0, True)",
+   "actual": "rng_lo (0, True), rng_hi (1, False): both decisions inverted",
+   "status": "failed",
+   "defect_ids": "NEW-dq-4"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_numeric_bounds_on_text_values_report_failing_rows",
+   "component": "data_quality/checks/range_check.py",
+   "scenario": "STRING column '5', 'abc', '50', NULL with numeric bounds 0 and 10 (accepted by validation)",
+   "expected": "2 failing rows, or a DataQualityError",
+   "actual": "Raw pyspark NumberFormatException [CAST_INVALID_INPUT] escapes",
+   "status": "failed",
+   "defect_ids": "NEW-dq-1"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_string_bounds_compare_lexicographically",
+   "component": "data_quality/checks/range_check.py",
+   "scenario": "STRING bounds 'b' to 'm' against a, b, ba, l, lz, m, M, e-acute, '', NULL, 'b '",
+   "expected": "5 fail",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_text_timestamps_with_format_bounds_and_bad_values",
+   "component": "data_quality/checks/range_check.py",
+   "scenario": "STRING timestamps with 'yyyy-MM-dd HH:mm:ss': values on from_inc and to_exc, outside, 'not a time', NULL",
+   "expected": "3 fail (to_exc, below range, unparseable); NULL not counted",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_native_timestamp_column_with_date_format",
+   "component": "data_quality/checks/range_check.py",
+   "scenario": "TIMESTAMP column, bounds '2026-01-01' and '2027-01-01', format 'yyyy-MM-dd'",
+   "expected": "(6, 2, 4, False)",
+   "actual": "(6, 5, 1, False): every non-NULL row fails",
+   "status": "failed",
+   "defect_ids": "C20"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_native_timestamp_ntz_column_with_date_format",
+   "component": "data_quality/checks/range_check.py",
+   "scenario": "TIMESTAMP_NTZ column, same bounds and format",
+   "expected": "(6, 2, 4, False)",
+   "actual": "(6, 5, 1, False)",
+   "status": "failed",
+   "defect_ids": "C20"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_native_timestamp_fractional_seconds_with_datetime_format",
+   "component": "data_quality/checks/range_check.py",
+   "scenario": "TIMESTAMP values with .5 and .000001 seconds, format 'yyyy-MM-dd HH:mm:ss', bounds covering the whole year",
+   "expected": "(4, 0, 4, True)",
+   "actual": "(4, 2, 2, False)",
+   "status": "failed",
+   "defect_ids": "C20"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_native_date_column_with_date_format",
+   "component": "data_quality/checks/range_check.py",
+   "scenario": "DATE column, 'yyyy-MM-dd' bounds and format",
+   "expected": "2 fail (2027-01-01, 2025-12-31)",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C20 (refutes this sub-case)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_native_date_column_with_datetime_format",
+   "component": "data_quality/checks/range_check.py",
+   "scenario": "DATE column, format 'yyyy-MM-dd HH:mm:ss', date-time bounds",
+   "expected": "(3, 0, 3, True)",
+   "actual": "(3, 2, 1, False)",
+   "status": "failed",
+   "defect_ids": "C20"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_iso_bounds_without_a_format_are_rejected_by_validation[TIMESTAMP]",
+   "component": "platform/validation",
+   "scenario": "ISO date bounds without spark_timestamp_format on a TIMESTAMP column",
+   "expected": "RunResult VALIDATION (HF-VALIDATION-091); no target",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_iso_bounds_without_a_format_are_rejected_by_validation[DATE]",
+   "component": "platform/validation",
+   "scenario": "Same on a DATE column",
+   "expected": "RunResult VALIDATION; no target",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_native_timestamp_without_a_format_compares_natively_via_the_api",
+   "component": "data_quality/checks/range_check.py",
+   "scenario": "TIMESTAMP column with ISO bounds and no format, DataQualityManager run without validation (evidence for the C20 fix direction)",
+   "expected": "Oracle answer: 2 of 6 fail",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C20 (evidence)"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_threshold_boundaries_follow_exact_fractions[total3]",
+   "component": "data_quality/base.py _build_result",
+   "scenario": "Totals of 3: 1/3 vs 0.33 and 0.34; 2/3 vs 0.66 and 0.67; 3/3 vs 0.999",
+   "expected": "Fraction(failed, total) <= threshold decides",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_threshold_boundaries_follow_exact_fractions[total7]",
+   "component": "data_quality/base.py",
+   "scenario": "2/7 vs 0.2857 and 0.2858; 1/7 vs 0.142857 and 0.142858",
+   "expected": "Exact-fraction decisions",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_threshold_boundaries_follow_exact_fractions[total10]",
+   "component": "data_quality/base.py",
+   "scenario": "No threshold, threshold 0 and 0.0, 1/10 vs 0.1, 2/10 vs 0.1 and 0.2",
+   "expected": "Exact-fraction decisions; threshold 0 tolerates nothing",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_threshold_boundaries_follow_exact_fractions[total20]",
+   "component": "data_quality/base.py",
+   "scenario": "19/20 and 20/20 vs 0.95; 1/20 and 2/20 vs 0.05",
+   "expected": "Exact-fraction decisions",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_threshold_boundaries_follow_exact_fractions[total100]",
+   "component": "data_quality/base.py",
+   "scenario": "6/7/8 vs 0.07; 29/30 vs 0.29; 57/58 vs 0.57 (float-sensitive cases)",
+   "expected": "Below and equal pass, above fails",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_threshold_boundaries_follow_exact_fractions[total1000]",
+   "component": "data_quality/base.py",
+   "scenario": "1 and 2 vs 0.001; 999 and 1000 vs 0.999; 123 and 124 vs 0.123",
+   "expected": "Exact-fraction decisions",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_threshold_reaches_every_check_type",
+   "component": "data_quality checks",
+   "scenario": "null, not_blank, duplicate and range checks, each at its exact tolerated share and at a slightly stricter threshold",
+   "expected": "Pass at the exact share, fail when stricter",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_threshold_outside_the_documented_range_is_rejected_by_validation[one]",
+   "component": "platform/validation",
+   "scenario": "threshold 1",
+   "expected": "RunResult VALIDATION; no tables",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_threshold_outside_the_documented_range_is_rejected_by_validation[one_float]",
+   "component": "platform/validation",
+   "scenario": "threshold 1.0",
+   "expected": "VALIDATION",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_threshold_outside_the_documented_range_is_rejected_by_validation[1.5]",
+   "component": "platform/validation",
+   "scenario": "threshold 1.5",
+   "expected": "VALIDATION",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_threshold_outside_the_documented_range_is_rejected_by_validation[negative_small]",
+   "component": "platform/validation",
+   "scenario": "threshold -0.01",
+   "expected": "VALIDATION",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_threshold_outside_the_documented_range_is_rejected_by_validation[minus_one]",
+   "component": "platform/validation",
+   "scenario": "threshold -1",
+   "expected": "VALIDATION",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_threshold_outside_the_documented_range_is_rejected_by_validation[string]",
+   "component": "platform/validation",
+   "scenario": "threshold '0.1' (string)",
+   "expected": "VALIDATION",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_threshold_outside_the_documented_range_is_rejected_by_validation[bool]",
+   "component": "platform/validation",
+   "scenario": "threshold true",
+   "expected": "VALIDATION",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_threshold_outside_the_documented_range_is_rejected_by_validation[null]",
+   "component": "platform/validation",
+   "scenario": "threshold null",
+   "expected": "VALIDATION",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_thresholds_inside_the_documented_range_are_accepted",
+   "component": "platform/validation + orchestrator",
+   "scenario": "Thresholds 0, 0.0 and 0.999999",
+   "expected": "COMPLETED; target equals the source",
+   "actual": "As expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/dq/test_qa_dq_threshold.py::test_every_check_passes_on_an_empty_dataset",
+   "component": "all checks",
+   "scenario": "Empty source; null, not_blank, duplicate, numeric range, timestamp range and custom checks",
+   "expected": "All pass with total = failed = passed = 0",
+   "actual": "As expected",
+   "status": "passed",
+   "defect_ids": "C21 (refutes)"
+  }
+ ],
+ "defects": [
+  {
+   "id": "C15",
+   "title": "custom_check passes when sql_query_full_dataset returns 0 rows, discarding the failing rows from sql_query_fail_dataset",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "src/handuflow/data_quality/checks/custom_check.py:15 (and base.py _build_result with total 0)",
+   "reproduction": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_fails_when_the_full_query_returns_no_rows_but_the_fail_query_does: full query = an empty slice, fail query returns 3 rows -> CheckResult total 0, failed 0, is_passed True. ::test_custom_check_with_empty_full_query_does_not_let_the_load_run: Orchestrator.run() returns COMPLETED and loads the target.",
+   "root_cause": "When total_rows == 0, custom_check returns _build_result(total_rows=0, failed_rows=0) and drops failed_rows. Even without that branch, _build_result sets fail_pct = 0.0 when total is 0.",
+   "data_integrity_impact": "The PRE_LOAD gate opens although the fail query found violations; the data loads and the run reports success. This is the common case where the 'full' query targets a partition that has not been written yet.",
+   "expected_per": "README 'custom_check: fails a row when your SQL returns it'; 'without [a threshold], any failing row fails the check'; 'A failed PRE_LOAD check stops the run before any load'",
+   "suggested_fix": "Keep failed_rows. Treat total_rows == 0 with failed_rows > 0 as failed (or raise INVALID_CHECK_CONFIGURATION), never as passed.",
+   "test_ids": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_fails_when_the_full_query_returns_no_rows_but_the_fail_query_does; tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_with_empty_full_query_does_not_let_the_load_run"
+  },
+  {
+   "id": "C17",
+   "title": "DQ table resolution reads a different table than the loader (environment 'local', fallback to namespace.name, multi-level namespaces truncated)",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "src/handuflow/data_quality/base.py:84-146 (_resolve_table_names, _generate_test_table_df)",
+   "reproduction": "With a second catalog (Spark JDBCTableCatalog over in-memory Derby): source lake.<db>.orders has 3 rows and 1 NULL id; spark_catalog.<db>.orders has 2 NULL-free rows. (a) environment=local: test_pre_load_check_on_the_feed_source_stops_a_bad_load[local] -> PRE_LOAD checks the spark_catalog table and passes; the run is COMPLETED and the NULL id is loaded. test_pre_load_check_counts_the_rows_the_loader_loads[local] -> DQ total 2, failed 0, while 3 rows were loaded. (b) Any environment: when lake.<db>.orders is missing, DQ falls back to spark_catalog.<db>.orders instead of TABLE_NOT_FOUND (test_missing_source_is_not_replaced_by_a_same_named_table_in_another_catalog[qa/local]). (c) namespace [a, b]: DQ checks `b`.`orders` (test_multi_level_namespace_is_not_truncated_to_its_last_part[no_catalog/lake_catalog]). All session-catalog spellings resolve correctly (10 passing spelling tests).",
+   "root_cause": "The lookup tries a list of candidates and reads the first one that exists. In 'local' it tries `<ns>.<name>` in the current catalog first. In every environment the last two parts (namespace.name) are added as fallbacks. Identifiers with more than 3 parts lose everything but their last 2 parts. The loader always reads exactly Address.table_identifier.",
+   "data_integrity_impact": "A PRE_LOAD gate evaluated on the wrong table lets bad source rows load with RunResult COMPLETED (shown: a NULL id loaded). Results can also describe a table that is never loaded.",
+   "expected_per": "CONFIGURATION.md 'source and target': catalog, namespace (list of parts) and name identify the table; data_quality_checks run on the feed's source/target; [DEFAULT] environment is 'Free text' (no documented effect on DQ)",
+   "suggested_fix": "Resolve only Address.table_identifier (the manager's full_table_path). Raise TABLE_NOT_FOUND when it does not exist. Remove the 'local' special case, or document it.",
+   "test_ids": "tests/qa/dq/test_qa_dq_manager_api.py::test_pre_load_check_counts_the_rows_the_loader_loads[local]; ::test_pre_load_check_on_the_feed_source_stops_a_bad_load[local]; ::test_missing_source_is_not_replaced_by_a_same_named_table_in_another_catalog[qa]; [local]; ::test_multi_level_namespace_is_not_truncated_to_its_last_part[no_catalog]; [lake_catalog]"
+  },
+  {
+   "id": "C18",
+   "title": "PRE_LOAD checks are not pinned to the source version the load pins; rows committed in between are loaded unchecked",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "src/handuflow/orchestrator/orchestrator.py (__run_stages); data_quality/base.py (spark.table = latest); load strategies pin V later (full_load.py _read_delta_version)",
+   "reproduction": "tests/qa/dq/test_qa_dq_orchestrator.py::test_rows_committed_after_the_pre_load_checks_are_not_loaded_unchecked[FULL_LOAD|APPEND_LOAD]: monkeypatch LoadManager.dispatch_load so it first commits a NULL-id row to the source, then calls the original. PRE_LOAD null_check passed on V1; the load pins V2; RunResult COMPLETED and the target holds the NULL id.",
+   "root_cause": "DQ reads the latest snapshot at stage 3. Each strategy reads the latest version again at load time. No version is shared between the check and the load.",
+   "data_integrity_impact": "Rows that were never checked (NULL keys, out-of-range values) are loaded while the run reports success. It happens for any writer that commits between the checks and the load, including during earlier waves.",
+   "expected_per": "README 'A failed PRE_LOAD check stops the run before any load'; ARCHITECTURE step 3 'on the sources' (invariant: the checked version is the loaded version)",
+   "suggested_fix": "Pin each feed's source version once before PRE_LOAD. Run the checks with versionAsOf=V and pass V into the load manifest so the strategy uses it; or re-run the PRE_LOAD checks on the pinned V inside the strategy before staging.",
+   "test_ids": "tests/qa/dq/test_qa_dq_orchestrator.py::test_rows_committed_after_the_pre_load_checks_are_not_loaded_unchecked[FULL_LOAD]; [APPEND_LOAD]"
+  },
+  {
+   "id": "C19",
+   "title": "not_blank_check trims only U+0020; tab, newline, CR, VT, FF, NBSP, ideographic and other Unicode spaces pass",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "src/handuflow/data_quality/checks/not_blank_check.py:26",
+   "reproduction": "test_not_blank_check_fails_ascii_whitespace_only_values: 6 whitespace-only values out of 10 -> failed 0, is_passed True (expected 6, False). test_not_blank_check_fails_unicode_whitespace_only_values: 5 of 8 -> failed 0, is_passed True.",
+   "root_cause": "F.trim(col) == '' removes only ASCII space characters (Spark trim).",
+   "data_integrity_impact": "Blank values from CSV/Excel/CJK sources (tabs, newlines, NBSP) pass a PRE_LOAD not_blank_check and are loaded.",
+   "expected_per": "README: not_blank_check fails 'the column is empty or only whitespace (NULLs are left to null_check)'",
+   "suggested_fix": "Count col.rlike('(?U)^\\\\s*$') (or regexp_replace of Unicode White_Space) and keep NULLs excluded.",
+   "test_ids": "tests/qa/dq/test_qa_dq_column_checks.py::test_not_blank_check_fails_ascii_whitespace_only_values; ::test_not_blank_check_fails_unicode_whitespace_only_values"
+  },
+  {
+   "id": "C20",
+   "title": "range_check with spark_timestamp_format on native TIMESTAMP/TIMESTAMP_NTZ (and DATE with a time format) parses cast(col AS STRING) and gives false failures",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "src/handuflow/data_quality/checks/range_check.py:68",
+   "reproduction": "TIMESTAMP and TIMESTAMP_NTZ with 'yyyy-MM-dd' bounds and format: 5 of 6 fail, expected 2. TIMESTAMP with fractional seconds and format 'yyyy-MM-dd HH:mm:ss': 2 of 4 fail, expected 0. DATE with format 'yyyy-MM-dd HH:mm:ss': 2 of 3 fail, expected 0. A DATE column with a 'yyyy-MM-dd' format works (passing test). Without a format (allowed only through the API, since validation demands HF-VALIDATION-091), native comparison gives the right answer (passing test).",
+   "root_cause": "try_to_timestamp(cast(col as string), format) on a native temporal column. The text form carries a time part and fractional seconds that the format does not match, so the result is NULL, which counts as failed. Validation makes the format mandatory for ISO bounds, so there is no correct path for such columns.",
+   "data_integrity_impact": "False failures block PRE_LOAD (loads never run) or fail POST_LOAD. Users who raise thresholds to get past them hide real violations.",
+   "expected_per": "CONFIGURATION.md range_check: from_inc, to_exc and, 'for timestamps, spark_timestamp_format'; README: fails rows outside [from_inc, to_exc)",
+   "suggested_fix": "When the column is DateType/TimestampType/TimestampNTZType, compare it directly (cast to timestamp) with the parsed bounds. Parse with the format only for STRING columns.",
+   "test_ids": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_native_timestamp_column_with_date_format; ::test_range_check_native_timestamp_ntz_column_with_date_format; ::test_range_check_native_timestamp_fractional_seconds_with_datetime_format; ::test_range_check_native_date_column_with_datetime_format"
+  },
+  {
+   "id": "C14",
+   "title": "DataQualityManager.run() silently returns [] for an unknown run_type",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": "src/handuflow/data_quality/manager.py:318-326",
+   "reproduction": "A feed with a failing PRE_LOAD null_check: run('PRE_LOAD') returns the failing result; run('pre_load'), run('PRE-LOAD') and run('BOGUS') each return [].",
+   "root_cause": "Exact string comparison feed.run_type != run_type, with no validation of the argument. __load_checks itself uses strip().upper() for the table lookup, so the two are inconsistent.",
+   "data_integrity_impact": "A caller using the public API with a mistyped run type treats 'no failed results' as success and loads unchecked data. Orchestrator always passes valid values, so it is not affected.",
+   "expected_per": "API_REFERENCE: run(run_type) runs the groups of 'the given run_type (PRE_LOAD or POST_LOAD)' (invariant: an invalid value must not read as 'nothing failed')",
+   "suggested_fix": "Raise ValueError/DataQualityError for run_type not in {PRE_LOAD, POST_LOAD} (or normalise with strip().upper() and then validate).",
+   "test_ids": "tests/qa/dq/test_qa_dq_manager_api.py::test_unknown_run_type_is_not_reported_as_no_failures[pre_load]; [PRE-LOAD]; [BOGUS]"
+  },
+  {
+   "id": "C21",
+   "title": "Every check passes on an empty dataset; an emptied source empties a FULL_LOAD target with DQ green",
+   "status": "refuted",
+   "severity": "P3",
+   "component": "src/handuflow/data_quality/base.py _build_result; docs",
+   "reproduction": "test_every_check_passes_on_an_empty_dataset (all 6 check kinds: 0/0/0, passed); test_custom_check_with_both_queries_empty_passes; test_emptied_source_passes_pre_load_and_full_load_empties_the_target (COMPLETED, target empty in an overwrite commit). All pass.",
+   "root_cause": "This follows the documented rule: with no rows there are no failing rows. The empty-full/non-empty-fail case of custom_check is C15.",
+   "data_integrity_impact": "None beyond the documented semantics: FULL_LOAD mirrors the source. A doc gap remains: the docs do not say that an empty dataset passes, or that no check can detect a truncated source.",
+   "expected_per": "README 'without [a threshold], any failing row fails the check'; load-types.md FULL_LOAD replaces the target with the source snapshot",
+   "suggested_fix": "Document that empty datasets pass; optionally add a min_rows / row-count check.",
+   "test_ids": "tests/qa/dq/test_qa_dq_threshold.py::test_every_check_passes_on_an_empty_dataset; tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_with_both_queries_empty_passes; tests/qa/dq/test_qa_dq_orchestrator.py::test_emptied_source_passes_pre_load_and_full_load_empties_the_target"
+  },
+  {
+   "id": "C22",
+   "title": "NULL/NaN semantics of duplicate_check, range_check and null_check are undocumented",
+   "status": "partially_reproduced",
+   "severity": "P3",
+   "component": "docs (README/CONFIGURATION data quality sections); checks/*.py",
+   "reproduction": "Passing tests pin the behaviour: null_check counts only SQL NULL (NaN is a value); duplicate_check ignores NULLs, treats NaN = NaN and -0.0 = 0.0 as duplicates, and counts every copy; range_check leaves NULL uncounted and fails NaN and +-inf.",
+   "root_cause": "The behaviour is consistent with the README wording, so the 'differs from README' part is refuted. The NULL and NaN rules are not written down anywhere, so the 'undocumented' part is confirmed.",
+   "data_integrity_impact": "No code defect. Users may assume duplicate_check alone catches several NULL keys, but it needs null_check too (the README example pairs them).",
+   "expected_per": "README 'Data quality checks' table (wording only)",
+   "suggested_fix": "Document the NULL/NaN rules per check.",
+   "test_ids": "tests/qa/dq/test_qa_dq_column_checks.py::test_null_check_counts_sql_nulls_only; ::test_duplicate_check_counts_every_copy_and_ignores_nulls; ::test_duplicate_check_uses_sql_equality_for_nan_and_signed_zero; tests/qa/dq/test_qa_dq_range_check.py::test_range_check_numeric_bounds_null_nan_and_infinity"
+  },
+  {
+   "id": "NEW-dq-1",
+   "title": "range_check with numeric bounds on a STRING column holding non-numeric text aborts with a raw Spark NumberFormatException",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": "src/handuflow/data_quality/checks/range_check.py:91-92",
+   "reproduction": "STRING column values '5', 'abc', '50', NULL; range_check from_inc 0, to_exc 10 (validation accepts it); DataQualityManager.run raises pyspark NumberFormatException [CAST_INVALID_INPUT] (ANSI on). Test: test_range_check_numeric_bounds_on_text_values_report_failing_rows.",
+   "root_cause": "The numeric path compares col >= lit(int) under ANSI implicit casting, outside any error handling. The timestamp path uses try_to_timestamp so bad data becomes failed rows; the numeric path has no equivalent.",
+   "data_integrity_impact": "No wrong data is loaded (the run aborts before loading). But a data problem surfaces as a raw non-handu-flow exception instead of a failed check (RunResult PRE_LOAD_CHECKS) or a DataQualityError, which breaks the documented error contract.",
+   "expected_per": "README range_check fails rows outside [from_inc, to_exc); API_REFERENCE: data quality failures are returned as RunResult(success=False), DataQualityError for check problems",
+   "suggested_fix": "Compare try_cast(col AS DOUBLE/DECIMAL) for non-numeric columns and count non-NULL values that do not cast as failing; or catch the execution error and raise DataQualityError CHECK_EXECUTION_FAILED.",
+   "test_ids": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_numeric_bounds_on_text_values_report_failing_rows"
+  },
+  {
+   "id": "NEW-dq-2",
+   "title": "custom_check reports negative passed_rows/pass_pct and fail_pct > 100 when the fail query is not a subset of the full query",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": "src/handuflow/data_quality/base.py _build_result (passed_rows = total - failed)",
+   "reproduction": "Full query returns 2 rows, fail query returns 3: CheckResult passed_rows=-1, pass_pct=-50.0, fail_pct=150.0 (is_passed False). Test: test_custom_check_counts_stay_consistent_when_failures_exceed_the_full_dataset.",
+   "root_cause": "Nothing checks that failed_rows <= total_rows for custom_check.",
+   "data_integrity_impact": "Reporting only (the check correctly fails). Nonsensical counts reach the logs and the CheckResult consumers.",
+   "expected_per": "Invariant, not stated in docs: counts describe rows (non-negative, percentages within 0..100)",
+   "suggested_fix": "Raise INVALID_CHECK_CONFIGURATION when failed_rows > total_rows (or clamp and log a warning).",
+   "test_ids": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_counts_stay_consistent_when_failures_exceed_the_full_dataset"
+  },
+  {
+   "id": "NEW-dq-3",
+   "title": "custom_check SQL that fails during execution escapes as a raw Spark exception instead of SQL_QUERY_ERROR",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": "src/handuflow/data_quality/checks/custom_check.py:11-14 (count() outside the try in base.py)",
+   "reproduction": "Fail query 'SELECT * FROM src WHERE CAST(code AS INT) > 5' with a code 'x9': spark.sql analyses it, then count() raises NumberFormatException, which escapes DataQualityManager.run. Test: test_custom_check_query_failing_at_execution_raises_a_data_quality_error.",
+   "root_cause": "Only spark.sql() (analysis) is wrapped into SQL_QUERY_ERROR; the action that runs the query is not.",
+   "data_integrity_impact": "No data impact (the run aborts before loading). The error is not a HanduflowError, so callers that catch handu-flow errors, and the documented error codes, miss it.",
+   "expected_per": "ERROR_CODES HF-DATA-QUALITY-012 'Failed to execute the SQL query for the data quality check' / -013 CHECK_EXECUTION_FAILED; API_REFERENCE DataQualityError for check problems",
+   "suggested_fix": "Wrap the count() calls in try/except and raise DataQualityError SQL_QUERY_ERROR (or CHECK_EXECUTION_FAILED) with the cause.",
+   "test_ids": "tests/qa/dq/test_qa_dq_custom_check.py::test_custom_check_query_failing_at_execution_raises_a_data_quality_error"
+  },
+  {
+   "id": "NEW-dq-4",
+   "title": "range_check compares DECIMAL columns with float bounds as DOUBLE, misclassifying high-precision values next to a bound",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": "src/handuflow/data_quality/checks/range_check.py:91 (F.lit(float) vs DecimalType coercion)",
+   "reproduction": "DECIMAL(38,18) 0.099999999999999999 against [0.1, 1.0): counted as inside (false pass). 0.999999999999999999: counted as outside (false fail). Test: test_range_check_high_precision_decimal_is_not_compared_as_double -> {'rng_lo': (0, True), 'rng_hi': (1, False)}. DECIMAL(10,2) values behave correctly (passing test).",
+   "root_cause": "YAML float bounds become DOUBLE literals; Spark coerces decimal-vs-double comparisons to DOUBLE, which rounds values that have more than about 16 significant digits onto the bound.",
+   "data_integrity_impact": "A value below from_inc can pass the check and load (false pass); a valid value can be rejected. Only for high-precision decimals close to a bound.",
+   "expected_per": "README range_check fails rows outside [from_inc, to_exc)",
+   "suggested_fix": "For DecimalType columns build the bounds as Decimal(str(bound)) literals cast to a sufficiently wide decimal type, and compare in decimal.",
+   "test_ids": "tests/qa/dq/test_qa_dq_range_check.py::test_range_check_high_precision_decimal_is_not_compared_as_double"
+  }
+ ],
+ "untestable": [
+  {
+   "scenario": "C17 multi-level namespaces in a catalog that really supports them (Iceberg REST/Hadoop, Unity Catalog) and a loader that reads such a source successfully",
+   "reason": "No such catalog is available offline. spark_catalog and Spark's JDBC catalog both reject nested namespaces, so the loader cannot read the 3-part namespace and the DQ side can only be shown against a decoy (that test fails as a defect).",
+   "alternative": "Run tests/qa/dq/test_qa_dq_manager_api.py::test_multi_level_namespace_is_not_truncated_to_its_last_part on Databricks/Unity Catalog or with iceberg-spark-runtime plus a Hadoop catalog jar (needs network to fetch). Also assert that the FULL_LOAD of the same feed reads the 3-part table."
+  },
+  {
+   "scenario": "C17 with a second Delta catalog and the change-feed load types (APPEND_LOAD/INCREMENTAL_CDC/SCD_TYPE_2 need delta sources)",
+   "reason": "DeltaCatalog works only as the session catalog here, and the only extra catalog available is JDBC, so the catalog-mismatch Orchestrator scenario is shown with FULL_LOAD from a JDBC source only.",
+   "alternative": "On Unity Catalog, create <cat>.<ns>.orders (Delta, CDF on) and spark_catalog/hive_metastore.<ns>.orders; repeat test_pre_load_check_on_the_feed_source_stops_a_bad_load[local] with INCREMENTAL_CDC."
+  },
+  {
+   "scenario": "C18 with a truly concurrent writer process instead of a monkeypatched interleaving",
+   "reason": "Not needed for a deterministic reproduction: the exact interleaving (commit between the PRE_LOAD stage and LoadManager.dispatch_load) is created with monkeypatch, as the rules prescribe. A separate process would only add timing nondeterminism.",
+   "alternative": "Start a child python -c process with its own Spark session on the same warehouse that waits on a file flag written by a dispatch_load wrapper, then commits. This needs a shared metastore (not the default Derby) for two JVMs."
+  }
+ ]
+}

@@ -1,0 +1,242 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="5" skipped="0" tests="19" time="534.783" timestamp="2026-12-23T06:56:44.294021+00:00" hostname="vm"><testcase classname="tests.qa.scd2.test_qa_scd2_keys" name="test_bad_keys_in_the_initial_snapshot_create_no_target" time="64.984" /><testcase classname="tests.qa.scd2.test_qa_scd2_keys" name="test_null_key_part_in_the_change_feed_leaves_the_target_untouched" time="11.917" /><testcase classname="tests.qa.scd2.test_qa_scd2_keys" name="test_duplicate_key_in_one_commit_is_refused" time="11.067" /><testcase classname="tests.qa.scd2.test_qa_scd2_keys" name="test_transient_duplicate_keys_between_loads_do_not_delete_live_keys" time="19.741"><failure message="AssertionError: current rows [] != source snapshot at V [(1, 'a'), (2, 'c')]; key 1 history [('a', True)]&#10;assert [] == [(1, 'a'), (2, 'c')]&#10;  &#10;  Right contains 2 more items, first extra item: (1, 'a')&#10;  Use -v to get more diff">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7fc083894980&gt;, tag='7109ee6bf6', logger=&lt;Logger HFQA7109ee6bf6 (WARNING)&gt;)
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7fc080c93460&gt;
+
+    def test_transient_duplicate_keys_between_loads_do_not_delete_live_keys(
+        world: World, monkeypatch: pytest.MonkeyPatch
+    ) -&gt; None:
+        """QA-DEFECT C25 (SCD_TYPE_2 manifestation).
+    
+        docs/load-types.md "SCD_TYPE_2": "These rules hold after every load: ... The current
+        rows' business columns hold exactly the source snapshot at V, without the keys
+        deleted at the source." The docs refuse a key twice only "in an initial-load
+        snapshot, or twice in one source commit", so these commits are accepted.
+    
+        Between two loads, and never twice in one commit:
+        - commit 1 inserts a second row for key 1, commit 2 deletes that extra row;
+        - commit 3 renames key 3 to 2 (key 2 now has two rows), commit 4 deletes the
+          original key-2 row.
+        The snapshot at V has unique keys {1: 'a', 2: 'c'}, and key 1 never changed. The
+        target's current rows must equal it: key 1 unchanged, key 2 a new version 'c',
+        key 3 closed as deleted.
+        """
+    
+        h = Scd2Harness(world, monkeypatch)
+        src = world.create_source(SCHEMA, [(1, "a"), (2, "b"), (3, "c")])
+        assert_clean(h.load(expect_mode="INITIAL"), "initial")
+    
+        world.insert(SCHEMA, [(1, "dup")])
+        world.sql(f"DELETE FROM {src} WHERE name = 'dup'")
+        world.sql(f"UPDATE {src} SET id = 2 WHERE id = 3")
+        world.sql(f"DELETE FROM {src} WHERE name = 'b'")
+        pinned = latest_version(world.spark, src)
+        assert sorted((r["id"], r["name"]) for r in snapshot(world.spark, src, pinned)) == [
+            (1, "a"),
+            (2, "c"),
+        ]
+    
+        h.run()
+        rows = h.target_rows()
+        current = sorted((r["id"], r["name"]) for r in rows if r[IS_CURRENT])
+&gt;       assert current == [(1, "a"), (2, "c")], (
+            f"current rows {current} != source snapshot at V {[(1, 'a'), (2, 'c')]}; "
+            f"key 1 history {[(r['name'], r['__x_is_deleted']) for r in versions_of(rows, id=1)]}"
+        )
+E       AssertionError: current rows [] != source snapshot at V [(1, 'a'), (2, 'c')]; key 1 history [('a', True)]
+E       assert [] == [(1, 'a'), (2, 'c')]
+E         
+E         Right contains 2 more items, first extra item: (1, 'a')
+E         Use -v to get more diff
+
+tests/qa/scd2/test_qa_scd2_keys.py:139: AssertionError</failure></testcase><testcase classname="tests.qa.scd2.test_qa_scd2_lifecycle" name="test_scd2_history_over_five_loads_with_adversarial_changes" time="38.249" /><testcase classname="tests.qa.scd2.test_qa_scd2_lifecycle" name="test_scd2_composite_key_history" time="19.385" /><testcase classname="tests.qa.scd2.test_qa_scd2_process_death" name="test_driver_death_after_the_merge_commit_then_rerun" time="144.414" /><testcase classname="tests.qa.scd2.test_qa_scd2_recovery" name="test_failures_before_the_merge_commit_change_nothing_and_rerun_loads" time="28.650" /><testcase classname="tests.qa.scd2.test_qa_scd2_recovery" name="test_rerun_after_crash_between_merge_and_progress_reports_no_changes" time="28.507"><failure message="AssertionError: re-run (inserted, updated, deleted, written) = (0, 1, 0, 1); its MERGE changed nothing (target commits of the re-run: ['SET TBLPROPERTIES'])&#10;assert (0, 1, 0, 1) == (0, 0, 0, 0)&#10;  &#10;  At index 1 diff: 1 != 0&#10;  Use -v to get more diff">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7fc083894980&gt;, tag='07610be6e5', logger=&lt;Logger HFQA07610be6e5 (WARNING)&gt;)
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7fc080ccae40&gt;
+
+    def test_rerun_after_crash_between_merge_and_progress_reports_no_changes(
+        world: World, monkeypatch: pytest.MonkeyPatch
+    ) -&gt; None:
+        """QA-DEFECT C33.
+    
+        docs/load-types.md "Re-runs" (deletes of keys without a current row do nothing) and
+        "LoadResult": "records_inserted, records_updated, records_deleted: What the target
+        commit did. For SCD_TYPE_2, records_updated counts versions closed because their key
+        changed, and records_deleted versions closed because their key was deleted";
+        "records_written: Rows written to the target: inserted plus updated".
+    
+        The range holds only DELETE id=3. Attempt 1 commits its MERGE (key 3 closed as
+        deleted) and stops in progress recording. The re-run applies the same range: its
+        MERGE changes nothing, so the history must stay identical and the LoadResult must
+        report 0 inserted, 0 updated, 0 deleted, 0 written.
+        """
+    
+        h = Scd2Harness(world, monkeypatch)
+        src = world.create_source(SCHEMA, ROWS)
+        assert_clean(h.load(expect_mode="INITIAL"), "initial")
+        world.sql(f"DELETE FROM {src} WHERE id = 3")
+    
+        wrap_once(monkeypatch, SCDType2Strategy, "_record_progress", before=_boom)
+        crashed = h.failed_load()
+        assert crashed.operations == ["MERGE"], crashed.operations
+        assert crashed.counts is not None and crashed.counts.deleted == 1
+        assert_clean(crashed, "attempt that stopped before recording progress")
+    
+        rerun = h.load(expect_mode="INCREMENTAL")
+        # The data is right (no new history, progress recorded) ...
+        data_problems = [p for p in rerun.problems if not p.startswith("LoadResult")]
+        assert not data_problems, data_problems
+        assert multiset_diff(crashed.rows, rerun.rows, list(crashed.rows[0])) is None
+        # ... but the counts must describe this run's (empty) change, too.
+        result = rerun.result
+        counts = (
+            result.records_inserted,
+            result.records_updated,
+            result.records_deleted,
+            result.records_written,
+        )
+&gt;       assert counts == (0, 0, 0, 0), (
+            f"re-run (inserted, updated, deleted, written) = {counts}; its MERGE changed "
+            f"nothing (target commits of the re-run: {rerun.operations})"
+        )
+E       AssertionError: re-run (inserted, updated, deleted, written) = (0, 1, 0, 1); its MERGE changed nothing (target commits of the re-run: ['SET TBLPROPERTIES'])
+E       assert (0, 1, 0, 1) == (0, 0, 0, 0)
+E         
+E         At index 1 diff: 1 != 0
+E         Use -v to get more diff
+
+tests/qa/scd2/test_qa_scd2_recovery.py:111: AssertionError</failure></testcase><testcase classname="tests.qa.scd2.test_qa_scd2_recovery" name="test_rerun_after_crash_inside_merge_with_further_source_commits" time="27.568" /><testcase classname="tests.qa.scd2.test_qa_scd2_recovery" name="test_counts_are_right_when_delta_auto_compaction_runs" time="17.499"><failure message="AssertionError: counts (0, -1, 1, -1); target commits ['MERGE', 'OPTIMIZE', 'SET TBLPROPERTIES']&#10;assert (0, -1, 1, -1) == (3, 1, 1, 4)&#10;  &#10;  At index 0 diff: 0 != 3&#10;  Use -v to get more diff">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7fc083894980&gt;, tag='51e45bc32a', logger=&lt;Logger HFQA51e45bc32a (WARNING)&gt;)
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7fc080b91710&gt;
+
+    def test_counts_are_right_when_delta_auto_compaction_runs(
+        world: World, monkeypatch: pytest.MonkeyPatch
+    ) -&gt; None:
+        """QA-DEFECT C33 (auto-compaction variant).
+    
+        docs/load-types.md "LoadResult": the counts are "What the target commit did". Delta
+        auto compaction (session setting spark.databricks.delta.autoCompact.enabled) adds
+        its own OPTIMIZE commit right after a write that leaves small files. The LoadResult
+        must still report the MERGE's effect: key 1 updated, key 2 deleted, keys 5 and 7
+        inserted -&gt; inserted 3, updated 1, deleted 1, written 4.
+    
+        Precondition (checked): the target history shows an automatic OPTIMIZE right after
+        the MERGE. Two shuffle partitions without AQE coalescing make the MERGE write
+        several small files.
+        """
+    
+        conf = SparkConfMapping(world.spark)
+        h = Scd2Harness(world, monkeypatch)
+        src = world.create_source(SCHEMA, ROWS)
+        assert_clean(h.load(expect_mode="INITIAL"), "initial")
+        world.sql(f"UPDATE {src} SET name = 'A' WHERE id = 1")
+        world.sql(f"DELETE FROM {src} WHERE id = 2")
+        world.insert(SCHEMA, [(5, "e"), (7, "g")])
+    
+        monkeypatch.setitem(conf, "spark.sql.shuffle.partitions", "2")
+        monkeypatch.setitem(conf, "spark.sql.adaptive.coalescePartitions.enabled", "false")
+        monkeypatch.setitem(conf, "spark.databricks.delta.autoCompact.enabled", "true")
+        monkeypatch.setitem(conf, "spark.databricks.delta.autoCompact.minNumFiles", "2")
+        second = h.load(expect_mode="INCREMENTAL")
+        data_ops = [op for op in second.operations if not op.startswith("VACUUM")]
+        assert data_ops[:2] == ["MERGE", "OPTIMIZE"], f"precondition: {second.operations}"
+        result = second.result
+        counts = (
+            result.records_inserted,
+            result.records_updated,
+            result.records_deleted,
+            result.records_written,
+        )
+&gt;       assert counts == (3, 1, 1, 4), f"counts {counts}; target commits {second.operations}"
+E       AssertionError: counts (0, -1, 1, -1); target commits ['MERGE', 'OPTIMIZE', 'SET TBLPROPERTIES']
+E       assert (0, -1, 1, -1) == (3, 1, 1, 4)
+E         
+E         At index 0 diff: 0 != 3
+E         Use -v to get more diff
+
+tests/qa/scd2/test_qa_scd2_recovery.py:199: AssertionError</failure></testcase><testcase classname="tests.qa.scd2.test_qa_scd2_restore" name="test_restore_in_the_range_is_loaded_by_snapshot_comparison" time="26.408" /><testcase classname="tests.qa.scd2.test_qa_scd2_restore" name="test_restore_after_an_interrupted_load_keeps_target_equal_to_source" time="23.857"><failure message="AssertionError: current rows [(1, 'A'), (2, 'b'), (3, 'c')] != source snapshot at V [(1, 'a'), (2, 'b'), (3, 'c')]&#10;assert [(1, 'A'), (2, 'b'), (3, 'c')] == [(1, 'a'), (2, 'b'), (3, 'c')]&#10;  &#10;  At index 0 diff: (1, 'A') != (1, 'a')&#10;  Use -v to get more diff">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7fc083894980&gt;, tag='7177a78d13', logger=&lt;Logger HFQA7177a78d13 (WARNING)&gt;)
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7fc080ecb930&gt;
+
+    def test_restore_after_an_interrupted_load_keeps_target_equal_to_source(
+        world: World, monkeypatch: pytest.MonkeyPatch
+    ) -&gt; None:
+        """QA-DEFECT C24 (SCD_TYPE_2 manifestation).
+    
+        docs/load-types.md "SCD_TYPE_2": "These rules hold after every load: ... The current
+        rows' business columns hold exactly the source snapshot at V". "Re-runs": a load
+        that stopped after writing the target is re-run over the same range, and "none of
+        the load types duplicates or loses data". "When the change feed cannot be trusted":
+        the RESTORE case is the one where "a system restore rolled it back".
+    
+        Load 2's MERGE commits key 1 = 'A' and the run stops before recording progress
+        (sourceVersion stays L). The source is then restored to L. The re-run sees a
+        RESTORE in L+1..V and compares the snapshots at L and V, which are equal, but the
+        target's current key 1 is 'A' while the source has 'a'. After the re-run the
+        current rows must equal the source snapshot at V.
+        """
+    
+        h = Scd2Harness(world, monkeypatch)
+        src = world.create_source(SCHEMA, ROWS)
+        first = h.load(expect_mode="INITIAL")
+        assert_clean(first, "load 1")
+        world.sql(f"UPDATE {src} SET name = 'A' WHERE id = 1")
+        wrap_once(monkeypatch, SCDType2Strategy, "_record_progress", before=_boom)
+        crashed = h.failed_load()
+        assert crashed.operations == ["MERGE"], crashed.operations
+    
+        world.sql(f"RESTORE TABLE {src} TO VERSION AS OF {first.pinned}")
+        pinned = latest_version(world.spark, src)
+        h.run()
+        current = sorted((r["id"], r["name"]) for r in h.target_rows() if r[IS_CURRENT])
+        expected = sorted((r["id"], r["name"]) for r in snapshot(world.spark, src, pinned))
+&gt;       assert current == expected, f"current rows {current} != source snapshot at V {expected}"
+E       AssertionError: current rows [(1, 'A'), (2, 'b'), (3, 'c')] != source snapshot at V [(1, 'a'), (2, 'b'), (3, 'c')]
+E       assert [(1, 'A'), (2, 'b'), (3, 'c')] == [(1, 'a'), (2, 'b'), (3, 'c')]
+E         
+E         At index 0 diff: (1, 'A') != (1, 'a')
+E         Use -v to get more diff
+
+tests/qa/scd2/test_qa_scd2_restore.py:96: AssertionError</failure></testcase><testcase classname="tests.qa.scd2.test_qa_scd2_schema" name="test_added_null_column_and_reorder_create_no_versions" time="13.431" /><testcase classname="tests.qa.scd2.test_qa_scd2_schema" name="test_removed_column_stays_in_target_with_nulls" time="11.464" /><testcase classname="tests.qa.scd2.test_qa_scd2_schema" name="test_type_change_fails_before_the_target_is_written" time="5.853" /><testcase classname="tests.qa.scd2.test_qa_scd2_schema" name="test_column_removed_by_an_overwrite_stays_in_target_with_nulls" time="11.008" /><testcase classname="tests.qa.scd2.test_qa_scd2_time_and_concurrency" name="test_load_time_behind_the_current_versions_never_breaks_the_intervals" time="10.601"><failure message="AssertionError: skewed clock broke the SCD2 intervals:&#10;    (1,): valid_to 2026-12-23 06:05:08.987180+00:00 before valid_from 2026-12-23 07:05:08.987180+00:00&#10;    (1,): version from 2026-12-23 06:05:08.987180+00:00 is open but not last&#10;    (1,): last version is closed but not deleted&#10;    (2,): valid_to 2026-12-23 06:05:08.987180+00:00 before valid_from 2026-12-23 07:05:08.987180+00:00&#10;[+1 more line; full report in element text]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7fc083894980&gt;, tag='ced085986e', logger=&lt;Logger HFQAced085986e (WARNING)&gt;)
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7fc080c10910&gt;
+
+    def test_load_time_behind_the_current_versions_never_breaks_the_intervals(
+        world: World, monkeypatch: pytest.MonkeyPatch
+    ) -&gt; None:
+        """QA-DEFECT C34.
+    
+        docs/load-types.md "SCD_TYPE_2": "These rules hold after every load: ... A key's
+        versions never overlap in time. Each closed version ends exactly when the next
+        version of that key starts". "__x_valid_from: When this version became current
+        (load time)". The load time is the driver's wall clock (``load_timestamp``).
+    
+        A later load runs on a driver whose clock is one hour behind the clock of the load
+        that wrote the current versions (another host, an NTP step, a VM resume). The
+        load must either be refused before anything is written, or keep every key's
+        versions ordered: no valid_to before its valid_from, no overlapping versions.
+        """
+    
+        h = Scd2Harness(world, monkeypatch)
+        src = world.create_source(SCHEMA, ROWS)
+        first = h.load(expect_mode="INITIAL")
+        assert_clean(first, "initial")
+        assert first.load_time is not None
+        world.sql(f"UPDATE {src} SET name = 'A' WHERE id = 1")
+        world.sql(f"DELETE FROM {src} WHERE id = 2")
+    
+        before_rows, before_version = h.target_rows(), h.target_version()
+        h.next_load_time = first.load_time - dt.timedelta(hours=1)
+        error: HanduflowError | None = None
+        try:
+            h.run()
+        except HanduflowError as caught:  # a refusal is an acceptable outcome
+            error = caught
+        rows = h.target_rows()
+        if error is not None:
+            assert h.target_version() == before_version, "refused load wrote the target"
+            assert multiset_diff(before_rows, rows, list(before_rows[0])) is None
+        else:
+            problems = scd2_violations(rows, h.key)
+&gt;           assert not problems, "skewed clock broke the SCD2 intervals:\n  " + "\n  ".join(problems)
+E           AssertionError: skewed clock broke the SCD2 intervals:
+E               (1,): valid_to 2026-12-23 06:05:08.987180+00:00 before valid_from 2026-12-23 07:05:08.987180+00:00
+E               (1,): version from 2026-12-23 06:05:08.987180+00:00 is open but not last
+E               (1,): last version is closed but not deleted
+E               (2,): valid_to 2026-12-23 06:05:08.987180+00:00 before valid_from 2026-12-23 07:05:08.987180+00:00
+E           assert not ['(1,): valid_to 2026-12-23 06:05:08.987180+00:00 before valid_from 2026-12-23 07:05:08.987180+00:00', '(1,): version ...but not deleted', '(2,): valid_to 2026-12-23 06:05:08.987180+00:00 before valid_from 2026-12-23 07:05:08.987180+00:00']
+
+tests/qa/scd2/test_qa_scd2_time_and_concurrency.py:67: AssertionError</failure></testcase><testcase classname="tests.qa.scd2.test_qa_scd2_time_and_concurrency" name="test_consecutive_loads_in_quick_succession_and_a_source_commit_during_the_load" time="20.081" /></testsuite></testsuites>

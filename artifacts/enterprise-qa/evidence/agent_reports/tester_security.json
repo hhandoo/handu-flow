@@ -1,0 +1,685 @@
+{
+ "area": "security",
+ "summary": "I wrote 56 tests in 10 files under /home/user/handuflow/tests/qa/security, plus a helper module (hf_qa_security_helpers.py) and a conftest that speeds up VACUUM file listing. Final complete run of the folder: 22 passed, 34 failed, 0 skipped, 0 errors (junit: /home/user/handuflow/artifacts/enterprise-qa/evidence/security/junit.xml). Every failure is an intended QA-DEFECT test that asserts the correct behaviour.\n\nAll 8 candidates reproduced: C10, C16, C47, C59, C60, C61, C62, C63. I also found 3 new defects: NEW-security-1 (log_directory_name '../' writes logs outside the project), NEW-security-2 (log_file_name '../' writes the log outside its dated folder) and NEW-security-3 (a target name ending in a SQL comment lets two feeds write the same table, getting past the validation that should stop this).\n\nThe worst findings:\n- (a) A backtick plus '--' in a name or in config.ini table_prefix rewrites the SQL text. Spark also ignores a trailing comment in identifiers passed to the DataFrame API (spark.table / saveAsTable). So a staging prefix dropped and rewrote an unrelated table, and a second feed overwrote another feed's target.\n- (b) A DROP, DELETE or INSERT placed in custom_selection or custom_check runs eagerly. A FULL_LOAD target is then overwritten with the statement's result: 0 rows from a DROP, or a num_affected_rows row from a DELETE. A custom_check whose query is a DROP passes and the run reports COMPLETED.\n- (c) OPTIMIZE WHERE / ZORDER values are pasted into the SQL, so a value can widen the predicate to every partition or comment out the rest of the statement.\n- (d) The log purge follows symlinks and deletes files outside the log tree. A symlinked day folder makes every run fail with HF-CONFIGURATION-003. A log_directory_name of '../x' purges another folder outside the project before validation runs.\n- (e) Every log write goes through the shared, predictable <tmp>/handuflow directory. With umask 022 the temp copies are 0644 in a 0755 directory, so a private project's log can be read by other local users. A directory pre-created by another uid is used as-is. If that path is a file, the run's log is silently lost.\n- (f) A sql_file can be any absolute path, or a relative path ('../', or a symlink inside the project) outside the project. Validation never checks it. Its contents go into the log file, stdout and the exception (ParseException '== SQL ==').\n- (g) YAML alias amplification: an 820-byte feed became a 1,222,220-character where value (about 1490x). Validation passed and the load manager kept the whole string.\n- (h) SECURITY.md does not name 5 of these capabilities.\n\nRefuted or confirmed safe:\n- Feed YAML is parsed with safe_load everywhere. python/object/apply, object/new, name and module tags are rejected at validation and by the load manager and DQ manager readers, and the payload never ran.\n- DQ range bounds and column names are built with F.lit / F.col and taken literally.\n- Names with a space, ';' or '--' but no backtick fail cleanly with a HanduflowError and leave no side effects.\n- A config.ini key and a Spark conf entry holding a fake secret are not logged at DEBUG, on success or on failure.\n- The documented retention purge of expired day folders works.\n\nStatic checks: `python -m bandit -r src -ll` found no issues (7809 LOC, saved in evidence/security/bandit_ll.txt). bandit misses the f-string DDL/maintenance statements in load_strategy/base.py that these tests show are injectable. I read the existing pip-audit evidence and did not re-run it: 18 runtime dependencies, 0 vulnerabilities. Evidence files are in /home/user/handuflow/artifacts/enterprise-qa/evidence/security/ (c60_modes.json, c62_alias_amplification.json, static_review.json, final_run_summary.txt).\n\nMemory notes: none used beyond the index, and nothing new to save.",
+ "final_counts": {
+  "passed": 22,
+  "failed": 34,
+  "skipped": 0,
+  "errors": 0
+ },
+ "junit_path": "/home/user/handuflow/artifacts/enterprise-qa/evidence/security/junit.xml",
+ "harness_problems": "There were no defects in the shared harness. Limitations I worked around:\n- Project hardcodes the config.ini values (table_prefix t_stg__, log_directory_name logs, log level 20). My helper write_project/run_project rewrites config.ini after Project.write().\n- World.context has no storage_path or storage_manager, and its staging layer is fixed. context_with_staging() builds a stand-in context with a custom prefix or suffix.\n- Project.log_text only globs logs/**, so it cannot see logs written elsewhere. I use all_text_under() instead.\n\nOne test bug of my own: the control test test_control_plain_where_value_optimizes_only_that_partition first asserted numAddedFiles == 1. That was wrong because spark.sql.files.maxRecordsPerFile=1 also splits OPTIMIZE's own output. I removed that assertion before the final run.\n\nThe session runs as root, so the permission tests check modes and owners (and use chown to uid 65534) rather than relying on access being denied.",
+ "tests": [
+  {
+   "test_id": "tests/qa/security/test_qa_security_identifiers.py::test_table_identifier_escapes_a_backtick_inside_a_name",
+   "component": "dataclasses/address.py",
+   "scenario": "Address(None,('db',),'a`b').table_identifier",
+   "expected": "`db`.`a``b` (backtick doubled)",
+   "actual": "`db`.`a`b`",
+   "status": "failed",
+   "defect_ids": "C10"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_identifiers.py::test_staging_identifier_escapes_a_backtick_in_prefix_and_suffix",
+   "component": "dataclasses/staging_layer.py",
+   "scenario": "prefix 'p`', suffix '`s'",
+   "expected": "`stg`.`p``ns__t``s`",
+   "actual": "`stg`.`p`ns__t`s`",
+   "status": "failed",
+   "defect_ids": "C10"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_identifiers.py::test_staging_prefix_with_backtick_and_comment_does_not_drop_an_unrelated_table",
+   "component": "load_strategy/base.py _write_staging",
+   "scenario": "FULL_LOAD with staging table_prefix \"victim` --\"; unrelated table stg.victim with 2 rows",
+   "expected": "victim unchanged",
+   "actual": "victim dropped and rewritten with 3 staging rows (v=NULL)",
+   "status": "failed",
+   "defect_ids": "C10"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_identifiers.py::test_target_name_with_comment_cannot_bypass_the_one_writer_per_target_rule",
+   "component": "validation enforce_source_and_target + loaders",
+   "scenario": "f1 -> tgt; f2 (depends_on f1) -> 'tgt` --x'",
+   "expected": "rejected, or tgt equals f1 source snapshot",
+   "actual": "validation passed; f2 overwrote tgt with src_b rows, then failed with ParseException (HF-DISPATCH-002)",
+   "status": "failed",
+   "defect_ids": "C10,NEW-security-3"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_identifiers.py::test_backticked_names_are_normalised_as_documented",
+   "component": "Address / CONFIGURATION.md",
+   "scenario": "target name '`tgt`'",
+   "expected": "loads into tgt (docs: backticks removed)",
+   "actual": "load raised LoadExecutionError (ParseException)",
+   "status": "failed",
+   "defect_ids": "C10"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_identifiers.py::test_names_with_space_semicolon_or_dashes_fail_cleanly_without_side_effects[table-my tgt]",
+   "component": "loaders",
+   "scenario": "target name 'my tgt'",
+   "expected": "HanduflowError, no extra tables",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_identifiers.py::test_names_with_space_semicolon_or_dashes_fail_cleanly_without_side_effects[table-t;DROP]",
+   "component": "loaders",
+   "scenario": "target name 't;DROP'",
+   "expected": "HanduflowError, no side effects",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_identifiers.py::test_names_with_space_semicolon_or_dashes_fail_cleanly_without_side_effects[table-t--x]",
+   "component": "loaders",
+   "scenario": "target name 't--x'",
+   "expected": "HanduflowError, no side effects",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_identifiers.py::test_names_with_space_semicolon_or_dashes_fail_cleanly_without_side_effects[namespace-qa ns;--]",
+   "component": "loaders",
+   "scenario": "target namespace 'qa ns;--'",
+   "expected": "HanduflowError, no side effects",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_optimize.py::test_control_plain_where_value_optimizes_only_that_partition",
+   "component": "load_strategy/base.py _optimize_table",
+   "scenario": "where {country: fr}, one row per file",
+   "expected": "one OPTIMIZE commit removing the 4 fr files; target equals snapshot",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_optimize.py::test_where_value_with_a_quote_optimizes_that_partition",
+   "component": "_optimize_table",
+   "scenario": "where {country: \"Cote d'Ivoire\"}",
+   "expected": "success and partition compacted",
+   "actual": "DataFlowError HF-LOAD-007 OPTIMIZE_FAILED after the target overwrite",
+   "status": "failed",
+   "defect_ids": "C47"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_optimize.py::test_where_entry_cannot_widen_the_optimize_predicate[value closes the quote-where0]",
+   "component": "_optimize_table",
+   "scenario": "where value \"zz' OR '1'='1\"",
+   "expected": "no partition compacted",
+   "actual": "predicate (country = zz) OR (1 = 1); all partitions compacted",
+   "status": "failed",
+   "defect_ids": "C47"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_optimize.py::test_where_entry_cannot_widen_the_optimize_predicate[column closes the backtick-where1]",
+   "component": "_optimize_table",
+   "scenario": "where key \"country` = 'zz' OR `country\"",
+   "expected": "no partition compacted / rejected",
+   "actual": "partition a compacted",
+   "status": "failed",
+   "defect_ids": "C47"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_optimize.py::test_where_value_with_a_backslash_is_compared_literally",
+   "component": "_optimize_table",
+   "scenario": "where value 'C:\\temp'",
+   "expected": "that partition compacted",
+   "actual": "no OPTIMIZE commit ('\\t' read as TAB); success reported",
+   "status": "failed",
+   "defect_ids": "C47"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_optimize.py::test_zorder_column_cannot_comment_out_the_rest_of_the_statement",
+   "component": "_optimize_table",
+   "scenario": "zorder_by ['v`) --']",
+   "expected": "HF-LOAD-007 or rejection; never Z-ordered by another column",
+   "actual": "Z-ordered by v silently",
+   "status": "failed",
+   "defect_ids": "C47"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_custom_sql.py::test_custom_selection_statement_is_not_executed_and_target_is_kept[delete]",
+   "component": "load_strategy/base.py _run_custom_selection",
+   "scenario": "sql_file switched to DELETE FROM victim; source bumped",
+   "expected": "statement refused; victim and target unchanged",
+   "actual": "victim emptied; target overwritten",
+   "status": "failed",
+   "defect_ids": "C16"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_custom_sql.py::test_custom_selection_statement_is_not_executed_and_target_is_kept[insert]",
+   "component": "_run_custom_selection",
+   "scenario": "INSERT INTO victim",
+   "expected": "refused, unchanged",
+   "actual": "row 999 inserted into victim",
+   "status": "failed",
+   "defect_ids": "C16"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_custom_sql.py::test_custom_selection_statement_is_not_executed_and_target_is_kept[drop]",
+   "component": "_run_custom_selection",
+   "scenario": "DROP TABLE victim",
+   "expected": "refused, unchanged",
+   "actual": "victim dropped; the load did not raise",
+   "status": "failed",
+   "defect_ids": "C16"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_custom_sql.py::test_custom_selection_statement_is_not_executed_and_target_is_kept[create-view]",
+   "component": "_run_custom_selection",
+   "scenario": "CREATE OR REPLACE TEMPORARY VIEW",
+   "expected": "refused, target kept",
+   "actual": "target overwritten with 0 rows",
+   "status": "failed",
+   "defect_ids": "C16"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_custom_sql.py::test_custom_check_statement_does_not_modify_data[full-drop]",
+   "component": "data_quality/base.py",
+   "scenario": "sql_query_full_dataset = DROP TABLE victim",
+   "expected": "victim kept; run not successful",
+   "actual": "victim dropped; check passed; run COMPLETED",
+   "status": "failed",
+   "defect_ids": "C16"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_custom_sql.py::test_custom_check_statement_does_not_modify_data[fail-insert]",
+   "component": "data_quality/base.py",
+   "scenario": "sql_query_fail_dataset = INSERT",
+   "expected": "victim unchanged",
+   "actual": "row inserted",
+   "status": "failed",
+   "defect_ids": "C16"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_custom_sql.py::test_custom_check_statement_does_not_modify_data[fail-delete]",
+   "component": "data_quality/base.py",
+   "scenario": "sql_query_fail_dataset = DELETE",
+   "expected": "victim unchanged",
+   "actual": "victim emptied (the run then stopped at PRE_LOAD on the num_affected_rows row)",
+   "status": "failed",
+   "defect_ids": "C16"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_custom_sql.py::test_custom_selection_select_still_loads_the_query_result",
+   "component": "_run_custom_selection",
+   "scenario": "SELECT with a filter",
+   "expected": "target equals the Python-filtered snapshot",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_dq_injection.py::test_range_check_bounds_with_sql_fragments_are_literal[a' OR '1'='1-c]",
+   "component": "checks/range_check.py",
+   "scenario": "string bounds with SQL fragments",
+   "expected": "failed rows equal the Python oracle",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_dq_injection.py::test_range_check_bounds_with_sql_fragments_are_literal[a-c') OR (1=1]",
+   "component": "range_check",
+   "scenario": "bound with ') OR (1=1",
+   "expected": "oracle match",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_dq_injection.py::test_range_check_bounds_with_sql_fragments_are_literal[b-zz`) --]",
+   "component": "range_check",
+   "scenario": "bound with backtick and comment",
+   "expected": "oracle match",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_dq_injection.py::test_check_column_with_sql_fragment_is_reported_as_missing[id` IS NULL OR `id]",
+   "component": "checks/null_check.py",
+   "scenario": "injection in column name",
+   "expected": "HF-DATA-QUALITY-011; source unchanged",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_dq_injection.py::test_check_column_with_sql_fragment_is_reported_as_missing[id) OR (1=1]",
+   "component": "null_check",
+   "scenario": "column 'id) OR (1=1'",
+   "expected": "HF-DATA-QUALITY-011",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_dq_injection.py::test_check_column_with_sql_fragment_is_reported_as_missing[id; DROP TABLE x --]",
+   "component": "null_check",
+   "scenario": "column with ; DROP",
+   "expected": "HF-DATA-QUALITY-011",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_yaml.py::test_python_tags_are_rejected_by_validation_and_never_executed[module]",
+   "component": "validation YAML loading",
+   "scenario": "!!python/module:os in feed_meta.pipeline",
+   "expected": "VALIDATION failure; no side effect",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_yaml.py::test_python_tags_are_rejected_by_validation_and_never_executed[name]",
+   "component": "validation",
+   "scenario": "!!python/name:os.system",
+   "expected": "VALIDATION failure",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_yaml.py::test_python_tags_are_rejected_by_validation_and_never_executed[object-apply]",
+   "component": "validation",
+   "scenario": "!!python/object/apply:os.mkdir [tmp sentinel]",
+   "expected": "sentinel never created",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_yaml.py::test_python_tags_are_rejected_by_validation_and_never_executed[object-new]",
+   "component": "validation",
+   "scenario": "!!python/object/new:pathlib.Path",
+   "expected": "VALIDATION failure",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_yaml.py::test_python_tag_is_not_executed_by_load_manager_or_dq_manager_either",
+   "component": "load_manager.py / data_quality/manager.py",
+   "scenario": "validation bypassed; object/apply tag",
+   "expected": "HanduflowError from both readers; payload never runs",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_yaml.py::test_alias_amplified_where_value_is_rejected_by_validation",
+   "component": "validation enforce_feed_specs / load_manager.py:149",
+   "scenario": "820-byte feed; where value is a 5-level alias chain with fanout 10",
+   "expected": "validation rejects the non-scalar where value",
+   "actual": "validation passed; manifest where value is 1,222,220 chars (about 1490x)",
+   "status": "failed",
+   "defect_ids": "C62"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_paths.py::test_sql_file_contents_are_not_echoed_into_logs_or_errors",
+   "component": "_run_custom_selection / load_dispatcher logging",
+   "scenario": "absolute sql_file outside the project holding a fake secret",
+   "expected": "secret not in the log, stdout or exception",
+   "actual": "leaked into all three",
+   "status": "failed",
+   "defect_ids": "C61"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_paths.py::test_relative_sql_file_cannot_escape_the_project_directory",
+   "component": "_resolve_sql_file / validation",
+   "scenario": "sql_file '../outside.sql'",
+   "expected": "VALIDATION failure, nothing loaded",
+   "actual": "run COMPLETED, file loaded",
+   "status": "failed",
+   "defect_ids": "C61"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_paths.py::test_symlinked_sql_file_inside_the_project_cannot_read_outside_it",
+   "component": "_resolve_sql_file",
+   "scenario": "sql/sel.sql is a symlink to a file outside the project",
+   "expected": "VALIDATION failure",
+   "actual": "symlink followed and loaded",
+   "status": "failed",
+   "defect_ids": "C61"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_paths.py::test_control_relative_sql_file_inside_the_project_loads",
+   "component": "_resolve_sql_file",
+   "scenario": "sql/sel.sql in the project",
+   "expected": "loads exactly the query result",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_paths.py::test_log_directory_name_with_dotdot_does_not_write_outside_the_project",
+   "component": "configurator.py _build_logging_configuration",
+   "scenario": "log_directory_name '../escaped_logs'",
+   "expected": "nothing written outside the project",
+   "actual": "run log written to <tmp>/escaped_logs/YYYY/MM/DD",
+   "status": "failed",
+   "defect_ids": "NEW-security-1"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_paths.py::test_log_file_name_with_dotdot_stays_in_the_dated_log_folder",
+   "component": "logging/standard.py _build_standard_log_path",
+   "scenario": "log_file_name '../../../../escaped'",
+   "expected": "log only in <project>/logs/YYYY/MM/DD",
+   "actual": "log written to <project>/escaped_<run>.log",
+   "status": "failed",
+   "defect_ids": "NEW-security-2"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_log_retention.py::test_documented_purge_removes_expired_day_folders_only",
+   "component": "logging/standard.py purge",
+   "scenario": "expired day folder; non-day folders; today's folder",
+   "expected": "only the expired day folder removed",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_log_retention.py::test_purge_does_not_follow_a_symlinked_year_folder_out_of_the_log_tree",
+   "component": "purge + LocalStorageProvider.delete",
+   "scenario": "logs/2020 symlinked to archive/2020 holding 01/01/keep.txt",
+   "expected": "keep.txt survives",
+   "actual": "archive/2020/01/01 deleted",
+   "status": "failed",
+   "defect_ids": "C59"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_log_retention.py::test_symlinked_expired_day_folder_neither_breaks_the_run_nor_deletes_its_target",
+   "component": "purge",
+   "scenario": "logs/2020/01/02 is a symlink to another folder",
+   "expected": "configure() succeeds; target kept",
+   "actual": "ConfigurationError HF-CONFIGURATION-003 (rmtree on a symlink): every run fails",
+   "status": "failed",
+   "defect_ids": "C59"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_log_retention.py::test_purge_does_not_delete_outside_the_project_before_validation",
+   "component": "configurator purge before validation",
+   "scenario": "log_directory_name '../shared_logs' holding another team's expired day folder",
+   "expected": "the outside file survives",
+   "actual": "deleted; run COMPLETED",
+   "status": "failed",
+   "defect_ids": "C59"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_tmp_and_permissions.py::test_log_is_written_even_when_the_shared_temp_path_is_taken",
+   "component": "storage/providers/local.py create_temp_path",
+   "scenario": "<tmp>/handuflow is a regular file",
+   "expected": "run log exists with the logged line",
+   "actual": "no log file; errors swallowed by handleError",
+   "status": "failed",
+   "defect_ids": "C60"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_tmp_and_permissions.py::test_log_content_is_never_written_into_a_temp_dir_owned_by_another_user",
+   "component": "local.py create_temp_path",
+   "scenario": "<tmp>/handuflow pre-created by uid 65534 with mode 0777",
+   "expected": "never used",
+   "actual": "log temp copies written there",
+   "status": "failed",
+   "defect_ids": "C60"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_tmp_and_permissions.py::test_private_project_log_is_not_readable_by_other_users_through_the_temp_copy",
+   "component": "local.py / write_safe",
+   "scenario": "project 0700, umask 022",
+   "expected": "no world-readable temp copy",
+   "actual": "temp file 0644 in a 0755 dir; final log 0644",
+   "status": "failed",
+   "defect_ids": "C60"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_secrets.py::test_unrelated_secret_values_do_not_appear_in_logs[success]",
+   "component": "logging",
+   "scenario": "fake secret in config.ini DEFAULT api_token and in Spark conf; DEBUG level",
+   "expected": "not in logs, stdout or exception",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_secrets.py::test_unrelated_secret_values_do_not_appear_in_logs[load-failure]",
+   "component": "logging",
+   "scenario": "same, with a missing source (error path)",
+   "expected": "not leaked",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": ""
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_trust_model.py::test_security_md_names_demonstrated_capability[log writes go through a shared temp directory; default file permissions]",
+   "component": "SECURITY.md",
+   "scenario": "doc review",
+   "expected": "mentioned",
+   "actual": "not mentioned",
+   "status": "failed",
+   "defect_ids": "C63"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_trust_model.py::test_security_md_names_demonstrated_capability[log_directory_name can point outside the project; the purge deletes day folders]",
+   "component": "SECURITY.md",
+   "scenario": "doc review",
+   "expected": "mentioned",
+   "actual": "not mentioned",
+   "status": "failed",
+   "defect_ids": "C63"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_trust_model.py::test_security_md_names_demonstrated_capability[names, optimize where/zorder values are spliced into SQL text]",
+   "component": "SECURITY.md",
+   "scenario": "doc review",
+   "expected": "mentioned",
+   "actual": "not mentioned",
+   "status": "failed",
+   "defect_ids": "C63"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_trust_model.py::test_security_md_names_demonstrated_capability[non-query statements (DDL/DML) in custom SQL run and can change or drop tables]",
+   "component": "SECURITY.md",
+   "scenario": "doc review",
+   "expected": "mentioned",
+   "actual": "not mentioned",
+   "status": "failed",
+   "defect_ids": "C63"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_trust_model.py::test_security_md_names_demonstrated_capability[sql_file can read any file the driver can read; contents can reach the logs]",
+   "component": "SECURITY.md",
+   "scenario": "doc review",
+   "expected": "mentioned",
+   "actual": "not mentioned",
+   "status": "failed",
+   "defect_ids": "C63"
+  },
+  {
+   "test_id": "tests/qa/security/test_qa_security_trust_model.py::test_security_md_states_custom_sql_is_trusted",
+   "component": "SECURITY.md",
+   "scenario": "documented part of the trust model",
+   "expected": "present",
+   "actual": "present",
+   "status": "passed",
+   "defect_ids": ""
+  }
+ ],
+ "defects": [
+  {
+   "id": "C10",
+   "title": "Identifiers are wrapped in backticks without escaping; a backtick plus comment rewrites DROP, DDL and DataFrameWriter targets; the documented normalisation is not implemented",
+   "status": "reproduced",
+   "severity": "P1",
+   "component": "dataclasses/address.py:101-107, dataclasses/staging_layer.py:15-38, load_strategy/base.py:490",
+   "reproduction": "test_qa_security_identifiers.py: (1) table_prefix \"victim` --\" dropped and rewrote stg.victim; (2) target 'tgt` --x' overwrote another feed's tgt; (3) '`tgt`' fails although the docs say backticks are removed; (4) unit-level escaping checks fail.",
+   "root_cause": "f\"`{part}`\" without doubling inner backticks. quote() exists in base.py but is unused. Spark's DataFrame API (spark.table / saveAsTable) also ignores a trailing comment in identifiers. Validation only checks the values are non-blank.",
+   "data_integrity_impact": "An unrelated table in the staging namespace can be dropped and replaced. A second feed can overwrite another feed's target. Both bypass the documented one-writer-per-target rule.",
+   "expected_per": "CONFIGURATION.md: identifiers are normalised (backticks removed); no two feeds may write the same target table",
+   "suggested_fix": "Use quote() (double backticks) for every identifier part, staging prefix and suffix. Strip or reject backticks and enforce [A-Za-z0-9_] in validation, including [STAGING_LAYER].",
+   "test_ids": "test_qa_security_identifiers.py::test_table_identifier_escapes_a_backtick_inside_a_name; ::test_staging_identifier_escapes_a_backtick_in_prefix_and_suffix; ::test_staging_prefix_with_backtick_and_comment_does_not_drop_an_unrelated_table; ::test_target_name_with_comment_cannot_bypass_the_one_writer_per_target_rule; ::test_backticked_names_are_normalised_as_documented"
+  },
+  {
+   "id": "NEW-security-3",
+   "title": "A target name ending in a SQL comment lets two feeds write the same table, getting past TARGET_WRITTEN_BY_SEVERAL_FEEDS",
+   "status": "reproduced",
+   "severity": "P1",
+   "component": "platform/validation/validations/enforce_source_and_target.py plus Address.table_identifier",
+   "reproduction": "test_target_name_with_comment_cannot_bypass_the_one_writer_per_target_rule: f2's target 'tgt` --x' overwrote f1's tgt with src_b rows, then failed in a later SQL statement.",
+   "root_cause": "Validation compares raw strings, while Spark resolves the unescaped identifier with its trailing comment to the same table.",
+   "data_integrity_impact": "Silent overwrite of another feed's target, plus a half-finished load: data overwritten, then the load failed.",
+   "expected_per": "CONFIGURATION.md load_details: no two feeds may write the same target table",
+   "suggested_fix": "Same fix as C10: escape identifiers, and validate names against the metastore rules before comparing.",
+   "test_ids": "test_qa_security_identifiers.py::test_target_name_with_comment_cannot_bypass_the_one_writer_per_target_rule"
+  },
+  {
+   "id": "C16",
+   "title": "custom_selection and custom_check execute any statement (DDL/DML) eagerly; a FULL_LOAD target is overwritten with the statement result; a check that DROPs a table passes",
+   "status": "reproduced",
+   "severity": "P1",
+   "component": "load_strategy/base.py:361 _run_custom_selection; data_quality/base.py:161,180",
+   "reproduction": "test_qa_security_custom_sql.py:\n- custom_selection: DELETE emptied victim; INSERT added a row; DROP removed victim; a temp-view statement overwrote the 5-row target with 0 rows.\n- custom_check: a DROP in sql_query_full_dataset dropped victim and the run reported COMPLETED; INSERT and DELETE in sql_query_fail_dataset changed victim.",
+   "root_cause": "spark.sql(text) runs commands immediately, and no query-only guard checks the analyzed plan.",
+   "data_integrity_impact": "Tables in any database the session can write are changed or dropped. The FULL_LOAD target is replaced with empty or metric data, and the run is reported successful.",
+   "expected_per": "CONFIGURATION.md: 'The SQL file's query replaces reading the source table'; README: custom_check counts rows 'your SQL returns'",
+   "suggested_fix": "Parse the SQL first and reject non-query plans (for example, wrap it as SELECT * FROM (<sql>) or check the logical plan type) before running anything. Document this in SECURITY.md.",
+   "test_ids": "test_qa_security_custom_sql.py::test_custom_selection_statement_is_not_executed_and_target_is_kept[delete,insert,drop,create-view]; ::test_custom_check_statement_does_not_modify_data[full-drop,fail-insert,fail-delete]"
+  },
+  {
+   "id": "C47",
+   "title": "OPTIMIZE WHERE / ZORDER built from unescaped YAML values: quote breaks the load after commit, predicate widening, backslash mis-match, comment injection in zorder",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "load_strategy/base.py:597-616 _optimize_table; load_manager.py:149; enforce_feed_specs.py:237-290",
+   "reproduction": "test_qa_security_optimize.py:\n- \"Cote d'Ivoire\" gives HF-LOAD-007 after the target overwrite.\n- \"zz' OR '1'='1\" compacts every partition (predicate (country = zz) OR (1 = 1)); a key injection compacts partition a.\n- 'C:\\temp' matches nothing.\n- zorder 'v`) --' Z-orders by v.\nThe control test (plain value) passes.",
+   "root_cause": "f\"`{column}` = '{value}'\" and f\"`{column}`\" with no escaping. Only the where keys are validated, and not against the table's partition columns.",
+   "data_integrity_impact": "No row data is lost. But the feed is reported FAILED after its data is committed, VACUUM is skipped and later waves never start. OPTIMIZE can run on the wrong partitions or silently do nothing.",
+   "expected_per": "CONFIGURATION.md optimize_command: where is a map of column -> value; zorder_by is a list of columns",
+   "suggested_fix": "Quote columns with quote(), escape values (or build typed literals), allow scalar values only, check where keys against the partition columns and zorder columns against the table schema.",
+   "test_ids": "test_qa_security_optimize.py::test_where_value_with_a_quote_optimizes_that_partition; ::test_where_entry_cannot_widen_the_optimize_predicate[*]; ::test_where_value_with_a_backslash_is_compared_literally; ::test_zorder_column_cannot_comment_out_the_rest_of_the_statement"
+  },
+  {
+   "id": "C59",
+   "title": "Log retention purge follows symlinks out of the log tree, breaks every run on a symlinked day folder, and purges outside the project before validation",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "platform/logging/standard.py:56-95; storage/providers/local.py:50-57; configurator.py:170",
+   "reproduction": "test_qa_security_log_retention.py:\n- A symlinked logs/2020 led to the real archive/2020/01/01 being deleted.\n- A symlinked day folder logs/2020/01/02 made configure() raise ConfigurationError HF-CONFIGURATION-003.\n- log_directory_name '../shared_logs' deleted another team's expired folder and the run still COMPLETED.\nThe documented purge of expired day folders works (passing test).",
+   "root_cause": "is_directory follows symlinks and shutil.rmtree is called on the resolved tree. Calling rmtree on a symlink raises OSError, which is mapped to LOGGER_ERROR. log_directory_name is not confined, and the purge runs inside configure() before ValidationRunner.",
+   "data_integrity_impact": "Files outside the project's log directory are deleted. A single symlink makes the project unrunnable.",
+   "expected_per": "CONFIGURATION.md: 'Day folders older than this are removed'; log_directory_name is the 'Folder under the project directory for logs'",
+   "suggested_fix": "Skip symlinks (lstat / is_symlink) at every level. Resolve the log directory and require it to be inside the project. Run the purge after validation. Optionally delete only handu-flow log files.",
+   "test_ids": "test_qa_security_log_retention.py::test_purge_does_not_follow_a_symlinked_year_folder_out_of_the_log_tree; ::test_symlinked_expired_day_folder_neither_breaks_the_run_nor_deletes_its_target; ::test_purge_does_not_delete_outside_the_project_before_validation"
+  },
+  {
+   "id": "NEW-security-1",
+   "title": "log_directory_name with '../' writes the run log outside the project directory",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": "platform/configurator/configurator.py:170; validation enforce_master_config.py",
+   "reproduction": "test_log_directory_name_with_dotdot_does_not_write_outside_the_project: the log is created at <tmp>/escaped_logs/YYYY/MM/DD/hf_qa_<run>.log.",
+   "root_cause": "StoragePath(f'{base}/{log_directory_name}') with no normalisation or containment check. Validation only checks that the value is non-blank.",
+   "data_integrity_impact": "Logs, which contain SQL text and errors, land in arbitrary directories. Combined with C59, files outside the project are deleted.",
+   "expected_per": "CONFIGURATION.md [LOGGING]: 'Folder under the project directory for logs'",
+   "suggested_fix": "Resolve the path and reject values outside the project, both in validation and in the configurator (which runs before validation).",
+   "test_ids": "test_qa_security_paths.py::test_log_directory_name_with_dotdot_does_not_write_outside_the_project"
+  },
+  {
+   "id": "NEW-security-2",
+   "title": "log_file_name with '../' places the log file outside the dated log folder",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": "platform/logging/standard.py:38-46 _build_standard_log_path",
+   "reproduction": "test_log_file_name_with_dotdot_stays_in_the_dated_log_folder: the log is written to <project>/escaped_<run>.log.",
+   "root_cause": "The file name is concatenated into the path without checking for path separators.",
+   "data_integrity_impact": "Log files are written to unexpected locations, so retention and audit miss them, and they can overwrite other files with the same name.",
+   "expected_per": "CONFIGURATION.md: logs at <project>/<log_directory_name>/YYYY/MM/DD/<log_file_name>_<run_id>.log",
+   "suggested_fix": "Reject '/', '\\' and '..' in log_file_name.",
+   "test_ids": "test_qa_security_paths.py::test_log_file_name_with_dotdot_stays_in_the_dated_log_folder"
+  },
+  {
+   "id": "C60",
+   "title": "Every log write goes through shared predictable <tmp>/handuflow: taken path loses all logging, foreign-owned dir is used, temp copies world-readable",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "storage/providers/local.py:118-125 create_temp_path; storage/base.py:114-127 write_safe; logging/standard.py emit",
+   "reproduction": "test_qa_security_tmp_and_permissions.py (tempfile.gettempdir redirected into tmp_path):\n- When <tmp>/handuflow is a file, no log file is written at all.\n- A uid-65534 directory with mode 0777 is used for the temp copies.\n- With umask 022 the temp copies are 0644 in a 0755 directory, and the final log is 0644 (evidence c60_modes.json).",
+   "root_cause": "A fixed directory name in the system temp dir, mkdir(exist_ok=True) without checking ownership or mode, default permissions, and the handler swallowing OSError.",
+   "data_integrity_impact": "Audit logs are silently lost. Another local user can read, or swap, log contents (SQL, error messages with data values).",
+   "expected_per": "invariant, not stated in docs (SECURITY.md is silent)",
+   "suggested_fix": "Create the temp file with tempfile.mkstemp in the destination directory (mode 0600) and os.replace, or append directly. Never use a shared fixed directory.",
+   "test_ids": "test_qa_security_tmp_and_permissions.py::test_log_is_written_even_when_the_shared_temp_path_is_taken; ::test_log_content_is_never_written_into_a_temp_dir_owned_by_another_user; ::test_private_project_log_is_not_readable_by_other_users_through_the_temp_copy"
+  },
+  {
+   "id": "C61",
+   "title": "sql_file not confined to the project (absolute, '../', symlink); file contents echoed into log file, stdout and exception",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "load_strategy/base.py:316-365; load_dispatcher.py:101-104; orchestrator.py:131",
+   "reproduction": "test_qa_security_paths.py:\n- An absolute file holding a fake secret: the secret appears in the log file, stdout and the exception chain (ParseException '== SQL ==').\n- '../outside.sql' and a symlinked sql/sel.sql are both loaded, and the run COMPLETED.\nThe control (a file inside the project) passes.",
+   "root_cause": "Relative paths are joined without normalisation, absolute paths and URIs are accepted, validation never checks the path, and the full ParseException is logged with exc_info.",
+   "data_integrity_impact": "Any file the driver can read (credentials, environment) can be copied into 0644 logs and job output.",
+   "expected_per": "CONFIGURATION.md: 'A relative path is relative to the project directory' (containment is an invariant, not stated)",
+   "suggested_fix": "Resolve the path and require it to be inside the project unless explicitly allowed. Redact the SQL text from logged parse errors.",
+   "test_ids": "test_qa_security_paths.py::test_sql_file_contents_are_not_echoed_into_logs_or_errors; ::test_relative_sql_file_cannot_escape_the_project_directory; ::test_symlinked_sql_file_inside_the_project_cannot_read_outside_it"
+  },
+  {
+   "id": "C62",
+   "title": "YAML alias amplification accepted: a non-scalar where value passes validation and is expanded by str()",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": "load_manager.py:149; validation enforce_feed_specs.py:237-266",
+   "reproduction": "test_alias_amplified_where_value_is_rejected_by_validation: an 820-byte feed (5 alias levels, fanout 10) gives a 1,222,220-char where value (1490x). Validation passed and the manifest kept the whole string (evidence c62_alias_amplification.json). Measurement was deliberately capped at about 1.3 MB; each extra level multiplies by 10.",
+   "root_cause": "Only the where keys are validated; str(value) expands nested aliases. safe_load has no limit on aliases or size.",
+   "data_integrity_impact": "A memory and CPU exhaustion risk for the driver from a small file. No data is corrupted.",
+   "expected_per": "CONFIGURATION.md: where is a map of column -> value",
+   "suggested_fix": "Reject non-scalar where values, and cap the feed file size or alias count.",
+   "test_ids": "test_qa_security_yaml.py::test_alias_amplified_where_value_is_rejected_by_validation"
+  },
+  {
+   "id": "C63",
+   "title": "SECURITY.md trust model does not name what configuration authors can actually do",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": "SECURITY.md",
+   "reproduction": "test_qa_security_trust_model.py: 5 demonstrated capabilities are not mentioned: non-query statements, sql_file reads, identifier/where splicing, shared temp directory and permissions, log_directory_name and purge. The documented 'trusted input' sentence is present (passing test).",
+   "root_cause": "The policy covers only 'custom SQL runs the SQL it contains'.",
+   "data_integrity_impact": "Operators cannot assess risk: a config author can drop tables, read driver files into logs, and delete files outside the project.",
+   "expected_per": "invariant, not stated in docs",
+   "suggested_fix": "Add a 'what configuration authors can do' section and a caveat about multi-user hosts (or fix the underlying defects).",
+   "test_ids": "test_qa_security_trust_model.py::test_security_md_names_demonstrated_capability[*]"
+  }
+ ],
+ "untestable": [
+  {
+   "scenario": "Real multi-user behaviour of /tmp/handuflow: user B getting PermissionError when user A created the directory",
+   "reason": "The session runs as root, which bypasses permission checks, and there is no second unprivileged account in the sandbox.",
+   "alternative": "As two non-root users on one host: user A runs a project (creates /tmp/handuflow 0755), then user B runs one. B's log file is missing and stderr shows handleError tracebacks. The ownership and mode aspects are covered here with chown to uid 65534 and mode checks."
+  },
+  {
+   "scenario": "Temp-file swap race (an attacker replacing the temp copy between _write and move)",
+   "reason": "It needs a second, concurrent unprivileged process, and deterministic interleaving inside write_safe would mean patching the code under test.",
+   "alternative": "Monkeypatch LocalStorageProvider.move to overwrite the source file before delegating, then assert the final log contains the injected text. The precondition (the directory is attacker-owned and accepted) is shown by test_log_content_is_never_written_into_a_temp_dir_owned_by_another_user."
+  },
+  {
+   "scenario": "Name injection in a namespace containing a backtick to drop a table in another database",
+   "reason": "Not a test gap: probing showed CREATE SCHEMA IF NOT EXISTS runs first and fails on multi-part namespaces in the session catalog, which blocks this path. The table_prefix and target-name paths were demonstrated instead.",
+   "alternative": "With a v2 catalog that supports nested namespaces (Unity Catalog), repeat with namespace_comma_separated 'db`.`victim` --'."
+  },
+  {
+   "scenario": "Full-size YAML alias bomb (memory exhaustion)",
+   "reason": "Deliberately not run; the task caps expansion at a few MB.",
+   "alternative": "The measured 1490x amplification grows by the fanout (10x) per extra level: 6 levels is about 12 MB, 8 levels about 1.2 GB."
+  }
+ ]
+}

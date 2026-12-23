@@ -1,0 +1,8 @@
+{
+  "bandit_command": "python -m bandit -r src -ll (from repo root, pyproject [tool.bandit] exclude_dirs tests, examples)",
+  "bandit_result": "No issues identified; 7809 LOC scanned; 0 nosec (see bandit_ll.txt)",
+  "bandit_blind_spot": "B608 patterns do not match the f-string OPTIMIZE/VACUUM/DROP/ALTER/DESCRIBE statements in load_strategy/base.py that tests in tests/qa/security show to be injectable (C10, C47)",
+  "pip_audit_source": "artifacts/enterprise-qa/evidence/static/pip_audit_runtime.json (read only, not re-run)",
+  "pip_audit_runtime_dependencies": 18,
+  "pip_audit_vulnerable": []
+}

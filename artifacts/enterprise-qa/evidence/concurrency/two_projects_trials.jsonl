@@ -1,0 +1,5 @@
+{"pinned": {"s1": 1, "s2": 1, "sa": 1}, "recorded_at": "2026-12-23T08:37:41", "result": "six targets matched the oracle; logs isolated", "run_seconds": {"P1": 25.2, "P2": 25.2}, "staging_tables": 6, "trial": 0}
+{"pinned": {"s1": 6, "s2": 6, "sa": 3}, "recorded_at": "2026-12-23T08:38:16", "result": "six targets matched the oracle; logs isolated", "run_seconds": {"P1": 23.3, "P2": 24.1}, "staging_tables": 6, "trial": 1}
+{"pinned": {"s1": 11, "s2": 11, "sa": 5}, "recorded_at": "2026-12-23T08:38:52", "result": "six targets matched the oracle; logs isolated", "run_seconds": {"P1": 22.6, "P2": 23.3}, "staging_tables": 6, "trial": 2}
+{"pinned": {"s1": 16, "s2": 16, "sa": 7}, "recorded_at": "2026-12-23T08:39:22", "result": "six targets matched the oracle; logs isolated", "run_seconds": {"P1": 18.6, "P2": 19.1}, "staging_tables": 6, "trial": 3}
+{"pinned": {"s1": 21, "s2": 21, "sa": 9}, "recorded_at": "2026-12-23T08:39:55", "result": "six targets matched the oracle; logs isolated", "run_seconds": {"P1": 19.6, "P2": 20.3}, "staging_tables": 6, "trial": 4}
