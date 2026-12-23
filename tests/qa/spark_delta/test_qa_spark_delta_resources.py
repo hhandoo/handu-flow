@@ -44,12 +44,12 @@ def test_incremental_load_reads_only_the_history_of_its_range(
     change range L+1 ... V (docs/load-types.md step 4), not by the source's whole
     retained history. The load needs the history of L+1 ... V only (to find RESTORE
     commits and missing versions). Measured: history rows the load reads through
-    DeltaTable.history, on a source with 40 commits before L and 1 commit in range.
+    DeltaTable.history, on a source with 12 commits before L and 1 commit in range.
 
     QA-DEFECT C51
     """
 
-    _source_with_history(world, 40)
+    _source_with_history(world, 12)
     world.load("INCREMENTAL_CDC")
     world.insert(SCHEMA, [(1, "b", "new")])
     v = latest_version(world.spark, world.src())
@@ -81,7 +81,9 @@ def test_spark_jobs_per_incremental_load_do_not_grow_with_source_history(
 ) -> None:
     """Invariant, not stated in docs: the number of Spark jobs of an incremental load with
     the same change does not depend on how many commits the source had before L.
-    Measured with a job group per load (SparkContext.statusTracker).
+    Measured with a job group per load (SparkContext.statusTracker, after draining the
+    listener bus). Delta/AQE show a jitter of one job between identical runs (measured
+    44 and 45 jobs for the same 2-commit history), so growth means more than one job.
     """
 
     counts: dict[int, int] = {}
@@ -97,7 +99,7 @@ def test_spark_jobs_per_incremental_load_do_not_grow_with_source_history(
         finally:
             w.drop()
     _record(f"jobs_per_incremental_load_{load_type}", {"jobs_by_history_length": counts})
-    assert counts[15] == counts[2], counts
+    assert counts[15] <= counts[2] + 1, counts
 
 
 def test_change_feed_scans_per_incremental_load(

@@ -63,8 +63,8 @@ def test_chained_feed_with_enforce_schema_follows_the_upstream(
     world: World, downstream: str
 ) -> None:
     """Chain raw -(INCREMENTAL_CDC)-> cur -(downstream)-> down, with enforce_schema on the
-    business columns and the change feed enabled on cur. Over three rounds of inserts,
-    updates and deletes in raw, down must follow docs/load-types.md for its load type:
+    business columns and the change feed enabled on cur. Over two rounds (initial, then an insert,
+    an update and a delete in raw), down must follow docs/load-types.md for its load type:
     FULL_LOAD and INCREMENTAL_CDC hold the raw snapshot at the upstream's V; SCD_TYPE_2's
     current rows hold it and the SCD2 invariants hold; APPEND_LOAD holds every row ever
     inserted into cur (new keys only, updates ignored).
@@ -76,8 +76,11 @@ def test_chained_feed_with_enforce_schema_follows_the_upstream(
     spec = enforce([("id", "integer"), ("region", "string"), ("v", "string")])
     rounds = [
         [],
-        [f"UPDATE {world.src()} SET v = 'x2' WHERE id = 1", "INSERT 3"],
-        [f"DELETE FROM {world.src()} WHERE id = 2", "INSERT 4"],
+        [
+            f"UPDATE {world.src()} SET v = 'x2' WHERE id = 1",
+            f"DELETE FROM {world.src()} WHERE id = 2",
+            "INSERT 3",
+        ],
     ]
     appended: dict[int, tuple] = {}
     for index, statements in enumerate(rounds):

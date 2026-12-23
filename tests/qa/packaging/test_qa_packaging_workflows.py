@@ -1,0 +1,333 @@
+"""QA packaging: static and executable checks of .github/workflows (no network, no dist).
+
+Shell steps are taken from the workflow YAML and run with bash the way GitHub runs them
+(``bash --noprofile --norc -eo pipefail``) inside a temporary git repository, with a fake
+``curl`` on PATH so the PyPI checks never reach the network.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from hf_qa_packaging_support import REPO, WORKFLOWS
+
+pytestmark = pytest.mark.packaging
+
+
+def _workflow(name: str) -> dict[str, Any]:
+    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+
+
+def _triggers(workflow: dict[str, Any]) -> dict[str, Any]:
+    # PyYAML reads the bare key `on` as True.
+    return workflow.get("on", workflow.get(True))  # type: ignore[call-overload]
+
+
+def _runs(job: dict[str, Any]) -> list[str]:
+    return [step["run"] for step in job.get("steps", []) if "run" in step]
+
+
+def _step(job: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(step for step in job["steps"] if step.get("name") == name)
+
+
+def _pytest_targets(commands: list[str]) -> set[str]:
+    targets: set[str] = set()
+    for command in commands:
+        for line in command.splitlines():
+            if "pytest" not in line:
+                continue
+            for word in line.split():
+                if word.startswith("tests"):
+                    targets.add(word.rstrip("/"))
+    return targets
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.email=qa@example.invalid",
+            "-c",
+            "user.name=qa",
+            *args,
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
+def _release_sandbox(
+    tmp_path: Path, changelog: str, tags: list[str], curl_status: str
+) -> dict[str, str]:
+    if shutil.which("git") is None or shutil.which("bash") is None:
+        pytest.skip("git and bash are needed to run the release steps")
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+    _git(repo, "add", "CHANGELOG.md")
+    _git(repo, "commit", "-q", "-m", "release notes")
+    for tag in tags:
+        _git(repo, "tag", tag)
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    curl = fake_bin / "curl"
+    curl.write_text(
+        f"#!/bin/sh\nprintf '%s' '{curl_status}'\nexit 7\n"
+        if curl_status == "000"
+        else f"#!/bin/sh\nprintf '%s' '{curl_status}'\n",
+        encoding="utf-8",
+    )
+    curl.chmod(0o755)
+    py3 = fake_bin / "python3"
+    py3.symlink_to(sys.executable)
+    return {
+        "cwd": str(repo),
+        "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
+    }
+
+
+def _run_step(
+    script: str, sandbox: dict[str, str], version: str
+) -> subprocess.CompletedProcess[str]:
+    env = {"PATH": sandbox["PATH"], "VERSION": version, "HOME": sandbox["cwd"]}
+    return subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        cwd=sandbox["cwd"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+VALIDATE_STEPS = (
+    "Version is MAJOR.MINOR.PATCH",
+    "Tag does not exist yet",
+    "Version is not on PyPI yet",
+    "Changelog has a section for this version",
+)
+
+
+def _validate_job_passes(sandbox: dict[str, str], version: str) -> tuple[bool, list[str]]:
+    job = _workflow("release.yml")["jobs"]["validate"]
+    log: list[str] = []
+    for name in VALIDATE_STEPS:
+        result = _run_step(_step(job, name)["run"], sandbox, version)
+        log.append(
+            f"{name}: rc={result.returncode} {result.stdout.strip()} {result.stderr.strip()}"
+        )
+        if result.returncode != 0:
+            return False, log
+    return True, log
+
+
+CHANGELOG = "# Changelog\n\n## [Unreleased]\n\n## [{v}] - 2026-12-01\n\n- notes for {v}\n"
+
+
+# ------------------------------------------------------------------------------ CI (dev)
+
+
+def test_ci_dev_runs_what_release_process_documents() -> None:
+    """docs/RELEASE_PROCESS.md "Lifecycle": "feature branch --PR--> dev  ci-dev.yml: format,
+    lint, mypy, imports, unit tests, e2e smoke". Checks ci-dev.yml does at least that, on
+    pushes and pull requests into dev (QA-REFUTES nothing: documents the baseline)."""
+    workflow = _workflow("ci-dev.yml")
+    triggers = _triggers(workflow)
+    assert triggers["push"]["branches"] == ["dev"]
+    assert triggers["pull_request"]["branches"] == ["dev"]
+    commands = [c for job in workflow["jobs"].values() for c in _runs(job)]
+    joined = "\n".join(commands)
+    for needle in ("ruff format --check", "ruff check", "mypy", "import handuflow"):
+        assert needle in joined
+    assert {"tests/unit", "tests/integration/orchestrator/end_to_end"} <= _pytest_targets(commands)
+
+
+def test_every_dev_push_runs_full_integration_and_packaging_checks() -> None:
+    """QA-DEFECT C64. docs/DEVELOPMENT.md "Development to release": "Feature branch -> PR into
+    `dev` (`ci-dev.yml` must pass)" - ci-dev is the only gate on the integration branch.
+    Invariant, not stated in docs: every change that lands on dev is checked by the whole
+    integration suite (APPEND/CDC/SCD2, DQ, validation, planning, dispatch) and the packaging
+    checks, and a push run is not cancelled by a later push (so every dev commit has a
+    finished result). Actual: ci-dev runs tests/unit plus one FULL_LOAD end-to-end test,
+    never tests/packaging, with cancel-in-progress: true on push events."""
+    workflow = _workflow("ci-dev.yml")
+    targets = _pytest_targets([c for job in workflow["jobs"].values() for c in _runs(job)])
+    covered = "tests" in targets or "tests/integration" in targets
+    assert covered, f"ci-dev pytest targets: {sorted(targets)}"
+    assert "tests" in targets or "tests/packaging" in targets, sorted(targets)
+    cancel = str(workflow.get("concurrency", {}).get("cancel-in-progress", False))
+    assert cancel.lower() == "false" or "pull_request" in cancel, cancel
+
+
+# ------------------------------------------------------------------------------ release
+
+
+def test_release_tests_the_commit_it_publishes() -> None:
+    """QA-DEFECT C65. docs/RELEASE_PROCESS.md: "PyPI files cannot be replaced" and the
+    release "build" job is the last check before the irreversible publish. Invariant, not
+    stated in docs: the exact commit that release.yml publishes ($GITHUB_SHA on main, which
+    may be a merge never tested by pr-validation, e.g. after the CHANGELOG-rename PR of
+    "Cutting a release" step 2) passes the unit and integration suites inside the release
+    workflow. Actual: only tests/packaging and a FULL_LOAD example smoke run."""
+    workflow = _workflow("release.yml")
+    release_needs: set[str] = set()
+    pending = ["release"]
+    while pending:
+        needs = workflow["jobs"][pending.pop()].get("needs", [])
+        for name in [needs] if isinstance(needs, str) else needs:
+            if name not in release_needs:
+                release_needs.add(name)
+                pending.append(name)
+    commands = [c for name in release_needs for c in _runs(workflow["jobs"][name])]
+    targets = _pytest_targets(commands)
+    assert "tests/packaging" in targets  # what is there today
+    assert "tests" in targets or {"tests/unit", "tests/integration"} <= targets, sorted(targets)
+
+
+def test_pypi_upload_can_be_rerun_after_partial_upload() -> None:
+    """QA-DEFECT C66. docs/RELEASE_PROCESS.md "If something fails": "Tag and GitHub Release
+    created, PyPI upload failed: ... re-run the failed jobs; the existing tag and release are
+    kept and the same files are uploaded." If the wheel was accepted before the failure, a
+    re-run uploads it again; PyPI answers 400 "File already exists" unless the publisher
+    skips existing files. The publish step must set ``skip-existing: true``."""
+    job = _workflow("release.yml")["jobs"]["release"]
+    publish = next(s for s in job["steps"] if "gh-action-pypi-publish" in str(s.get("uses", "")))
+    options = publish.get("with") or {}
+    assert str(options.get("skip-existing", "false")).lower() == "true", options
+
+
+def test_pypi_precheck_fails_closed_when_pypi_is_unreachable(tmp_path: Path) -> None:
+    """QA-DEFECT C66 (second part). docs/RELEASE_PROCESS.md "Lifecycle": "validate: ... tag
+    and PyPI version unused". Only a 404 proves the version is unused; when the lookup
+    fails the check must stop. The fake curl behaves like real ``curl -s -w %{http_code}``:
+    a network error prints 000 and exits 7 (bash -e then stops the step: fails closed,
+    correct); an HTTP 503 or 429 prints the code and exits 0, and the step treats it as
+    "not on PyPI" (fails open: defect). No network."""
+    step = _step(_workflow("release.yml")["jobs"]["validate"], "Version is not on PyPI yet")
+    for status, should_pass in (("404", True), ("200", False), ("000", False), ("503", False)):
+        sandbox = _release_sandbox(tmp_path / status, CHANGELOG.format(v="1.0.2"), [], status)
+        result = _run_step(step["run"], sandbox, "1.0.2")
+        assert (result.returncode == 0) == should_pass, (status, result.returncode, result.stdout)
+
+
+def test_release_validate_rejects_malformed_and_existing_versions(tmp_path: Path) -> None:
+    """docs/RELEASE_PROCESS.md "Lifecycle": "validate: version format, tag and PyPI version
+    unused, CHANGELOG section present". The validate steps, run for real (fake curl = 404),
+    accept a correct new version and reject a malformed one, an existing tag and a version
+    without a CHANGELOG section."""
+    sandbox = _release_sandbox(
+        tmp_path / "ok", CHANGELOG.format(v="1.0.2"), ["v1.0.0", "v1.0.1"], "404"
+    )
+    passed, log = _validate_job_passes(sandbox, "1.0.2")
+    assert passed, log
+    for version, changelog_for in (
+        ("1.0", "1.0"),
+        ("v1.0.2", "v1.0.2"),
+        ("01.0.2", "01.0.2"),
+        ("1.0.1", "1.0.1"),
+        ("1.0.3", "1.0.2"),
+    ):
+        sandbox = _release_sandbox(
+            tmp_path / f"bad{version}",
+            CHANGELOG.format(v=changelog_for),
+            ["v1.0.0", "v1.0.1"],
+            "404",
+        )
+        passed, log = _validate_job_passes(sandbox, version)
+        assert not passed, (version, log)
+
+
+def test_release_refuses_a_version_below_the_latest_tag(tmp_path: Path) -> None:
+    """QA-DEFECT C72. docs/RELEASE_PROCESS.md: "handu-flow follows Semantic Versioning"; a
+    PATCH/MINOR/MAJOR release moves the version forward ("release `X.Y.(Z+1)`"). Invariant,
+    not stated in docs: validate refuses a version not greater than the highest existing
+    ``v*`` tag. Actual: after v1.0.0 and v1.0.1, version 0.9.0 with a CHANGELOG section passes
+    every validate step (and gh release create would mark it Latest)."""
+    sandbox = _release_sandbox(
+        tmp_path / "low", CHANGELOG.format(v="0.9.0"), ["v1.0.0", "v1.0.1"], "404"
+    )
+    passed, log = _validate_job_passes(sandbox, "0.9.0")
+    assert not passed, log
+
+
+# ------------------------------------------------------------------------------ supply chain
+
+
+SHA = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+
+
+def test_actions_are_pinned_to_commit_shas() -> None:
+    """QA-DEFECT C73. SECURITY.md: "Releases are published from GitHub Actions with PyPI
+    Trusted Publishing, without long-lived API tokens." The publishing job holds
+    ``id-token: write`` and ``contents: write``; a movable tag/branch ref (``@release/v1``,
+    ``@v7``) lets whoever moves it run code with those rights. Invariant, not stated in
+    docs: every third-party ``uses:`` is pinned to a full 40-character commit SHA (at least
+    in the job that publishes)."""
+    unpinned: list[str] = []
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for job_name, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items():
+            for step in job.get("steps", []):
+                uses = step.get("uses")
+                if uses and not uses.startswith("./") and not SHA.match(uses):
+                    unpinned.append(f"{path.name}:{job_name}: {uses}")
+    publish = [u for u in unpinned if u.startswith("release.yml:release:")]
+    assert publish == [], publish
+    assert unpinned == [], unpinned
+
+
+def test_release_publish_job_permissions_are_scoped() -> None:
+    """docs/RELEASE_PROCESS.md: "Nothing is tagged or published until a reviewer approves
+    the `pypi` environment" and publishing "uses PyPI Trusted Publishing (OIDC)". The
+    workflow default is read-only; only the release job gets id-token/contents write, behind
+    the ``pypi`` environment, and only from main."""
+    workflow = _workflow("release.yml")
+    assert workflow["permissions"] == {"contents": "read"}
+    assert set(_triggers(workflow)) == {"workflow_dispatch"}
+    writers = {
+        name
+        for name, job in workflow["jobs"].items()
+        if any(v == "write" for v in (job.get("permissions") or {}).values())
+    }
+    assert writers == {"release"}
+    release = workflow["jobs"]["release"]
+    assert release["environment"]["name"] == "pypi"
+    assert release["permissions"] == {"contents": "write", "id-token": "write"}
+    assert workflow["jobs"]["validate"]["steps"][0]["if"] == "github.ref != 'refs/heads/main'"
+    for job in workflow["jobs"].values():
+        for step in job.get("steps", []):
+            assert "${{ inputs." not in str(step.get("run", "")), step  # no script injection
+
+
+def _actionlint() -> str | None:
+    found = shutil.which("actionlint")
+    sibling = Path(sys.executable).with_name("actionlint")
+    return found or (str(sibling) if sibling.exists() else None)
+
+
+def test_workflows_pass_actionlint() -> None:
+    """Workflow syntax and expression check (actionlint, offline). Skips when actionlint
+    is not installed."""
+    tool = _actionlint()
+    if tool is None:
+        pytest.skip("actionlint is not installed (pip install actionlint-py)")
+    result = subprocess.run(
+        [tool, *sorted(str(p) for p in WORKFLOWS.glob("*.yml"))],
+        capture_output=True,
+        text=True,
+        cwd=REPO,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

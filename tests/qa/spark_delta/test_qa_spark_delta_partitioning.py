@@ -101,7 +101,8 @@ def test_partition_column_case_mismatch_does_not_rewrite_the_target_on_every_loa
     rewritten again (invariant): every rewrite is a data-changing overwrite that a
     downstream change-feed consumer sees as delete-all + insert-all.
 
-    QA-DEFECT C41
+    QA-DEFECT C41. Observed: even the initial load is a CREATE TABLE AS SELECT followed
+    by a CREATE OR REPLACE TABLE AS SELECT rewrite of the same rows.
     """
 
     world.create_source(SCHEMA, [(1, "a", "x"), (2, "b", "y")])
@@ -137,7 +138,11 @@ def test_upstream_repartition_does_not_duplicate_a_downstream_append_load(
     Here nobody overwrote cur: A's only data change is an update, so B must append
     nothing (APPEND_LOAD: "Every row ever added to the source").
 
-    QA-DEFECT C48 (also the downstream effect of C41)
+    QA-DEFECT C48 (also the downstream effect of C41). Observed on Delta 4.5: A's
+    re-partitioning (CREATE OR REPLACE TABLE AS SELECT) is a partitioning change that
+    Delta's change feed refuses to read across (DELTA_CHANGE_DATA_FEED_INCOMPATIBLE_
+    SCHEMA_CHANGE), so B fails with HF-LOAD-012 and can only recover by dropping its
+    APPEND_LOAD target and re-loading from the current snapshot of cur.
     """
 
     world.create_source(SCHEMA, [(1, "a", "x"), (2, "b", "y"), (3, "c", "z")])

@@ -230,12 +230,22 @@ def count_jobs(spark: SparkSession, group: str) -> Iterator[dict[str, int]]:
     try:
         yield out
     finally:
+        # statusTracker is fed asynchronously by the listener bus: drain it first, or
+        # the last jobs of the block may not be registered yet on a loaded machine.
+        sc._jsc.sc().listenerBus().waitUntilEmpty(120000)  # type: ignore[union-attr]
         out["jobs"] = len(sc.statusTracker().getJobIdsForGroup(group))
         sc.setLocalProperty("spark.jobGroup.id", None)  # type: ignore[arg-type]
         sc.setLocalProperty("spark.job.description", None)  # type: ignore[arg-type]
 
 
 def staging_table(world: World, target: str = "tgt") -> str:
-    """The staging table of a World target, as the staging layer names it."""
+    """The staging table of a World target, as the staging layer names it.
 
-    return f"`{world.staging_db}`.`t_{world.target_db}__{target}_s`"
+    The name uses Address.namespace_str (the namespace plus a hash suffix), so it is
+    derived through the staging layer configuration rather than re-implemented.
+    """
+
+    target_address = address(world.target_db, target)
+    return world.context().staging_layer.get_table_identifier(
+        target_address.namespace_str, target_address.name
+    )
