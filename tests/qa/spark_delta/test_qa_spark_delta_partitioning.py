@@ -101,7 +101,7 @@ def test_partition_column_case_mismatch_does_not_rewrite_the_target_on_every_loa
     rewritten again (invariant): every rewrite is a data-changing overwrite that a
     downstream change-feed consumer sees as delete-all + insert-all.
 
-    QA-DEFECT C41. Observed: even the initial load is a CREATE TABLE AS SELECT followed
+    Regression for QA defect C41 (fixed). Observed before the fix: even the initial load is a CREATE TABLE AS SELECT followed
     by a CREATE OR REPLACE TABLE AS SELECT rewrite of the same rows.
     """
 

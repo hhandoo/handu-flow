@@ -14,6 +14,13 @@ handuflow_dir/
         └── customers.yml
 ```
 
+Every file whose name ends in `.yml` (any letter case) anywhere under
+`feed_configuration/` is a feed, whatever the folder names; symlinked folders are
+followed (a folder reached twice is read once). The list is made once, when the run is
+configured, and each file is read once: validation, the data quality checks and the
+loads all use the same list and the same file contents, so a file added or edited while
+the run is in progress has no effect on it.
+
 `Orchestrator.run()` validates the directory, `config.ini` and every feed before it reads
 any data. Each rule below is enforced by a validation in
 `src/handuflow/platform/validation/validations/`; a violation stops the run with stage
@@ -47,7 +54,7 @@ catalog and namespace.
 | Key | Required | Default | Meaning |
 |---|---|---|---|
 | `type` | yes | | `standard` (one file per run) or `rotating` (size-based rotation). |
-| `log_directory_name` | yes | | Folder under the project directory for logs. |
+| `log_directory_name` | yes | | Folder under the project directory for logs. Only this folder is skipped by the directory checks; a feed folder of the same name is validated like any other. |
 | `log_file_name` | yes | | File name stem; the run id is appended. |
 | `default_log_level` | yes | | Numeric Python level: `10` DEBUG, `20` INFO, `30` WARNING, `40` ERROR. |
 | `log_format` | no | `%(asctime)s - %(name)s - %(levelname)s - %(message)s` | Python `logging` format string. |
@@ -130,8 +137,16 @@ data_quality_checks:                   # required: at least one check group
 ### source and target
 
 `catalog` (optional), `namespace` (list of parts) and `name` identify the table;
-`format` is the table format. Identifiers are normalised (backticks removed, compared
-case-insensitively).
+`format` is the table format. Identifiers are normalised (surrounding blanks and one pair
+of backticks around a name removed, compared case-insensitively); a name with any other
+backtick is rejected (`HF-VALIDATION-106` source, `HF-VALIDATION-107` target). Tables are
+compared as Spark resolves them: an omitted or blank `catalog` is the session's current
+catalog (normally `spark_catalog`), and a namespace whose first part is a catalog of the
+session (`[spark_catalog, sales]`) names that catalog. With that comparison:
+
+- no two feeds may write the same target table (`HF-VALIDATION-105`), for every load
+  type;
+- a feed's target must not be its own source (`HF-VALIDATION-108`).
 
 ### feed_specs
 

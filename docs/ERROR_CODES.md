@@ -88,6 +88,9 @@ Raised as `ValidationError`.
 | `HF-VALIDATION-037` | `TARGET_INVALID` | target section is invalid. |
 | `HF-VALIDATION-038` | `TARGET_FIELD_MISSING` | A mandatory target field is missing or blank. |
 | `HF-VALIDATION-105` | `TARGET_WRITTEN_BY_SEVERAL_FEEDS` | Each target table must be written by only one feed; several feeds name it. |
+| `HF-VALIDATION-106` | `SOURCE_IDENTIFIER_INVALID` | source catalog, namespace and name may be wrapped in backticks but must not contain any other backtick. |
+| `HF-VALIDATION-107` | `TARGET_IDENTIFIER_INVALID` | target catalog, namespace and name may be wrapped in backticks but must not contain any other backtick. |
+| `HF-VALIDATION-108` | `TARGET_IS_SOURCE` | A feed's target table must not be its own source table. |
 | `HF-VALIDATION-039` | `FEED_SPECS_MISSING` | feed_specs section is missing. |
 | `HF-VALIDATION-040` | `FEED_SPECS_INVALID` | feed_specs section is invalid. |
 | `HF-VALIDATION-041` | `FEED_SPECS_PRIMARY_KEY_MISSING` | feed_specs.primary_key is mandatory. |

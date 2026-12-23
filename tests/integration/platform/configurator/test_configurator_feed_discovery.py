@@ -162,3 +162,42 @@ def test_listed_feeds_are_storage_paths_to_existing_files(
         assert isinstance(feed, StoragePath)
         assert Path(feed.uri).is_file()
         assert Path(feed.uri).read_text(encoding="utf-8").startswith("feed_meta:")
+
+
+def test_folder_named_like_the_log_directory_is_listed(
+    make_hf_dir: Callable[..., Path],
+    configure: Callable[..., Any],
+) -> None:
+    """
+    Regression for QA defect C01: no folder name exempts a feed, not even the
+    log_directory_name (logs) inside feed_configuration/.
+    """
+    hf_dir = make_hf_dir(feeds=["sales/logs/orders.yml", "logs/events.yml"])
+
+    _, context = configure(hf_dir)
+
+    feed_root = hf_dir / "feed_configuration"
+    assert _found(context) == {feed_root / "sales/logs/orders.yml", feed_root / "logs/events.yml"}
+
+
+def test_symlinked_folders_are_followed_once(
+    tmp_path: Path,
+    make_hf_dir: Callable[..., Path],
+    configure: Callable[..., Any],
+) -> None:
+    """
+    Regression for QA defect C03: feeds in a symlinked folder are listed (validation
+    and loading share this list), and a symlink loop does not repeat or hang.
+    """
+    shared = _write(tmp_path / "shared" / "customers.yml").parent
+    hf_dir = make_hf_dir(feeds=["sales/orders.yml"])
+    feed_root = hf_dir / "feed_configuration"
+    (feed_root / "shared").symlink_to(shared, target_is_directory=True)
+    (feed_root / "sales" / "loop").symlink_to(feed_root, target_is_directory=True)
+
+    _, context = configure(hf_dir)
+
+    assert _found(context) == {feed_root / "sales/orders.yml", feed_root / "shared/customers.yml"}
+    assert [feed.uri for feed in context.list_of_feed_ymls] == sorted(
+        feed.uri for feed in context.list_of_feed_ymls
+    )

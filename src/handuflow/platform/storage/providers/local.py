@@ -102,11 +102,32 @@ class LocalStorageProvider(StorageProvider):
         if not root.is_dir():
             return []
 
-        return [
-            StoragePath(str(file_path))
-            for file_path in root.rglob(f"*{normalized_extension}", case_sensitive=False)
-            if file_path.is_file()
-        ]
+        # Symlinked folders are followed (Path.is_dir follows links), like every
+        # other directory walk in handu-flow, so the feeds validation checks are
+        # the feeds the run loads. A folder already visited (a symlink loop or two
+        # links to one folder) is walked once.
+        found: list[StoragePath] = []
+        visited: set[tuple[int, int]] = set()
+        pending = [root]
+
+        while pending:
+            directory = pending.pop()
+            status = directory.stat()
+            key = (status.st_dev, status.st_ino)
+            if key in visited:
+                continue
+            visited.add(key)
+
+            for child in sorted(directory.iterdir(), reverse=True):
+                if child.is_dir():
+                    pending.append(child)
+                elif child.name.lower().endswith(normalized_extension):
+                    # Not only regular files: a dangling link named like a feed is
+                    # listed, so reading it fails loudly instead of the feed being
+                    # skipped.
+                    found.append(StoragePath(str(child)))
+
+        return found
 
     def read(
         self,

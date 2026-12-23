@@ -86,7 +86,7 @@ SPELLING_CASES = sorted(
 
 @pytest.mark.parametrize("case", SPELLING_CASES)
 def test_one_target_spelled_two_ways_is_rejected(case: str, world: World, tmp_path: Path) -> None:
-    """QA-DEFECT C02 (catalog spellings) / QA-REFUTES C02 (case, blanks, string namespace).
+    """Regression for QA defect C02 (fixed) (catalog spellings) / QA-REFUTES C02 (case, blanks, string namespace).
 
     load-types.md Preconditions: "Each target table is written by only one feed",
     checked at validation (HF-VALIDATION-105). CONFIGURATION.md: an empty catalog is the
@@ -151,7 +151,7 @@ def _assert_self_feed_writes_nothing(project: ValProject, world: World, label: s
 def test_full_load_whose_target_is_its_own_source_writes_nothing(
     spelled: bool, world: World, tmp_path: Path
 ) -> None:
-    """QA-DEFECT C04: a FULL_LOAD feed that writes its own source passes and overwrites it.
+    """Regression for QA defect C04 (fixed): a FULL_LOAD feed that writes its own source passes and overwrites it.
 
     Invariant, not stated in docs: a run never rewrites the table a feed reads. Every
     load pins and reads the source (load-types.md step 1 "Pin the source version") and

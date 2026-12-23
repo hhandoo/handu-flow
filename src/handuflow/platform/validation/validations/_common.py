@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any, cast
 
 import yaml
@@ -21,18 +22,34 @@ FEED_CONFIGURATION_DIR = "feed_configuration"
 YML_SUFFIX = ".yml"
 CONFIGURATION_FILE = "config.ini"
 
+# The context whose feed files are being validated. Set for the duration of
+# FeedConfigurationValidation._run_feed_configuration_validation so that
+# _load_yaml_document reads each file through the run's FeedFileContents (the
+# rule objects are shared singletons, so this cannot live on ``self``).
+_ACTIVE_CONTEXT: ContextVar[ConfigurationContext | None] = ContextVar(
+    "handuflow_validation_context",
+    default=None,
+)
+
 
 def ignored_paths(
     configuration_context: ConfigurationContext,
 ) -> tuple[set[str], set[str]]:
-    """Return directories and file names excluded from feed-configuration scans.
+    """Return the directories and file names the directory-structure scans skip.
 
-    The log directory is returned as configured, which may be a relative path
-    such as ``var/logs``; see ``Validation._is_ignored_directory``.
+    The only directory skipped is the run's log directory itself,
+    ``<project>/<log_directory_name>`` (``log_directory_name`` may be a relative
+    path such as ``var/logs``). A folder elsewhere that merely has the same name,
+    for example ``feed_configuration/sales/logs``, is not skipped; see
+    ``Validation._is_ignored_directory``. Feed files are never filtered: every
+    rule checks every file of ``ConfigurationContext.list_of_feed_ymls``.
     """
 
+    root = configuration_context.storage_path.uri.rstrip("/")
+    log_directory = configuration_context.logging.log_directory_name.strip().strip("/")
+
     return (
-        {configuration_context.logging.log_directory_name},
+        {f"{root}/{log_directory}"} if log_directory else set(),
         {configuration_context.logging.log_file_name},
     )
 
@@ -74,25 +91,18 @@ def require_mapping(
 class FeedConfigurationValidation(Validation):
     """Base class for validators that scan feed-configuration YAML files."""
 
+    @staticmethod
     def _discover_yml_files(
-        self,
-        provider: StorageProvider,
-        root: StoragePath,
-        ignored_directories: set[str],
-        ignored_files: set[str],
-        logger: logging.Logger,
+        configuration_context: ConfigurationContext,
     ) -> list[StoragePath]:
-        """Recursively collect YAML files under feed_configuration."""
+        """Return the run's feed files: the list the loaders use too.
 
-        files = self._recursive_file_lookup(
-            provider,
-            feed_configuration_path(root),
-            ignored_directories,
-            ignored_files,
-            logger,
-        )
+        Validation does not search feed_configuration/ again: the list was made
+        once, by ``SystemConfigurator.configure()``, so the feeds validated are
+        exactly the feeds that are loaded.
+        """
 
-        return [file_path for file_path in files if self._has_suffix(file_path, YML_SUFFIX)]
+        return list(configuration_context.list_of_feed_ymls)
 
     def _load_yaml_document(
         self,
@@ -103,10 +113,15 @@ class FeedConfigurationValidation(Validation):
         """Read and parse a YAML file, raising validation errors on failure."""
 
         try:
-            content = self._read_text(
-                provider,
-                yml_file,
-            )
+            configuration_context = _ACTIVE_CONTEXT.get()
+            if configuration_context is not None:
+                # The bytes the data quality and load managers will use too.
+                content = configuration_context.read_feed_file(yml_file).decode("utf-8")
+            else:
+                content = self._read_text(
+                    provider,
+                    yml_file,
+                )
 
             return yaml.safe_load(content)
 
@@ -152,7 +167,6 @@ class FeedConfigurationValidation(Validation):
         logger = configuration_context.logging.logger
         provider = configuration_context.storage_manager.provider
         root = configuration_context.storage_path
-        ignored_directories, ignored_files = ignored_paths(configuration_context)
         path = feed_configuration_path(root)
 
         logger.info(
@@ -161,14 +175,9 @@ class FeedConfigurationValidation(Validation):
             path.uri,
         )
 
+        token = _ACTIVE_CONTEXT.set(configuration_context)
         try:
-            yml_files = self._discover_yml_files(
-                provider,
-                root,
-                ignored_directories,
-                ignored_files,
-                logger,
-            )
+            yml_files = self._discover_yml_files(configuration_context)
 
             logger.info(
                 "Found %d YAML files for %s validation",
@@ -201,6 +210,9 @@ class FeedConfigurationValidation(Validation):
                 ValidationErrors.VALIDATION_UNKNOWN,
                 cause=exc,
             ) from exc
+
+        finally:
+            _ACTIVE_CONTEXT.reset(token)
 
         logger.info(success_message)
 

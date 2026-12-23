@@ -589,7 +589,7 @@ class LoadStrategy(ABC):
         if optimize_command is None or not optimize_command.enabled:
             return
 
-        if table.format != "delta":
+        if table.format.strip().lower() != "delta":
             raise ValueError(
                 f"OPTIMIZE is only supported for Delta tables. Got format={table.format!r}."
             )
@@ -628,7 +628,7 @@ class LoadStrategy(ABC):
         drop both, and with them handuflow.sourceVersion).
         """
 
-        if table.format != "delta":
+        if table.format.strip().lower() != "delta":
             raise ValueError(
                 f"Partitioning is only supported for Delta tables. Got format={table.format}."
             )
@@ -646,8 +646,12 @@ class LoadStrategy(ABC):
         if detail is None:
             raise ValueError(f"Unable to retrieve table details for {table_identifier}.")
         current_partition_columns = list(detail["partitionColumns"])
-        # No partitioning change is required.
-        if current_partition_columns == requested_partition_columns:
+        # No partitioning change is required. Column names are compared the way
+        # Spark resolves them (spark.sql.caseSensitive=false): ['Region'] is the
+        # partition column 'region' that Delta reports.
+        if [column.lower() for column in current_partition_columns] == [
+            column.lower() for column in requested_partition_columns
+        ]:
             return
 
         writer = (

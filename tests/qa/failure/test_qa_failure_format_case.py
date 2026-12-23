@@ -25,6 +25,7 @@ from hf_qa_failure_faults import (
     SCHEMA,
     Rig,
     chain_text,
+    data_ops,
     manifest_with_target_format,
     outcome,
     run_manifest,
@@ -47,7 +48,7 @@ from handuflow.orchestrator.run_result import RunResult, RunStage
 
 @pytest.mark.parametrize("load_type", ["APPEND_LOAD", "INCREMENTAL_CDC", "SCD_TYPE_2"])
 def test_change_feed_load_into_target_format_Delta_succeeds(world: World, load_type: str) -> None:
-    """QA-DEFECT C05: an initial load into a target declared ``format: Delta`` must succeed.
+    """Regression for QA defect C05 (fixed): an initial load into ``format: Delta`` succeeds.
 
     Expected: a successful INITIAL LoadResult (the format passed validation, and the load
     reads and writes Delta tables either way). Actual: ValueError("Partitioning is only
@@ -62,7 +63,7 @@ def test_change_feed_load_into_target_format_Delta_succeeds(world: World, load_t
 
 
 def test_full_load_into_target_format_DELTA_with_optimize_succeeds(world: World) -> None:
-    """QA-DEFECT C05 (FULL_LOAD): ``format: DELTA`` with optimize_command enabled must load.
+    """Regression for QA defect C05 (fixed): FULL_LOAD into ``format: DELTA`` with optimize.
 
     docs CONFIGURATION.md: optimize_command "Runs OPTIMIZE after the load". Actual: the
     overwrite and the ALTER commit, then ``_optimize_table`` raises a bare ValueError.
@@ -77,13 +78,16 @@ def test_full_load_into_target_format_DELTA_with_optimize_succeeds(world: World)
     assert result.success, result
 
 
-def test_target_format_Delta_failures_leave_committed_data_consistent(world: World) -> None:
-    """What the C05 failure commits, run after run (invariant, not stated in docs).
+def test_target_format_Delta_loads_commit_consistent_data(world: World) -> None:
+    """Regression for QA defect C05 (fixed): what loads into ``format: Delta`` commit.
 
-    Every run that fails with the ValueError has already committed its data and progress
-    (the target equals the oracle at each V, sourceVersion = V), no VACUUM ever runs, the
-    error is a bare ValueError (not a HanduflowError), and a run with an unchanged source
-    returns UNCHANGED success, hiding the failure. No data is lost or duplicated.
+    This test used to pin the defective behaviour (every run raised a bare ValueError
+    from step 8 after its data commit). That oracle contradicted the documented
+    contract quoted in the module docstring (a feed that passes validation loads; every
+    error is a HanduflowError), so it now checks the same commits against the contract:
+    each run succeeds, the target equals the oracle at each V with sourceVersion = V,
+    no partitioning rewrite happens, and a run with an unchanged source returns
+    UNCHANGED without writing to the target.
     """
 
     world.create_source(SCHEMA, BASE_ROWS)
@@ -92,30 +96,30 @@ def test_target_format_Delta_failures_leave_committed_data_consistent(world: Wor
     rig.initial_rows = snapshot(world.spark, world.src(), rig.initial_version)
     manifest = manifest_with_target_format(world, "INCREMENTAL_CDC", "Delta")
 
-    first = outcome(lambda: run_manifest(world, manifest, INITIAL_RUN))
-    assert type(first) is ValueError and "format=Delta" in str(first), repr(first)
+    first = run_manifest(world, manifest, INITIAL_RUN)
+    assert first.success and first.load_mode == "INITIAL", first
     assert table_property(world.spark, world.tgt(), "handuflow.sourceVersion") == str(
         rig.initial_version
     )
     assert_same_rows(rig.initial_rows, table_rows(world.spark, world.tgt()), BUSINESS)
 
     version = rig.change()
-    second = outcome(lambda: run_manifest(world, manifest, FAILED_RUN))
-    assert type(second) is ValueError, repr(second)
+    second = run_manifest(world, manifest, FAILED_RUN)
+    assert second.success, second
     assert table_property(world.spark, world.tgt(), "handuflow.sourceVersion") == str(version)
-    rig.assert_target_matches(version, "after the second failing run")
-    ops = [op for _, op in rig.state().ops]
-    assert ops == ["CREATE TABLE AS SELECT", "MERGE", "SET TBLPROPERTIES"], ops
+    rig.assert_target_matches(version, "after the second run")
+    ops = data_ops([op for _, op in rig.state().ops])
+    assert ops == ["CREATE TABLE AS SELECT", "MERGE"], ops
 
     third = run_manifest(world, manifest, RETRY_RUN)
     assert third.success and third.load_mode == "UNCHANGED", third
-    assert [op for _, op in rig.state().ops] == ops, "UNCHANGED wrote to the target"
+    assert data_ops([op for _, op in rig.state().ops]) == ops, "UNCHANGED wrote to the target"
 
 
 def test_orchestrator_runs_a_validated_feed_with_target_format_Delta(
     world: World, tmp_path: Path
 ) -> None:
-    """QA-DEFECT C05 through the public API: a feed that passes validation must load.
+    """Regression for QA defect C05 (fixed), public API: a feed that passes validation loads.
 
     docs API_REFERENCE.md: "Validation and data quality failures are returned as
     RunResult(success=False, ...)". The feed (INCREMENTAL_CDC, target format ``Delta``)
