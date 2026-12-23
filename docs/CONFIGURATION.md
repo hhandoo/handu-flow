@@ -54,9 +54,7 @@ catalog and namespace.
 | Key | Required | Default | Meaning |
 |---|---|---|---|
 | `type` | yes | | `standard` (one file per run) or `rotating` (size-based rotation). |
-| `log_directory_name` | yes | | Folder under the project directory for logs. Only this folder is skipped by the directory checks; a feed folder of the same name is validated like any other. |
-| `log_file_name` | yes | | File name stem; the run id is appended. |
-| `log_directory_name` | yes | | Folder under the project directory for logs: a relative path such as `logs` or `logs/app`. An absolute path, a URI or a `..` segment is rejected with `HF-CONFIGURATION-005`. |
+| `log_directory_name` | yes | | Folder under the project directory for logs: a relative path such as `logs` or `logs/app`. An absolute path, a URI or a `..` segment is rejected with `HF-CONFIGURATION-005`. Only this folder is skipped by the directory checks; a feed folder of the same name is validated like any other. |
 | `log_file_name` | yes | | File name stem; the run id is appended. A plain name: a `/` or `\` (or a drive prefix such as `C:`) is rejected with `HF-CONFIGURATION-005`. |
 | `default_log_level` | yes | | Numeric Python level: `10` DEBUG, `20` INFO, `30` WARNING, `40` ERROR. |
 | `log_format` | no | `%(asctime)s - %(name)s - %(levelname)s - %(message)s` | Python `logging` format string. |
