@@ -98,19 +98,20 @@ def test_restore_in_the_range_appends_except_all_of_the_two_snapshots(world: Wor
     assert len(messages) == 1 and str([version]) in messages[0], warnings_of(caplog, world)
 
 
-def test_restore_in_the_range_keeps_every_row_ever_added(world: World, caplog) -> None:
-    """QA-DEFECT C42: with any RESTORE in L+1..V, rows inserted and later removed are never
-    appended, an UPDATE is appended as a new row, and no not-append-only WARNING is logged.
+def test_restore_in_the_range_with_deletes_and_updates_follows_the_snapshot_rule(
+    world: World, caplog
+) -> None:
+    """Pins documented behaviour; QA review C42: not a defect, see verifier reasoning.
 
-    docs/load-types.md: APPEND_LOAD target holds "Every row ever added to the source";
-    "Incremental load: the change feed rows with _change_type = insert ... Updates and
-    deletes in the source are ignored by design. If the range holds update or delete
-    changes, the load logs a WARNING listing those commit versions." The snapshot rule
-    ("rows present at V and not at L") contradicts these when the range also holds
-    inserts that were deleted, updates, or inserts rolled back by the RESTORE; the change
-    data of the ordinary (non-RESTORE) commits is trustworthy and says what was added.
-    Expected = initial snapshot + inserts of the non-RESTORE commits (oracle from
-    snapshots per commit), with no updated value appended.
+    docs/load-types.md "When the change feed cannot be trusted": with a RESTORE in
+    L+1..V, APPEND_LOAD appends "rows present at V and not at L (EXCEPT ALL on the
+    business columns)" and "logs at WARNING that it used a snapshot comparison"; the
+    not-append-only WARNING belongs to change-feed reads only. This range also holds an
+    insert later deleted (3c), an update (1 -> a2) and an insert rolled back by the
+    RESTORE (5e). Under the documented rule 3c and 5e are not appended and the updated
+    row 1a2 is appended as new (the doc's load-type table, "Every row ever added", reads
+    differently: a doc clarification, recorded by the verifier). Oracle: EXCEPT ALL in
+    plain Python over the two time-travel snapshots (Counter subtraction).
     """
 
     spark = world.spark
@@ -119,9 +120,7 @@ def test_restore_in_the_range_keeps_every_row_ever_added(world: World, caplog) -
     base = latest(spark, world.src())
     world.insert(SCHEMA, [(3, "c")])
     world.sql(f"DELETE FROM {world.src()} WHERE id = 3")
-    v_delete = latest(spark, world.src())
     world.sql(f"UPDATE {world.src()} SET name = 'a2' WHERE id = 1")
-    v_update = latest(spark, world.src())
     world.insert(SCHEMA, [(4, "d")])
     keep = latest(spark, world.src())
     world.insert(SCHEMA, [(5, "e")])
@@ -131,23 +130,18 @@ def test_restore_in_the_range_keeps_every_row_ever_added(world: World, caplog) -
     result = world.load("APPEND_LOAD", run_id="run-1")
     assert result.success and result.load_mode == "SNAPSHOT_COMPARISON", result
 
-    expected = with_version(snapshot_rows(spark, world.src(), base, BUSINESS), base)
-    expected += inserted_by_commit(spark, world.src(), base + 1, version, BUSINESS, restore="none")
-    assert sorted(r["id"] for r in expected) == [1, 2, 3, 4, 5]
+    expected = _snapshot_expected(world, base, version)
+    assert sorted((r["id"], r["name"]) for r in expected) == [
+        (1, "a"),
+        (1, "a2"),
+        (2, "b"),
+        (4, "d"),
+    ]
     actual = table_rows(spark, world.tgt())
-
-    problems: list[str] = []
-    expected_pairs = sorted((r["id"], r["name"]) for r in expected)
-    actual_pairs = sorted((r["id"], r["name"]) for r in actual)
-    if actual_pairs != expected_pairs:
-        problems.append(f"target rows {actual_pairs}, expected {expected_pairs}")
-    not_append_only = [m for m in warnings_of(caplog, world) if "not append-only" in m]
-    if not any(str(v_delete) in m and str(v_update) in m for m in not_append_only):
-        problems.append(
-            f"no WARNING listing the delete/update commits {[v_delete, v_update]}: "
-            f"{warnings_of(caplog, world)}"
-        )
-    assert not problems, problems
+    assert_same_rows(expected, actual, [*BUSINESS, SV], label="snapshot comparison")
+    assert properties(spark, world.tgt())["handuflow.sourceVersion"] == str(version)
+    messages = [m for m in warnings_of(caplog, world) if "comparing the source snapshots" in m]
+    assert len(messages) == 1 and str([version]) in messages[0], warnings_of(caplog, world)
 
 
 def test_map_column_with_restore_in_the_range_loads_by_snapshot_comparison(

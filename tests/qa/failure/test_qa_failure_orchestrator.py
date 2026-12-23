@@ -230,20 +230,24 @@ def _log_files(project: Project) -> list[Path]:
     return sorted(project.root.glob("logs/**/*.log"))
 
 
-def test_run_with_an_unwritable_log_directory_is_not_reported_as_logged(
+def test_unwritable_log_directory_follows_the_python_logging_contract(
     world: World, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    """QA-DEFECT NEW-failure-1: log writes that fail are dropped; the run reports success.
+    """Pins documented behaviour; QA review NEW-failure-1: not a defect, see verifier
+    reasoning.
 
-    README: "Each run logs to <directory>/<log_directory_name>/YYYY/MM/DD/
-    <log_file_name>_<run_id>.log". With the log directory read-only (immutable), no
-    record can be written. Expected: the run either writes its log or fails with a
-    HanduflowError; it must not report a successful run that left no log. Actual:
-    StorageFileHandler.emit hands every OSError to logging.Handler.handleError, the run
-    returns success, and no log file exists (only stderr shows "--- Logging error ---").
-    The loaded data itself is correct.
+    README "Errors and logging": each run logs to its file "through Python ``logging``".
+    The standard library contract (logging.Handler.emit / handleError) is that a failed
+    log write never breaks the application: with ``logging.raiseExceptions`` (the
+    default) the error is reported on stderr as "--- Logging error ---" and the program
+    goes on. No doc says a run fails when its log cannot be written. With the log
+    directory immutable, the oracle is: the run completes, the data equals the source
+    (independent read), the failed writes are reported on stderr, and no log file exists.
     """
 
+    import logging
+
+    assert logging.raiseExceptions, "precondition: the stdlib default reports log errors"
     world.create_source(SCHEMA, BASE_ROWS)
     project = _checked_project(world, tmp_path / "project")
     logs = project.root / "logs"
@@ -251,15 +255,11 @@ def test_run_with_an_unwritable_log_directory_is_not_reported_as_logged(
     with immutable(logs):
         result = outcome(lambda: project.run(world.spark))
     stderr = capfd.readouterr().err
-    if isinstance(result, Exception):
-        assert isinstance(result, HanduflowError), chain_text(result)
-        return
+    assert isinstance(result, RunResult), chain_text(result)
+    assert result.success and result.stage == RunStage.COMPLETED, result
     _assert_loaded(world, "src", "tgt", "loaded with an unwritable log directory")
-    assert "Logging error" in stderr, "precondition: the log writes failed"
-    assert _log_files(project), (
-        f"run {result.run_id} reported success={result.success} ({result.stage}) "
-        "but wrote no log file"
-    )
+    assert "--- Logging error ---" in stderr, "the failed log writes were not reported"
+    assert _log_files(project) == []
 
 
 def test_log_storage_exhausted_during_the_load_keeps_earlier_log_and_data_intact(
@@ -272,7 +272,8 @@ def test_log_storage_exhausted_during_the_load_keeps_earlier_log_and_data_intact
     already written, and does not change what is loaded. Asserted: the run completes,
     the target equals the oracle, the log still holds the validation records written
     before the fault and the records after it, every line is a whole record, and the
-    load-stage records are missing (they are lost, see NEW-failure-1).
+    load-stage records are missing (they are lost; see
+    test_unwritable_log_directory_follows_the_python_logging_contract).
     """
 
     world.create_source(SCHEMA, BASE_ROWS)

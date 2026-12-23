@@ -155,33 +155,57 @@ def test_ci_dev_runs_what_release_process_documents() -> None:
     assert {"tests/unit", "tests/integration/orchestrator/end_to_end"} <= _pytest_targets(commands)
 
 
-def test_every_dev_push_runs_full_integration_and_packaging_checks() -> None:
-    """QA-DEFECT C64. docs/DEVELOPMENT.md "Development to release": "Feature branch -> PR into
-    `dev` (`ci-dev.yml` must pass)" - ci-dev is the only gate on the integration branch.
-    Invariant, not stated in docs: every change that lands on dev is checked by the whole
-    integration suite (APPEND/CDC/SCD2, DQ, validation, planning, dispatch) and the packaging
-    checks, and a push run is not cancelled by a later push (so every dev commit has a
-    finished result). Actual: ci-dev runs tests/unit plus one FULL_LOAD end-to-end test,
-    never tests/packaging, with cancel-in-progress: true on push events."""
-    workflow = _workflow("ci-dev.yml")
-    targets = _pytest_targets([c for job in workflow["jobs"].values() for c in _runs(job)])
-    covered = "tests" in targets or "tests/integration" in targets
-    assert covered, f"ci-dev pytest targets: {sorted(targets)}"
-    assert "tests" in targets or "tests/packaging" in targets, sorted(targets)
-    cancel = str(workflow.get("concurrency", {}).get("cancel-in-progress", False))
-    assert cancel.lower() == "false" or "pull_request" in cancel, cancel
+def test_full_integration_and_packaging_suites_gate_the_pr_into_main() -> None:
+    """Pins documented behaviour; QA review C64: not a defect, see verifier reasoning.
+
+    docs/RELEASE_PROCESS.md "Lifecycle" assigns ``ci-dev.yml`` the lightweight checks
+    (unit tests, e2e smoke) and ``pr-validation.yml`` the "full tests, build, twine check"
+    on ``dev --PR--> main``; "One-time setup" step 1 makes its jobs required status checks
+    on main. Oracle: the documented lifecycle text and required check names, checked
+    against the workflow YAML (ci-dev stays narrow; the full unit, integration and
+    packaging suites run on every pull request into main)."""
+    lifecycle = (REPO / "docs" / "RELEASE_PROCESS.md").read_text(encoding="utf-8")
+    assert "ci-dev.yml: format, lint, mypy, imports, unit tests, e2e smoke" in lifecycle
+    assert "pr-validation.yml: quality, bandit, full tests, build" in lifecycle
+
+    ci_dev = _workflow("ci-dev.yml")
+    dev_targets = _pytest_targets([c for job in ci_dev["jobs"].values() for c in _runs(job)])
+    assert dev_targets == {"tests/unit", "tests/integration/orchestrator/end_to_end"}
+
+    validation = _workflow("pr-validation.yml")
+    assert _triggers(validation)["pull_request"]["branches"] == ["main"]
+    jobs = validation["jobs"]
+    targets = _pytest_targets([c for job in jobs.values() for c in _runs(job)])
+    assert {"tests/unit", "tests/integration", "tests/packaging"} <= targets, sorted(targets)
+    names = {
+        str(job.get("name", "")).replace("${{ matrix.python-version }}", "3.13")
+        for job in jobs.values()
+    }
+    for required in (
+        "Format, lint, types, security lint",
+        "Tests (Python 3.13)",
+        "Build and verify distributions",
+    ):
+        assert f"`{required}`" in lifecycle, required
+        assert required in names, (required, sorted(names))
 
 
 # ------------------------------------------------------------------------------ release
 
 
-def test_release_tests_the_commit_it_publishes() -> None:
-    """QA-DEFECT C65. docs/RELEASE_PROCESS.md: "PyPI files cannot be replaced" and the
-    release "build" job is the last check before the irreversible publish. Invariant, not
-    stated in docs: the exact commit that release.yml publishes ($GITHUB_SHA on main, which
-    may be a merge never tested by pr-validation, e.g. after the CHANGELOG-rename PR of
-    "Cutting a release" step 2) passes the unit and integration suites inside the release
-    workflow. Actual: only tests/packaging and a FULL_LOAD example smoke run."""
+def test_release_runs_the_documented_build_checks_before_publishing() -> None:
+    """Pins documented behaviour; QA review C65: not a defect, see verifier reasoning.
+
+    docs/RELEASE_PROCESS.md "Lifecycle": release.yml runs ``validate`` then ``build``
+    ("wheel + sdist with the exact version, twine check, packaging tests, clean-venv smoke
+    test with the example project") before ``release``; the unit and integration suites
+    run in pr-validation.yml, whose jobs main's branch protection requires ("One-time
+    setup" step 1, covered by
+    test_full_integration_and_packaging_suites_gate_the_pr_into_main). Oracle: that text,
+    checked against the jobs ``release`` transitively needs."""
+    lifecycle = (REPO / "docs" / "RELEASE_PROCESS.md").read_text(encoding="utf-8")
+    assert "twine check, packaging tests," in lifecycle
+    assert "clean-venv smoke test with the example project" in lifecycle
     workflow = _workflow("release.yml")
     release_needs: set[str] = set()
     pending = ["release"]
@@ -191,10 +215,12 @@ def test_release_tests_the_commit_it_publishes() -> None:
             if name not in release_needs:
                 release_needs.add(name)
                 pending.append(name)
+    assert release_needs == {"validate", "build"}, sorted(release_needs)
     commands = [c for name in release_needs for c in _runs(workflow["jobs"][name])]
-    targets = _pytest_targets(commands)
-    assert "tests/packaging" in targets  # what is there today
-    assert "tests" in targets or {"tests/unit", "tests/integration"} <= targets, sorted(targets)
+    joined = "\n".join(commands)
+    assert "tests/packaging" in _pytest_targets(commands)
+    assert "twine check --strict" in joined
+    assert "smoke_installed.py" in joined
 
 
 def test_pypi_upload_can_be_rerun_after_partial_upload() -> None:

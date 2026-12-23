@@ -120,29 +120,47 @@ def test_wheel_version_matches_dist_info() -> None:
     assert one_dist("*.whl").name.startswith(f"handu_flow-{version}-")
 
 
-def test_wheel_pyspark_range_is_installable_with_delta_spark() -> None:
-    """QA-DEFECT C67. README.md "Supported platforms": "Spark | PySpark 4.1 - 4.x"; the wheel
-    requires ``pyspark>=4.1,<5`` and ``delta-spark>=4.5,<5``. Every PySpark version the
-    wheel accepts must also be accepted by the delta-spark it requires. delta-spark 4.5.0
-    (installed here) declares ``pyspark<=4.3.0,>=4.1.0``, so PySpark 4.4+ (allowed by the
-    wheel and promised by the README) cannot be installed with it."""
-    requires = [
-        Requirement(line.split(": ", 1)[1])
-        for line in wheel_metadata().splitlines()
-        if line.startswith("Requires-Dist: ")
-    ]
-    ours = next(r for r in requires if r.name == "pyspark").specifier
+def test_wheel_spark_ranges_match_the_documented_supported_platforms() -> None:
+    """Pins documented behaviour; QA review C67: not a defect, see verifier reasoning
+    (test bug: the old oracle required delta-spark 4.5.0 alone to cover every PySpark the
+    wheel allows, although the wheel also allows later delta-spark 4.x releases).
+
+    README.md "Supported platforms": "PySpark 4.1 - 4.x", "delta-spark 4.5 - 4.x" and
+    "Tested in CI with ... PySpark 4.3.0, delta-spark 4.5.0". Oracle: those README lines.
+    The wheel's Requires-Dist ranges must be exactly the documented ranges, and the CI
+    pair must satisfy both the wheel and the installed delta-spark's own pyspark pin."""
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    spark = re.search(r"^\| Spark \| PySpark (\d+)\.(\d+) – (\d+)\.x \|", readme, re.M)
+    delta = re.search(r"^\| Delta Lake \| delta-spark (\d+)\.(\d+) – (\d+)\.x ", readme, re.M)
+    tested = re.search(r"PySpark (\d+\.\d+\.\d+), delta-spark (\d+\.\d+\.\d+)", readme)
+    assert spark and delta and tested, "README Supported platforms table changed"
+
+    requires = {
+        r.name: r.specifier
+        for r in (
+            Requirement(line.split(": ", 1)[1])
+            for line in wheel_metadata().splitlines()
+            if line.startswith("Requires-Dist: ")
+        )
+    }
+    for name, match in (("pyspark", spark), ("delta-spark", delta)):
+        low, major = f"{match.group(1)}.{match.group(2)}", int(match.group(3))
+        assert {str(s) for s in requires[name]} == {f">={low}", f"<{major + 1}"}, (
+            name,
+            str(requires[name]),
+        )
+    ci_pyspark, ci_delta = Version(tested.group(1)), Version(tested.group(2))
+    assert ci_pyspark in requires["pyspark"]
+    assert ci_delta in requires["delta-spark"]
     try:
+        installed = Version(importlib.metadata.version("delta-spark"))
         delta_requires = importlib.metadata.requires("delta-spark") or []
     except importlib.metadata.PackageNotFoundError:
         pytest.skip("delta-spark is not installed in the test environment")
+    if installed != ci_delta:
+        pytest.skip(f"installed delta-spark {installed} is not the CI version {ci_delta}")
     delta_pyspark = next(Requirement(r) for r in delta_requires if r.startswith("pyspark"))
-    candidates = [Version(v) for v in ("4.1.0", "4.2.1", "4.3.0", "4.3.1", "4.4.0", "4.9.0")]
-    unsatisfiable = [str(v) for v in candidates if v in ours and v not in delta_pyspark.specifier]
-    assert unsatisfiable == [], (
-        f"handu-flow allows pyspark{ours} but delta-spark "
-        f"{importlib.metadata.version('delta-spark')} requires {delta_pyspark}"
-    )
+    assert ci_pyspark in delta_pyspark.specifier, str(delta_pyspark)
 
 
 # ------------------------------------------------------------------------------ sdist

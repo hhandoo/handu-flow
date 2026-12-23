@@ -180,80 +180,72 @@ def test_parallel_feeds_run_with_the_callers_spark_local_properties(
 # ------------------------------------------------------------------------------ C55
 
 
-def test_a_feed_reading_another_feeds_target_without_depends_on_is_ordered_or_flagged(
+def test_undeclared_dependency_runs_in_parallel_and_depends_on_orders_it(
     world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """QA-DEFECT C55.
+    """Pins documented behaviour; QA review C55: not a defect, see verifier reasoning.
 
     docs/CONFIGURATION.md: "depends_on | no | List of unique_identifiers that must finish
     before this feed loads"; docs/ARCHITECTURE.md "5. Plan: LoadPlanner orders feeds by
-    depends_on into waves"; "Validated before anything runs" (README). The docs do not
-    say that a feed reading another feed's target must declare depends_on.
+    depends_on into waves"; README: feeds in the same wave load in parallel threads.
+    Ordering comes only from depends_on; a feed that reads another feed's target must
+    declare it (inferring or warning about the dependency is a P3 enhancement).
 
-    B (FULL_LOAD) reads A's target and does not declare depends_on. Both are planned
-    into wave 0 and run in parallel, so what B loads depends on thread timing. Run 1 is
-    forced A-then-B (B gets this run's data), run 2 is forced B-then-A (B gets the
-    previous run's data) - both runs report success with no warning.
-
-    Invariant, not stated in docs: a successful run gives a deterministic result, so
-    either validation rejects or warns about the undeclared dependency, or the planner
-    orders B after A and B holds A's output of this run. Asserted on run 2.
+    B (FULL_LOAD) reads A's target. Run 1 without depends_on: oracle - both feeds are
+    planned into one parallel root wave (run forced A-then-B so B's source exists). Run 2
+    with ``depends_on: [A]`` after a source change, with A slowed down: oracle - B is
+    planned into wave 1 after A, and t_b equals the source snapshot at this run's V
+    (independent read with versionAsOf), whatever the thread timing.
     """
+
+    import time
 
     spark = world.spark
     source = Source(world, "s", random.Random(55)).create()
     s, t = world.source_db, world.target_db
     project = Project(tmp_path / "c55", staging_db=world.staging_db)
     project.add_feed("a.yml", feed_yaml("A", "FULL_LOAD", (s, "s"), (t, "t_a")))
-    project.add_feed(
-        "b.yml", feed_yaml("B", "FULL_LOAD", (t, "t_a"), (t, "t_b"), enforce_schema=BUSINESS_SCHEMA)
-    )
+    b_args = ("B", "FULL_LOAD", (t, "t_a"), (t, "t_b"))
+    project.add_feed("b.yml", feed_yaml(*b_args, enforce_schema=BUSINESS_SCHEMA))
     order: dict = {}
 
     def before(feed: str, _strategy: object, _args: tuple) -> None:
-        first, second = order["first"], order["second"]
-        if feed == second:
-            wait(order["done"], f"{first} to finish")
+        if order.get("slow") == feed:
+            time.sleep(2)
+        if feed == order.get("second"):
+            wait(order["done"], f"{order['first']} to finish")
 
     def after(feed: str, _strategy: object, _result: object) -> None:
-        if feed == order["first"]:
+        if feed == order.get("first"):
             order["done"].set()
 
-    wrap_method(monkeypatch, FullLoadStrategy, "execute", before=before, after=after)
-    runs = []
-    for first, second in (("A", "B"), ("B", "A")):
-        if runs:
-            source.mutate()
-        order.update(first=first, second=second, done=threading.Event())
-        v = source.version()
-        outcome = run_project(spark, project)
-        text = read_logs(project)
-        runs.append(
-            {
-                "order": f"{first} then {second}",
-                "success": outcome.success,
-                "error": repr(outcome.error),
-                "source_version": v,
-                "t_b_equals_source_at_v": sorted(
-                    (r["id"], r["amount"]) for r in table_rows(spark, f"{t}.t_b")
-                )
-                == sorted((r["id"], r["amount"]) for r in snapshot(spark, source.table, v)),
-                "one_parallel_wave": "[wave 0]  (2 feeds, parallel)  roots" in text,
-            }
+    def t_b_is_source_at(version: int) -> bool:
+        return sorted((r["id"], r["amount"]) for r in table_rows(spark, f"{t}.t_b")) == sorted(
+            (r["id"], r["amount"]) for r in snapshot(spark, source.table, version)
         )
-        assert outcome.success, (runs[-1], outcome.result)
-    record_evidence("dispatch_undeclared_dependency", {"runs": runs})
-    assert runs[0]["one_parallel_wave"] and runs[0]["t_b_equals_source_at_v"]
-    warned = [
-        line
-        for line in read_logs(project).splitlines()
-        if (" - WARNING - " in line or " - ERROR - " in line) and "depends_on" in line
-    ]
-    fresh = runs[1]["t_b_equals_source_at_v"]
-    assert fresh or warned, (
-        "B silently loaded the previous run's copy of A's target in a successful run "
-        f"(no depends_on, no warning, same wave as A): {runs}"
-    )
+
+    wrap_method(monkeypatch, FullLoadStrategy, "execute", before=before, after=after)
+
+    order.update(first="A", second="B", done=threading.Event())
+    v1 = source.version()
+    first = run_project(spark, project)
+    assert first.success, (first.error, first.result)
+    text = read_logs(project)
+    assert "[wave 0]  (2 feeds, parallel)  roots" in text, text
+    assert "[wave 1]" not in text
+    assert t_b_is_source_at(v1)
+
+    project.add_feed("b.yml", feed_yaml(*b_args, depends_on=["A"], enforce_schema=BUSINESS_SCHEMA))
+    order.clear()
+    order["slow"] = "A"
+    source.mutate()
+    v2 = source.version()
+    assert v2 > v1
+    second = run_project(spark, project)
+    assert second.success, (second.error, second.result)
+    text = read_logs(project)
+    assert "[wave 1]  (1 feed, sequential)  after: A" in text, text
+    assert t_b_is_source_at(v2), "B did not load A's output of this run"
 
 
 # ------------------------------------------------------------------------------ C56

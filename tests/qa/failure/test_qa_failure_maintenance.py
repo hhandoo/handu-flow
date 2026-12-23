@@ -12,8 +12,9 @@ README.md, "Errors and logging": "All handu-flow errors are HanduflowError subcl
 
 A step-8 failure happens after steps 6 and 7 committed. The tests record what is then
 committed (data and progress), that the failure is reported, and what a re-run does once
-the fault is removed (C45: the source is unchanged, so the re-run returns UNCHANGED and the
-failed maintenance is never retried).
+the fault is removed: with the source unchanged the re-run returns UNCHANGED and writes
+nothing (step 4), and the failed maintenance runs with the next source change (QA review
+C45: not a defect, see verifier reasoning).
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from hf_qa_failure_faults import (
     FAILED_RUN,
     LOAD_TYPES,
     RETRY_RUN,
+    SCHEMA,
     Injected,
     Rig,
     SqlSpy,
@@ -42,6 +44,20 @@ from handuflow.platform.exceptions import DataFlowError, LoadErrors
 
 BROKEN_OPTIMIZE = OptimizeCommand(enabled=True, zorder_by=["no_such_column"])
 FIXED_OPTIMIZE = OptimizeCommand(enabled=True, zorder_by=["qty"])
+NEXT_RUN = "qa-next-change"
+
+
+def _unchanged_then_changed(rig: Rig) -> int:
+    """Re-run with the source unchanged (step 4: UNCHANGED, nothing written), then commit
+    one more source row; returns the target version before the changed run."""
+
+    unchanged_from = latest_version(rig.spark, rig.tgt)
+    result = rig.load(RETRY_RUN)
+    assert result.success and result.load_mode == "UNCHANGED", result
+    assert counts(result) == (0, 0, 0, 0, 0)
+    assert latest_version(rig.spark, rig.tgt) == unchanged_from, "UNCHANGED wrote a commit"
+    rig.world.insert(SCHEMA, [(30, "n30", 300)])
+    return unchanged_from
 
 
 def _committed_then_failed(rig: Rig, before: int, version: int, label: str) -> list[str]:
@@ -95,17 +111,16 @@ def test_optimize_failure_after_commit_is_reported_with_its_code(
 
 
 @pytest.mark.parametrize("load_type", ["FULL_LOAD", "INCREMENTAL_CDC"])
-def test_failed_optimize_is_applied_once_the_command_is_fixed(
+def test_fixed_optimize_runs_with_the_next_source_change(
     make_rig: Callable[..., Rig], load_type: str
 ) -> None:
-    """QA-DEFECT C45: a failed OPTIMIZE is never retried; the next run reports success.
+    """Pins documented behaviour; QA review C45: not a defect, see verifier reasoning.
 
-    docs CONFIGURATION.md: optimize_command "Runs OPTIMIZE after the load"; load-types.md
-    step 8 runs it in every load. After the OPTIMIZE of the load that committed V failed,
-    the operator fixes the command and re-runs. Invariant asserted: once a run reports
-    success, the configured OPTIMIZE has run on the data committed for V. Actual: the
-    re-run returns UNCHANGED before step 8 (step 4, "L == V"), so OPTIMIZE never runs
-    until the source changes again, while every later run reports success.
+    docs/load-types.md step 4: "L == V: the source is unchanged. Nothing is written to
+    staging or target." Step 8 runs optimize_command in every load that reaches it.
+    Oracle: after the failed OPTIMIZE and the fix, the unchanged re-run is UNCHANGED and
+    writes no commit (so no OPTIMIZE); the next run after a source change commits data and
+    then OPTIMIZE.
     """
 
     rig = make_rig(load_type)
@@ -114,15 +129,15 @@ def test_failed_optimize_is_applied_once_the_command_is_fixed(
     rig.specs["optimize_command"] = BROKEN_OPTIMIZE
     with pytest.raises(DataFlowError, match="OPTIMIZE"):
         rig.load(FAILED_RUN)
-    data_commit = max(v for v, op in rig.state().ops if op in DATA_OPS[load_type])
 
     rig.specs["optimize_command"] = FIXED_OPTIMIZE
-    result = rig.load(RETRY_RUN)
-    assert result.success, result
-    assert "OPTIMIZE" in ops_after(rig.spark, rig.tgt, data_commit), (
-        f"run reported success ({result.load_mode}) but the configured OPTIMIZE never ran "
-        f"after the data commit {data_commit}: {rig.state().ops}"
-    )
+    before = _unchanged_then_changed(rig)
+    result = rig.load(NEXT_RUN)
+    assert result.success and result.load_mode != "UNCHANGED", result
+    ops = ops_after(rig.spark, rig.tgt, before)
+    assert len(data_ops(ops)) == 1 and ops[0] in DATA_OPS[load_type], ops
+    assert "OPTIMIZE" in ops, ops
+    assert ops.index("OPTIMIZE") > ops.index(ops[0]), ops
 
 
 @pytest.mark.parametrize("load_type", LOAD_TYPES)
@@ -161,15 +176,14 @@ def test_vacuum_failure_after_commit_is_reported_with_its_code(
     rig.assert_target_matches(version, "after the UNCHANGED re-run")
 
 
-def test_failed_vacuum_runs_again_on_the_next_successful_run(
+def test_vacuum_runs_again_with_the_next_source_change(
     make_rig: Callable[..., Rig],
 ) -> None:
-    """QA-DEFECT C45: after a failed VACUUM, the next successful run never vacuums.
+    """Pins documented behaviour; QA review C45: not a defect, see verifier reasoning.
 
-    docs load-types.md step 8 ("run vacuum with feed_meta.vacuum_hours"), "Every load
-    type, every run, follows the same steps". Invariant asserted: a run that reports
-    success has vacuumed the target with vacuum_hours after its last data commit. Actual:
-    the re-run returns UNCHANGED before step 8; VACUUM is skipped until the source changes.
+    docs/load-types.md step 4 (UNCHANGED writes nothing; VACUUM commits VACUUM START/END)
+    and step 8 ("run vacuum with feed_meta.vacuum_hours"). Oracle: after the failed
+    VACUUM, the unchanged re-run issues no VACUUM; the next run after a source change does.
     """
 
     rig = make_rig("SCD_TYPE_2")
@@ -182,11 +196,11 @@ def test_failed_vacuum_runs_again_on_the_next_successful_run(
             rig.load(FAILED_RUN)
     with pytest.MonkeyPatch.context() as mp:
         spy = SqlSpy(rig.spark).install(mp)
-        result = rig.load(RETRY_RUN)
-    assert result.success, result
-    assert spy.matching("VACUUM"), (
-        f"run reported success ({result.load_mode}) without the VACUUM that failed before"
-    )
+        _unchanged_then_changed(rig)
+        assert not spy.matching("VACUUM"), "the UNCHANGED re-run ran VACUUM"
+        result = rig.load(NEXT_RUN)
+    assert result.success and result.load_mode != "UNCHANGED", result
+    assert spy.matching("VACUUM"), "the changed run did not VACUUM"
 
 
 def _add_partitioning(rig: Rig, columns: list[str]) -> pytest.ExceptionInfo[Exception]:
@@ -224,26 +238,25 @@ def test_partitioning_failure_after_commit_is_reported_as_a_handuflow_error(
     )
 
 
-def test_partitioning_is_applied_once_the_partition_columns_are_fixed(
+def test_fixed_partition_columns_apply_with_the_next_source_change(
     make_rig: Callable[..., Rig],
 ) -> None:
-    """QA-DEFECT C45: partition_columns fixed after a failed step 8 are never applied.
+    """Pins documented behaviour; QA review C45: not a defect, see verifier reasoning.
 
-    docs CONFIGURATION.md: "partition_columns: ... the target is partitioned by these
-    columns." The load that adds partition_columns (with a typo) commits data and
-    progress, then fails in step 8. The operator fixes the column name and re-runs with
-    the source unchanged. Invariant asserted: after the run reports success the target is
-    partitioned by partition_columns. Actual: UNCHANGED returns before step 8, so the
-    target stays unpartitioned until the source changes.
+    The load that adds partition_columns (with a typo) commits data and progress, then
+    fails in step 8. The operator fixes the column name. Oracle: docs/load-types.md step 4
+    - the unchanged re-run is UNCHANGED and writes nothing, so the target stays
+    unpartitioned; step 8 and CONFIGURATION.md "the target is partitioned by these
+    columns" - the next run after a source change partitions it by ``name``.
     """
 
     rig = make_rig("INCREMENTAL_CDC")
     _add_partitioning(rig, ["nme"])
     rig.specs["partition_columns"] = ["name"]
-    result = rig.load(RETRY_RUN)
-    assert result.success, result
+    _unchanged_then_changed(rig)
     detail = rig.spark.sql(f"DESCRIBE DETAIL {rig.tgt}").first()
-    assert list(detail["partitionColumns"]) == ["name"], (
-        f"run reported success ({result.load_mode}) but the target is partitioned by "
-        f"{list(detail['partitionColumns'])}, not by partition_columns ['name']"
-    )
+    assert list(detail["partitionColumns"]) == [], list(detail["partitionColumns"])
+    result = rig.load(NEXT_RUN)
+    assert result.success and result.load_mode != "UNCHANGED", result
+    detail = rig.spark.sql(f"DESCRIBE DETAIL {rig.tgt}").first()
+    assert list(detail["partitionColumns"]) == ["name"], list(detail["partitionColumns"])
