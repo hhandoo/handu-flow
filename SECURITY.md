@@ -24,8 +24,40 @@ credited in the advisory unless you prefer otherwise.
 - handu-flow runs inside your Spark driver with the permissions of your `SparkSession`;
   it does not open network ports or store credentials.
 - Feed YAML, `config.ini` and custom SQL files are trusted input: `custom_selection` and
-  `custom_check` run the SQL they contain. Protect these files like code.
+  `custom_check` run the SQL they contain. Protect these files like code; see
+  [What configuration authors can do](#what-configuration-authors-can-do).
 - Dependencies are audited with `pip-audit` and the code with `bandit` and CodeQL in
   CI.
 - Releases are published from GitHub Actions with PyPI Trusted Publishing, without
-  long-lived API tokens.
+  long-lived API tokens. Every third-party action in `.github/workflows` is pinned to a
+  full commit SHA (the version is in a comment next to it), so a moved tag or branch
+  cannot change the code that runs with publishing rights.
+
+## What configuration authors can do
+
+handu-flow does not sandbox its configuration. Anyone who can write a project's feed
+YAML, `config.ini` or SQL files can do whatever the driver's `SparkSession` and operating
+system user can do, including:
+
+- **Run any statement.** The SQL of `custom_selection` and `custom_check` goes to
+  `spark.sql()`. It is meant to be a query, but a non-query statement (DDL or DML such as
+  `DROP TABLE`, `DELETE`, `INSERT`, `ALTER`) can change or drop any table the session can
+  reach.
+- **Read files.** `custom_selection.sql_file` is read with the driver's file
+  permissions. Point it at a file that is not SQL and the parser error, which quotes the
+  text, can reach the run's log and the raised error.
+- **Shape generated SQL.** Catalog, namespace and table names, the `[STAGING_LAYER]`
+  `table_prefix`/`table_suffix`, and `optimize_command` `where` values and `zorder_by`
+  columns are placed into the SQL text handu-flow builds (identifier and `OPTIMIZE`
+  statements). Treat a malicious value there like SQL injection by the author.
+- **Choose where logs go and what the retention purge deletes.** `log_directory_name`
+  and `log_file_name` decide where log files are written, and `log_retention_days`
+  makes the purge delete expired `YYYY/MM/DD` day folders under that log directory
+  (keep that directory free of symbolic links into other folders).
+
+On a host shared with other operating system users, also note that log writes go through
+a temporary file under the system temporary directory (`tempfile.gettempdir()`, usually
+`/tmp`) before they are moved into place. Those temporary copies are created with the
+process umask, so other users may be able to read a copy of the log while it exists.
+Run handu-flow under a dedicated user with a private `TMPDIR` and a restrictive umask
+(for example `077`) on multi-user machines.

@@ -96,7 +96,7 @@ class HanduflowError(Exception):
 | `StorageError` | file access problems (`StorageErrors`) |
 | `DataQualityError` | check configuration problems (`DataQualityErrors`) |
 | `DataFlowError` | manifests, planning, dispatch and load failures (`ManifestErrors`, `PlanningErrors`, `DispatchErrors`, `LoadErrors`) |
-| `ValidationError` | validation with `raise_on_failure=True` (`handuflow.platform.exceptions.domains.validation`) |
+| `ValidationError` | validation with `raise_on_failure=True` (`ValidationErrors`) |
 
 All codes: [ERROR_CODES.md](ERROR_CODES.md).
 

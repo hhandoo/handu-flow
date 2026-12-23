@@ -191,7 +191,7 @@ def test_sdist_top_level_is_an_allow_list() -> None:
 
 
 def test_sdist_tests_do_not_need_pruned_directories() -> None:
-    """QA-DEFECT C68. MANIFEST.in: "The source distribution ships the library, its tests and
+    """Regression for QA defect C68 (fixed). MANIFEST.in: "The source distribution ships the library, its tests and
     docs" while it prunes examples/. A shipped test must therefore not need a directory the
     sdist does not contain. tests/integration/platform/validation/rules/
     test_validation_load_and_addresses.py::test_sandbox_feeds_pass copies
@@ -234,7 +234,7 @@ def test_import_without_pyspark_names_the_spark_extra(tmp_path: Path) -> None:
 
 
 def test_import_without_delta_names_the_spark_extra(tmp_path: Path) -> None:
-    """QA-DEFECT C70. src/handuflow/__init__.py's guard says "handu-flow needs PySpark and
+    """Regression for QA defect C70 (fixed). src/handuflow/__init__.py's guard says "handu-flow needs PySpark and
     Delta Lake ... install them with: pip install "handu-flow[spark]"", and
     docs/INSTALLATION.md tells managed-runtime users to ``pip install handu-flow`` without
     the extra. With PySpark present but delta-spark absent (a plain Spark runtime), the
@@ -270,7 +270,7 @@ def _installed_all(tmp_path: Path) -> list[str]:
 
 
 def test_documented_public_api_is_exported(tmp_path: Path) -> None:
-    """QA-DEFECT C71. docs/API_REFERENCE.md: "Everything listed under **Public API** is
+    """Regression for QA defect C71 (fixed). docs/API_REFERENCE.md: "Everything listed under **Public API** is
     exported from the top level (`from handuflow import ...`)". The Errors table lists
     ``ValidationError`` (and the catalogs it names); every documented name must be in the
     built wheel's ``handuflow.__all__``."""
@@ -281,7 +281,7 @@ def test_documented_public_api_is_exported(tmp_path: Path) -> None:
 
 
 def test_validation_error_importable_from_top_level(tmp_path: Path) -> None:
-    """QA-DEFECT C71. docs/API_REFERENCE.md "ValidationRunner": "With `raise_on_failure=True`
+    """Regression for QA defect C71 (fixed). docs/API_REFERENCE.md "ValidationRunner": "With `raise_on_failure=True`
     the first failure is raised as `ValidationError`", listed under Public API, which is
     "exported from the top level". ``from handuflow import ValidationError`` must work and
     be the class ValidationRunner raises."""
