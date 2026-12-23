@@ -197,13 +197,15 @@ most one change per key:
 
    This is only right while the key is unique in the source at every commit. So, per
    key, the load counts each `insert` and `update_postimage` row as +1 and each
-   `delete` and `update_preimage` row as -1, commit by commit. For a key that existed
-   at `L` the running total stays at 0 or -1. A key whose total goes above 0 (it was
-   inserted, or another row was moved onto it, perhaps while it already existed) or
-   below -1 is resolved from the source snapshot at `V` instead: held once at `V`, it
-   is an upsert of that row; not held, a delete; held more than once, `DUPLICATE_KEY`.
-   Such a key keeps the commit version of its last change as `__x_source_version`.
-   Ordinary updates and deletes never need the snapshot; new keys always do.
+   `delete` and `update_preimage` row as -1, commit by commit, starting from the
+   key's rows at `L`: one if the target holds the key, none if it does not. While the
+   key is unique, the running total stays at 0 or 1. A key whose total leaves that
+   range (it was inserted while it already existed, another row was moved onto it, or
+   two rows with it were inserted together) is resolved from the source snapshot at
+   `V` instead: held once at `V`, it is an upsert of that row; not held, a delete;
+   held more than once, `DUPLICATE_KEY`. Such a key keeps the commit version of its
+   last change as `__x_source_version`. Ordinary inserts, updates and deletes never
+   need the snapshot.
 
 ## Loading the target from staging
 

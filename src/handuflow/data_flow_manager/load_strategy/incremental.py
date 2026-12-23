@@ -27,6 +27,7 @@ from datetime import datetime
 from typing import Any
 
 from delta.tables import DeltaTable
+from pyspark import StorageLevel
 from pyspark.sql import Column, DataFrame, Window
 from pyspark.sql import functions as F
 from pyspark.sql.types import StructType
@@ -79,6 +80,8 @@ _NET = "__x_hf_net"
 _RUNNING = "__x_hf_running"
 _AMBIGUOUS = "__x_hf_ambiguous"
 _ROWS = "__x_hf_rows"
+_AT_V = "__x_hf_at_v"
+_AT_L = "__x_hf_at_l"
 
 CHANGE_FEED_ENABLED_PROPERTY = "delta.enableChangeDataFeed"
 
@@ -176,6 +179,9 @@ class IncrementalLoadStrategy(LoadStrategy):
     #: INCREMENTAL_CDC and SCD_TYPE_2 match on the business key; APPEND_LOAD does not.
     KEYED: bool = True
 
+    #: Working frames this load persisted (see _cache); released after staging.
+    _cached_frames: list[DataFrame]
+
     # ------------------------------------------------------------ sequence
 
     def execute(self) -> LoadResult:
@@ -195,6 +201,7 @@ class IncrementalLoadStrategy(LoadStrategy):
             try:
                 return self._execute_once(started_at)
             except _TargetMoved as moved:
+                self._release_cached()
                 logger.warning(
                     "Feed %s: %s while this run was loading %s; nothing was recorded, the "
                     "load is planned again.",
@@ -210,7 +217,29 @@ class IncrementalLoadStrategy(LoadStrategy):
         )
 
     def _execute_once(self, started_at: datetime) -> LoadResult:
+        try:
+            return self._run_sequence(started_at)
+        finally:
+            self._release_cached()
+
+    def _cache(self, frame: DataFrame) -> DataFrame:
+        """Persist a working frame that several jobs of this load read; see _release_cached."""
+
+        cached = frame.persist(StorageLevel.MEMORY_AND_DISK)
+        self._cached_frames.append(cached)
+        return cached
+
+    def _release_cached(self) -> None:
+        """Unpersist the frames this load cached (once staging is written, or on failure)."""
+
+        frames: list[DataFrame] = getattr(self, "_cached_frames", [])
+        self._cached_frames = []
+        for frame in frames:
+            frame.unpersist()
+
+    def _run_sequence(self, started_at: datetime) -> LoadResult:
         load_time = load_timestamp()
+        self._cached_frames = []
         logger = self.configuration_context.logging.logger
         self.staging_table_id = None
         source = self.load_manifest.source_address
@@ -297,6 +326,7 @@ class IncrementalLoadStrategy(LoadStrategy):
 
         # 5. Write the staging table. Only this run's rows are read back from it.
         staged = self._owned_staging(self._write_staging(change_set.frame), context)
+        self._release_cached()
 
         # 6. Load the target from staging, in one commit.
         self._target_prep()
@@ -849,7 +879,10 @@ class IncrementalLoadStrategy(LoadStrategy):
                 commit_versions=null_versions,
             )
 
-        flagged = changes.withColumn(_IS_UPSERT, F.col(CHANGE_TYPE).isin(INSERT, UPDATE_POSTIMAGE))
+        # Several checks and the staging write read the change rows: read them once.
+        flagged = self._cache(
+            changes.withColumn(_IS_UPSERT, F.col(CHANGE_TYPE).isin(INSERT, UPDATE_POSTIMAGE))
+        )
         duplicate = (
             flagged.where(F.col(_IS_UPSERT))
             .groupBy(*[col(name) for name in key], F.col(COMMIT_VERSION))
@@ -886,11 +919,12 @@ class IncrementalLoadStrategy(LoadStrategy):
 
         "The highest commit wins" is only right while the key is unique in the source
         at every commit of the range. Per key, each commit adds one row per insert or
-        postimage and removes one per delete or preimage. Starting from one row at
-        ``L`` (the key existed), the running count must stay at 0 or 1; a key whose
-        count goes above that or below -1 was held twice at some commit (it was
-        inserted while it existed, or another row was moved onto it), or it did not
-        exist at L. For those keys only, the change is taken from the source snapshot
+        postimage and removes one per delete or preimage. Starting from the key's rows
+        at ``L`` (one if the target holds it, else none), the running count must stay
+        at 0 or 1; a key whose count leaves that range was held twice at some commit
+        (it was inserted while it existed, or another row was moved onto it), or the
+        feed does not agree with the target. For those keys only, the change is taken
+        from the source snapshot
         at ``V`` instead: present once at V is an upsert of that row, absent is a
         delete, and present more than once is DUPLICATE_KEY, as for an initial load.
         """
@@ -902,19 +936,30 @@ class IncrementalLoadStrategy(LoadStrategy):
             .orderBy(F.col(COMMIT_VERSION))
             .rowsBetween(Window.unboundedPreceding, Window.currentRow)
         )
+        # Whether the key existed at L: the target holds the source at L.
+        at_l = (
+            self._current_target_rows()
+            .select(*[col(name) for name in key])
+            .distinct()
+            .withColumn(_AT_L, F.lit(1))
+        )
         ambiguous = (
             flagged.groupBy(*[col(name) for name in key], F.col(COMMIT_VERSION))
             .agg(F.sum(net).alias(_NET))
             .withColumn(_RUNNING, F.sum(F.col(_NET)).over(running))
             .groupBy(*[col(name) for name in key])
-            .agg(((F.max(_RUNNING) > 0) | (F.min(_RUNNING) < -1)).alias(_AMBIGUOUS))
-            .where(F.col(_AMBIGUOUS))
+            .agg(F.max(_RUNNING).alias(_RUNNING), F.min(_RUNNING).alias(_NET))
+            .join(at_l, on=key, how="left")
+            .withColumn(_AT_L, F.coalesce(F.col(_AT_L), F.lit(0)))
+            .where((F.col(_AT_L) + F.col(_RUNNING) > 1) | (F.col(_AT_L) + F.col(_NET) < 0))
             .select(*[col(name) for name in key])
         )
         if not ambiguous.limit(1).collect():
             return reduced
 
-        at_v = self._read_snapshot(context.source_version).join(ambiguous, on=key, how="left_semi")
+        at_v = self._cache(
+            self._read_snapshot(context.source_version).join(ambiguous, on=key, how="left_semi")
+        )
         duplicate = (
             at_v.groupBy(*[col(name) for name in key])
             .agg(F.count(F.lit(1)).alias(_ROWS))
@@ -931,18 +976,31 @@ class IncrementalLoadStrategy(LoadStrategy):
                 source_version=context.source_version,
             )
 
-        columns = [*context.business_columns, COMMIT_VERSION, _IS_UPSERT]
-        unambiguous = reduced.join(ambiguous, on=key, how="left_anti").select(
-            *[col(name) for name in columns]
+        # One pass over the reduced changes (no union, so the change set keeps the
+        # partitioning of the reduction): an ambiguous key takes its values and its
+        # upsert/delete from the snapshot at V; every other key keeps its last change.
+        values = [name for name in context.business_columns if name not in key]
+        at_v_values = at_v.select(
+            *[col(name) for name in key],
+            *[col(name).alias(f"{_AT_V}{index}") for index, name in enumerate(values)],
+            F.lit(True).alias(_AT_V),
         )
-        last_change = reduced.join(ambiguous, on=key, how="left_semi")
-        present = at_v.join(
-            last_change.select(*[col(name) for name in key], F.col(COMMIT_VERSION)), on=key
-        ).withColumn(_IS_UPSERT, F.lit(True))
-        gone = last_change.join(at_v.select(*[col(name) for name in key]), on=key, how="left_anti")
-        return unambiguous.unionByName(
-            present.select(*[col(name) for name in columns])
-        ).unionByName(gone.select(*[col(name) for name in columns]))
+        joined = reduced.join(
+            ambiguous.withColumn(_AMBIGUOUS, F.lit(True)), on=key, how="left"
+        ).join(at_v_values, on=key, how="left")
+        is_ambiguous = F.coalesce(F.col(_AMBIGUOUS), F.lit(False))
+        from_v = is_ambiguous & F.col(_AT_V).isNotNull()
+        return joined.select(
+            *[col(name) for name in key],
+            *[
+                F.when(from_v, F.col(f"{_AT_V}{index}")).otherwise(col(name)).alias(name)
+                for index, name in enumerate(values)
+            ],
+            F.col(COMMIT_VERSION),
+            F.when(is_ambiguous, F.col(_AT_V).isNotNull())
+            .otherwise(F.col(_IS_UPSERT))
+            .alias(_IS_UPSERT),
+        )
 
     def _snapshot_change_set(
         self, snapshot: DataFrame, old: DataFrame, context: LoadContext
