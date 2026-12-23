@@ -15,6 +15,7 @@ from handuflow.platform.configurator.dataclasses.context import ConfigurationCon
 from handuflow.platform.configurator.dataclasses.default import DefaultConfiguration
 from handuflow.platform.configurator.dataclasses.logging import LoggingConfiguration
 from handuflow.platform.configurator.dataclasses.spark import SparkConfiguration
+from handuflow.platform.configurator.feed_files import discover_feed_files
 from handuflow.platform.exceptions.definition import ErrorDefinition
 from handuflow.platform.exceptions.domains.validation import ValidationError
 from handuflow.platform.storage import StorageManager, StoragePath
@@ -54,6 +55,7 @@ def build_validation_test_context(
 
     storage_manager = StorageManager()
     storage_manager.set_provider(LocalStorageProvider())
+    storage_path = StoragePath(str(handuflow_dir.resolve()))
 
     logger = logging.getLogger(f"validation-test-{handuflow_dir.name}")
     if not logger.handlers:
@@ -86,10 +88,12 @@ def build_validation_test_context(
             table_suffix="__DO_NOT_DELETE",
             format="delta",
         ),
-        storage_path=StoragePath(str(handuflow_dir.resolve())),
+        storage_path=storage_path,
         storage_manager=storage_manager,
         spark_config=SparkConfiguration(spark=spark),
-        list_of_feed_ymls=[],
+        # The feed list SystemConfigurator.configure() builds: validation checks
+        # exactly the listed feeds, the ones a run loads.
+        list_of_feed_ymls=discover_feed_files(storage_manager.provider, storage_path),
     )
 
 

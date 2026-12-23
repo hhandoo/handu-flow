@@ -194,7 +194,8 @@ class LoadManager:
     def __read_yaml(self, file_path: StoragePath) -> dict[str, Any]:
         """Read a feed YAML file through the configured storage provider."""
         try:
-            raw = self.config_context.storage_manager.provider.read(file_path)
+            # The bytes validation checked (read once per run), not a fresh read.
+            raw = self.config_context.read_feed_file(file_path)
             data: Any = yaml.safe_load(raw.decode("utf-8"))
         except HanduflowError:
             raise

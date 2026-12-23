@@ -63,6 +63,32 @@ starting a release, rename `Unreleased` to the version and date.
 - Errors `HF-LOAD-021` `CHANGE_FEED_READ_FAILED` and `HF-LOAD-022` `CONCURRENT_LOAD`
   (both recoverable).
 - Target property `handuflow.nextLoadMode`.
+### Fixed
+
+- Every feed that is loaded is validated: a feed in a folder named like
+  `LOGGING.log_directory_name` (for example `feed_configuration/sales/logs/`) skipped
+  every validation rule but was loaded. Only the project's own log directory is skipped
+  by the directory checks now.
+- Validation, the data quality checks and the loads use one feed list, made once by
+  `SystemConfigurator.configure()`, and the same bytes of each feed file. Feeds in
+  symlinked folders were validated but never loaded; a feed added or edited after
+  configuration could be validated but not loaded, or loaded unvalidated.
+- The one-writer-per-target rule (`HF-VALIDATION-105`) compares tables as Spark resolves
+  them: an omitted or blank catalog is the session's current catalog, and a catalog
+  written as the first namespace part counts as the catalog.
+- A target `format` of `Delta` or `DELTA` (accepted by validation) no longer fails after
+  the data commit with a bare `ValueError` in the partitioning and OPTIMIZE step.
+- `partition_columns` are compared with the table's partition columns
+  case-insensitively, as Spark resolves column names: `['Region']` for column `region`
+  no longer rewrites the whole target on every load.
+
+### Added
+
+- `HF-VALIDATION-106` / `HF-VALIDATION-107`: a source or target catalog, namespace or
+  name with a backtick inside it is rejected (a name such as ``tgt` --x`` was read by
+  Spark as `tgt` and could write another feed's target).
+- `HF-VALIDATION-108`: a feed whose target is its own source table is rejected (a
+  `FULL_LOAD` of such a feed replaced its source).
 
 ## [1.0.1] - 2026-12-22
 

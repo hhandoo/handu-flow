@@ -39,11 +39,12 @@ class DataQualityManager:
             )
 
             try:
-                with open(current_feed.uri, encoding="utf-8") as feed_file:
-                    config = cast(
-                        dict[str, Any] | None,
-                        yaml.safe_load(feed_file),
-                    )
+                # The bytes validation checked (read once per run), not a fresh read.
+                content = self.config_context.read_feed_file(current_feed).decode("utf-8")
+                config = cast(
+                    dict[str, Any] | None,
+                    yaml.safe_load(content),
+                )
 
             except FileNotFoundError as ex:
                 raise DataQualityError(

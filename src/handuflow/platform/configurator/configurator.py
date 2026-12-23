@@ -25,6 +25,7 @@ from .dataclasses import (
     LoggingConfiguration,
     SparkConfiguration,
 )
+from .feed_files import discover_feed_files
 
 CONFIG_FILE_NAME = "config.ini"
 DEFAULT_SECTION = "DEFAULT"
@@ -105,12 +106,11 @@ class SystemConfigurator:
         return StoragePath(f"{self._base_directory.uri}/{CONFIG_FILE_NAME}")
 
     def _read_list_of_feed_ymls(self) -> tuple[StoragePath, ...]:
-        feed_config_path = StoragePath(f"{self._base_directory.uri}/feed_configuration")
-        self._list_of_feed_ymls = tuple(
-            self._storage_manager.provider.read_all_files_by_extension_recursively(
-                feed_config_path,
-                ".yml",
-            )
+        # The one feed discovery of the run: validation, data quality and
+        # loading all use this list.
+        self._list_of_feed_ymls = discover_feed_files(
+            self._storage_manager.provider,
+            self._base_directory,
         )
         return self._list_of_feed_ymls
 

@@ -54,7 +54,7 @@ def _patch_validation(
 def test_feed_edited_after_validation_is_not_loaded_unvalidated(
     names: Names, tmp_path: Path, val_spark: SparkSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """QA-DEFECT C13: LoadManager re-reads feed files after validation.
+    """Regression for QA defect C13 (fixed): LoadManager re-reads feed files after validation.
 
     CONFIGURATION.md: every feed is validated "before it reads any data". The feed file
     is valid at validation (target ``validated_tgt``) and is rewritten right after the
@@ -93,7 +93,7 @@ def test_feed_edited_after_validation_is_not_loaded_unvalidated(
 def test_feed_added_after_configuration_is_validated_only_if_loaded(
     names: Names, tmp_path: Path, val_spark: SparkSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """QA-DEFECT C13 (discovery part): validation and loading see different file sets.
+    """Regression for QA defect C13 (fixed) (discovery part): validation and loading see different file sets.
 
     A feed file appears after SystemConfigurator.configure() listed the feeds and just
     before validation runs (a deployment syncing files during the run). Validation

@@ -62,7 +62,7 @@ LOG_FOLDER_CASES = {
 def test_feed_in_folder_named_like_the_log_directory_is_validated(
     case: str, names: Names, tmp_path: Path, val_spark: SparkSession
 ) -> None:
-    """QA-DEFECT C01: feeds under feed_configuration/**/logs/ skip every validation rule.
+    """Regression for QA defect C01 (fixed): feeds under feed_configuration/**/logs/ skip every validation rule.
 
     CONFIGURATION.md: feeds may use "any sub-folder layout" and every feed is validated
     before any data is read; a violation stops the run at stage VALIDATION with the
@@ -116,7 +116,7 @@ def _shared_folder(tmp_path: Path, names: Names, *, failing_pre_load: bool) -> P
 def test_feed_in_symlinked_folder_is_loaded(
     names: Names, tmp_path: Path, val_spark: SparkSession
 ) -> None:
-    """QA-DEFECT C03: a feed in a symlinked sub-folder is validated but never loaded.
+    """Regression for QA defect C03 (fixed): a feed in a symlinked sub-folder is validated but never loaded.
 
     CONFIGURATION.md: feeds in "any sub-folder layout"; RunResult: "success is True only
     when validation, the pre-load checks, the loads and the post-load checks all passed".
@@ -152,7 +152,7 @@ def test_feed_in_symlinked_folder_is_loaded(
 def test_failing_pre_load_check_in_symlinked_folder_stops_the_run(
     names: Names, tmp_path: Path, val_spark: SparkSession
 ) -> None:
-    """QA-DEFECT C03: the PRE_LOAD checks of a symlinked feed never run.
+    """Regression for QA defect C03 (fixed): the PRE_LOAD checks of a symlinked feed never run.
 
     Orchestrator.run docstring: "nothing is loaded after a failed validation or
     pre-load check"; ARCHITECTURE.md step 3: "Any failed check -> RunResult(success=False,

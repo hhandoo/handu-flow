@@ -194,3 +194,95 @@ def test_namespace_is_required(
     namespace must be present and every part must be non-blank.
     """
     rejects(ADDRESS_RULE, feed_dir({"source.namespace": value}), VE.SOURCE_FIELD_MISSING)
+
+
+# ------------------------------------------- one table, as Spark resolves it
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        {"catalog": "spark_catalog", "namespace": ["curated"], "name": "orders"},
+        {"catalog": None, "namespace": ["CURATED"], "name": " Orders "},
+        {"catalog": "  ", "namespace": ["curated"], "name": "`orders`"},
+        {"catalog": None, "namespace": ["spark_catalog", "curated"], "name": "orders"},
+    ],
+    ids=["same", "no_catalog_other_case", "blank_catalog_backticks", "catalog_in_namespace"],
+)
+def test_target_that_is_the_feed_source_is_rejected(
+    source: dict[str, Any],
+    feed_dir: Callable[..., Path],
+    rejects: Callable[..., None],
+) -> None:
+    """
+    Regression for QA defect C04: a feed whose target is its own source is rejected
+    (HF-VALIDATION-108), whatever spelling names the table.
+    """
+    changes = {f"source.{key}": value for key, value in source.items()}
+
+    rejects(ADDRESS_RULE, feed_dir(changes), VE.TARGET_IS_SOURCE)
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "value", "expected"),
+    [
+        ("target", "name", "orders` --x", VE.TARGET_IDENTIFIER_INVALID),
+        ("target", "namespace", ["cur`ated"], VE.TARGET_IDENTIFIER_INVALID),
+        ("target", "catalog", "spark`_catalog", VE.TARGET_IDENTIFIER_INVALID),
+        ("source", "name", "``", VE.SOURCE_IDENTIFIER_INVALID),
+    ],
+)
+def test_backtick_inside_a_name_is_rejected(
+    section: str,
+    field: str,
+    value: Any,
+    expected: Any,
+    feed_dir: Callable[..., Path],
+    rejects: Callable[..., None],
+) -> None:
+    """
+    Regression for QA defect NEW-security-3: a backtick inside a name would end the
+    quoted identifier early (``orders` --x`` is read as ``orders``), so it is rejected.
+    """
+    rejects(ADDRESS_RULE, feed_dir({f"{section}.{field}": value}), expected)
+
+
+def test_name_wrapped_in_backticks_passes(
+    feed_dir: Callable[..., Path],
+    validate: Callable[..., Any],
+) -> None:
+    """
+    CONFIGURATION.md: one pair of backticks around a name is removed.
+    """
+    assert validate(ADDRESS_RULE, feed_dir({"target.name": "`orders_out`"})).passed
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        {"catalog": None},
+        {"catalog": "  "},
+        {"catalog": None, "namespace": ["spark_catalog", "curated"]},
+    ],
+    ids=["omitted", "blank", "in_namespace"],
+)
+def test_one_target_with_and_without_the_default_catalog_is_one_table(
+    spelling: dict[str, Any],
+    make_hf_dir: Callable[..., Path],
+    rejects: Callable[..., None],
+) -> None:
+    """
+    Regression for QA defect C02: without a catalog a table is in the session's current
+    catalog (spark_catalog here), so these spellings name the target of feed a.
+    """
+    other = {f"target.{key}": value for key, value in spelling.items()}
+    hf_dir = make_hf_dir(
+        {
+            "a/a.yml": valid_feed(),
+            "b/b.yml": valid_feed(
+                **{"feed_meta.unique_identifier": "b", "source.name": "other", **other}
+            ),
+        }
+    )
+
+    rejects(ADDRESS_RULE, hf_dir, VE.TARGET_WRITTEN_BY_SEVERAL_FEEDS)

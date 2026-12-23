@@ -276,6 +276,27 @@ class ValidationErrors:
         message="Each target table must be written by only one feed; several feeds name it.",
     )
 
+    SOURCE_IDENTIFIER_INVALID = ErrorDefinition(
+        code="HF-VALIDATION-106",
+        message=(
+            "source catalog, namespace and name may be wrapped in backticks but must not "
+            "contain any other backtick."
+        ),
+    )
+
+    TARGET_IDENTIFIER_INVALID = ErrorDefinition(
+        code="HF-VALIDATION-107",
+        message=(
+            "target catalog, namespace and name may be wrapped in backticks but must not "
+            "contain any other backtick."
+        ),
+    )
+
+    TARGET_IS_SOURCE = ErrorDefinition(
+        code="HF-VALIDATION-108",
+        message="A feed's target table must not be its own source table.",
+    )
+
     # ---------------------------------------------------------
     # Feed specifications
     # ---------------------------------------------------------

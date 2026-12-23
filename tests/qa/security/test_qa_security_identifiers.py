@@ -120,7 +120,9 @@ def test_staging_prefix_with_backtick_and_comment_does_not_drop_an_unrelated_tab
 def test_target_name_with_comment_cannot_bypass_the_one_writer_per_target_rule(
     world: World, tmp_path: Path
 ) -> None:
-    """QA-DEFECT C10. CONFIGURATION.md load_details: "no two feeds may write the same
+    """Regression for QA defect NEW-security-3 (fixed); validation now rejects a name with
+    a backtick inside it (HF-VALIDATION-107). The identifier-escaping part of C10 is
+    tracked separately. CONFIGURATION.md load_details: "no two feeds may write the same
     target table". Feed f1 writes ``tgt``; feed f2 (depends_on f1, so it runs second)
     names its target ``tgt` --x``. Validation compares the names as different, and the
     SQL / DataFrameWriter treat ``\\`db\\`.\\`tgt\\` --x\\``` as ``db.tgt``: f2 overwrites
