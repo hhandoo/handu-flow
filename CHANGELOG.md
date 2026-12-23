@@ -10,6 +10,25 @@ starting a release, rename `Unreleased` to the version and date.
 
 ## [Unreleased]
 
+### Added
+
+- `ValidationError` and its catalog `ValidationErrors` are exported from `handuflow`, as
+  `docs/API_REFERENCE.md` already documented.
+
+### Changed
+
+- Importing `handuflow` with PySpark but without delta-spark raises an `ImportError`
+  that names delta-spark and the install command, instead of a bare
+  `ModuleNotFoundError`.
+- Release workflow: the PyPI pre-check fails closed when PyPI cannot be reached, a
+  re-run after a partial upload skips files already published, a version must be above
+  the latest release tag, and every GitHub Action is pinned to a commit SHA.
+
+### Security
+
+- `SECURITY.md` states what feed and configuration authors can do (configuration is
+  trusted code).
+
 ## [1.0.1] - 2026-12-22
 
 ### Fixed
