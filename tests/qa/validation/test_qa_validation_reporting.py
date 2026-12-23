@@ -1,18 +1,17 @@
-"""What a failed validation tells the operator (C08).
+"""What a failed validation tells the operator (QA review C08: not a defect).
 
-Contract:
+Contract pinned here:
 - ERROR_CODES.md: "Every error handu-flow raises carries a stable code HF-<AREA>-<NNN>,
-  a message and keyword context."; API_REFERENCE.md HanduflowError: "context: dict #
-  keyword context given when raised".
+  a message and keyword context." (what the context must contain is not specified).
+- API_REFERENCE.md HanduflowError: code, message, recoverable, context, cause and
+  ``to_dict()``.
 - API_REFERENCE.md ValidationRunner: "With raise_on_failure=True the first failure is
-  raised as ValidationError instead of returned." (one failure per rule set is the
-  documented unit; the content of the context is not specified).
-- The load-time manifest errors of the same feed fields (HF-MANIFEST-003/004) carry
-  ``file`` and ``field`` in their context, which shows the intended level of detail.
+  raised as ValidationError instead of returned." One result per rule set is the
+  documented unit.
 
-Invariant, not stated in docs: the result of a failed validation identifies the
-offending feed file and field, and every invalid file, so an operator can fix the
-project without reading the log. The log line is checked too (it does name the file).
+Naming every offending file and field in the error, or collecting every violation, is
+not documented; the verifier filed it as a usability enhancement. The run log names the
+offending file, which these tests also check.
 """
 
 from __future__ import annotations
@@ -36,14 +35,14 @@ def _runner(project_root: Path, spark: SparkSession) -> tuple[ValidationRunner, 
     return ValidationRunner(context), context.default.system_name
 
 
-def test_validation_error_names_the_offending_file_and_field(
+def test_validation_error_carries_the_documented_code_and_the_log_names_the_file(
     names: Names, tmp_path: Path, val_spark: SparkSession
 ) -> None:
-    """QA-DEFECT C08: the ValidationError has no file or field in its context.
+    """Pins documented behaviour; QA review C08: not a defect, see verifier reasoning.
 
-    ERROR_CODES.md: every error carries "a message and keyword context". One feed has
-    vacuum_hours 1 (HF-VALIDATION-028). Expected: the raised error's to_dict() (code,
-    message, context) names the file ``bad_feed.yml`` and the field ``vacuum_hours``.
+    One feed has vacuum_hours 1. Oracle: ERROR_CODES.md row HF-VALIDATION-028
+    ("feed_meta.vacuum_hours is outside the allowed range") and the documented
+    HanduflowError.to_dict() keys. The run log names the offending file.
     """
     project = names.project(tmp_path / "project")
     project.add_feed("sales/good_feed.yml", good_feed(names))
@@ -59,21 +58,24 @@ def test_validation_error_names_the_offending_file_and_field(
 
     error = raised.value
     assert error.code == "HF-VALIDATION-028"
+    details = error.to_dict()
+    assert {"code", "message", "recoverable", "context", "cause"} <= set(details)
+    assert details["code"] == "HF-VALIDATION-028"
+    assert isinstance(details["context"], dict)
+    assert "vacuum_hours" in details["message"]
     assert "bad_feed.yml" in project.log_text(), "the log does not name the file"
-    details = repr(error.to_dict())
-    assert "vacuum_hours" in details
-    assert "bad_feed.yml" in details, f"the error does not name the offending file: {details}"
 
 
-def test_every_invalid_feed_file_is_reported(
+def test_each_rule_set_reports_its_first_failure(
     names: Names, tmp_path: Path, val_spark: SparkSession
 ) -> None:
-    """QA-DEFECT C08: only the first invalid file of a rule set is reported.
+    """Pins documented behaviour; QA review C08: not a defect, see verifier reasoning.
 
-    Two files break the same rule (feed_meta.vacuum_hours: 1 and "x"). Expected: the
-    returned ValidationResults of the run, or the raised error, name both files.
-    Observed: each rule set stops at its first violation, in directory-listing order,
-    with the generic catalog message.
+    Two files break the same rule (feed_meta.vacuum_hours: 1 and "x"). Oracle:
+    API_REFERENCE.md ValidationRunner - one ValidationResult per rule set, and with
+    raise_on_failure=True "the first failure is raised as ValidationError instead of
+    returned": the only failed result is the feed_meta rule set, all_passed() is False,
+    and the raised error is a HF-VALIDATION-028 whose message is that result's message.
     """
     project = names.project(tmp_path / "project")
     project.add_feed("sales/good_feed.yml", good_feed(names))
@@ -87,12 +89,13 @@ def test_every_invalid_feed_file_is_reported(
     runner, system_name = _runner(project.root, val_spark)
 
     results = runner.run(raise_on_failure=False)
+    assert runner.all_passed() is False
     with pytest.raises(ValidationError) as raised:
         runner.run(raise_on_failure=True)
     close_logger(system_name)
 
     failed = [r for r in results if not r.passed]
     assert [r.validation_name for r in failed] == ["Enforce Feed Meta"]
-    reported = repr([r.message for r in failed]) + repr(raised.value.to_dict())
-    missing = [name for name in ("first_bad.yml", "second_bad.yml") if name not in reported]
-    assert not missing, f"invalid files not reported: {missing}; reported: {reported}"
+    assert len({r.validation_key for r in results}) == len(results)
+    assert raised.value.code == "HF-VALIDATION-028"
+    assert raised.value.message == failed[0].message

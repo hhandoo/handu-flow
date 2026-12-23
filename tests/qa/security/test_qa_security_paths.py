@@ -6,8 +6,9 @@ Contract:
 - docs/CONFIGURATION.md [LOGGING]: log_directory_name is the "Folder under the project
   directory for logs"; "Log files are written to
   <project>/<log_directory_name>/YYYY/MM/DD/<log_file_name>_<run_id>.log".
-- SECURITY.md: config files are trusted, but nothing says they grant read access to the
-  driver's file system or that file contents end up in logs.
+- SECURITY.md "Scope and practices": "Feed YAML, config.ini and custom SQL files are
+  trusted input ... Protect these files like code." No containment of sql_file in the
+  project directory is promised (QA review C61: not a defect, see verifier reasoning).
 
 Every file outside the project is a synthetic file inside the test's tmp_path.
 """
@@ -19,12 +20,7 @@ from datetime import datetime
 from pathlib import Path
 
 from hf_qa_helpers import Project, World, assert_same_rows, feed_yaml, table_rows
-from hf_qa_security_helpers import (
-    FAKE_SECRET,
-    all_text_under,
-    exception_chain_text,
-    run_project,
-)
+from hf_qa_security_helpers import run_project
 
 from handuflow.orchestrator.run_result import RunStage
 
@@ -47,70 +43,70 @@ def _selection_project(world: World, root: Path, sql_file: str) -> Project:
     return project
 
 
-def test_sql_file_contents_are_not_echoed_into_logs_or_errors(
-    world: World, tmp_path: Path, capfd
+def test_absolute_sql_file_is_read_as_given_and_invalid_sql_fails_the_run(
+    world: World, tmp_path: Path
 ) -> None:
-    """QA-DEFECT C61. Invariant, not stated in docs: the contents of a file handu-flow
-    reads as SQL are not copied into the log file, stdout or the raised error. The file
-    here is outside the project (absolute path, accepted by the loader) and holds a
-    secret-looking line, not SQL, as a credentials file would.
+    """Pins documented behaviour; QA review C61: not a defect, see verifier reasoning.
 
-    Current code: spark.sql() raises a ParseException whose message embeds the whole text
-    under "== SQL ==", and it is logged with its traceback (load_dispatcher, orchestrator).
+    CONFIGURATION.md custom_selection: "The SQL file's query replaces reading the source
+    table" and only a *relative* path is made relative to the project directory, so an
+    absolute path is used as given. SECURITY.md: custom SQL files are trusted input.
+    The file here is outside the project and is not SQL. Oracle: the documented error
+    codes, and no target table is created. (Echoing the SQL text in Spark's
+    ParseException is not covered by any doc; truncating it is a P3 hardening item.)
     """
     world.create_source(SCHEMA, ROWS)
-    outside = tmp_path / "outside" / "credentials.txt"
+    outside = tmp_path / "outside" / "not_sql.txt"
     outside.parent.mkdir()
-    outside.write_text(f"aws_secret_access_key={FAKE_SECRET}\n", encoding="utf-8")
+    outside.write_text("this is not a query\n", encoding="utf-8")
     project = _selection_project(world, tmp_path / "project", str(outside))
 
     outcome = run_project(project, world.spark)
-    captured = capfd.readouterr()
 
-    assert not (outcome.result is not None and outcome.result.success)
-    logs = all_text_under(tmp_path / "project" / "logs")
-    leaks = {
-        "log file": FAKE_SECRET in logs,
-        "stdout/stderr": FAKE_SECRET in captured.out + captured.err,
-        "exception": FAKE_SECRET in exception_chain_text(outcome.error),
-    }
-    assert not any(leaks.values()), f"file contents leaked into: {leaks}"
+    # API_REFERENCE.md: a load failure is raised as HF-DISPATCH-002 with the failing
+    # feed's exception as __cause__; ERROR_CODES.md: HF-LOAD-004 is the failed query.
+    error = outcome.error
+    assert getattr(error, "code", None) == "HF-DISPATCH-002", outcome
+    assert getattr(error.__cause__, "code", None) == "HF-LOAD-004", repr(error.__cause__)
+    assert not world.spark.catalog.tableExists(world.tgt())
 
 
-def test_relative_sql_file_cannot_escape_the_project_directory(
+def test_relative_sql_file_is_resolved_against_the_project_directory(
     world: World, tmp_path: Path
 ) -> None:
-    """QA-DEFECT C61. CONFIGURATION.md: "A relative path is relative to the project
-    directory." ``../outside.sql`` resolves outside it.
+    """Pins documented behaviour; QA review C61: not a defect, see verifier reasoning.
 
-    Expected (invariant, not stated in docs): such a path is rejected by validation and
-    nothing is loaded. Current code reads the file and loads its query result.
+    CONFIGURATION.md: "A relative path is relative to the project directory."
+    ``../outside.sql`` is therefore ``<project>/../outside.sql``; SECURITY.md declares the
+    file trusted input. Oracle: the run completes and the target holds exactly that
+    query's result (Python filter of the source rows).
     """
     world.create_source(SCHEMA, ROWS)
-    (tmp_path / "outside.sql").write_text(f"SELECT * FROM {world.src()}", encoding="utf-8")
+    (tmp_path / "outside.sql").write_text(
+        f"SELECT * FROM {world.src()} WHERE id = 1", encoding="utf-8"
+    )
     project = _selection_project(world, tmp_path / "project", "../outside.sql")
 
     outcome = run_project(project, world.spark)
 
-    assert outcome.error is None, repr(outcome.error)
-    assert outcome.result.stage == RunStage.VALIDATION and not outcome.result.success, (
-        f"a sql_file outside the project was accepted: {outcome.result}"
-    )
-    assert not world.spark.catalog.tableExists(world.tgt())
+    assert outcome.error is None and outcome.result.success, outcome
+    assert outcome.result.stage == RunStage.COMPLETED
+    assert_same_rows([{"id": 1, "name": "a"}], table_rows(world.spark, world.tgt()), ["id", "name"])
 
 
-def test_symlinked_sql_file_inside_the_project_cannot_read_outside_it(
+def test_symlinked_sql_file_inside_the_project_is_read_through_the_link(
     world: World, tmp_path: Path
 ) -> None:
-    """QA-DEFECT C61. Same invariant as the ``../`` case (not stated in docs): the
-    relative sql_file ``sql/sel.sql`` is a symlink to a file outside the project.
+    """Pins documented behaviour; QA review C61: not a defect, see verifier reasoning.
 
-    Expected: rejected by validation, nothing loaded. Current code follows the link.
+    The relative sql_file ``sql/sel.sql`` (relative to the project directory, per
+    CONFIGURATION.md) is a symlink to a trusted file elsewhere. Oracle: the run completes
+    and the target holds exactly that query's result (Python filter of the source rows).
     """
     world.create_source(SCHEMA, ROWS)
     outside = tmp_path / "outside_dir" / "real.sql"
     outside.parent.mkdir()
-    outside.write_text(f"SELECT * FROM {world.src()}", encoding="utf-8")
+    outside.write_text(f"SELECT * FROM {world.src()} WHERE id = 2", encoding="utf-8")
     project = _selection_project(world, tmp_path / "project", "sql/sel.sql")
     project.write()
     (project.root / "sql").mkdir()
@@ -118,11 +114,8 @@ def test_symlinked_sql_file_inside_the_project_cannot_read_outside_it(
 
     outcome = run_project(project, world.spark)
 
-    assert outcome.error is None, repr(outcome.error)
-    assert outcome.result.stage == RunStage.VALIDATION and not outcome.result.success, (
-        f"a symlinked sql_file pointing outside the project was accepted: {outcome.result}"
-    )
-    assert not world.spark.catalog.tableExists(world.tgt())
+    assert outcome.error is None and outcome.result.success, outcome
+    assert_same_rows([{"id": 2, "name": "b"}], table_rows(world.spark, world.tgt()), ["id", "name"])
 
 
 def test_control_relative_sql_file_inside_the_project_loads(world: World, tmp_path: Path) -> None:

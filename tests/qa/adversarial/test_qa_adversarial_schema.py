@@ -48,18 +48,20 @@ NESTED_SCHEMA = "id BIGINT, s STRUCT<a: INT>, note STRING"
 
 
 @pytest.mark.parametrize("load_type", LOAD_TYPES)
-def test_c49_nested_struct_field_added_to_the_source(world: World, load_type: str) -> None:
-    """QA-DEFECT C49 for APPEND_LOAD / INCREMENTAL_CDC / SCD_TYPE_2 (FULL_LOAD is the
-    control: "the target takes the new schema"). Docs quoted in the module docstring: an
-    added column is added to the target with NULL for older rows; only a "type change of an
-    existing column" is SCHEMA_CHANGE_INCOMPATIBLE. Adding the nested field s.b
-    (ALTER TABLE ADD COLUMNS (s.b STRING), the additive change Delta's MERGE schema
-    evolution and mergeSchema support) is an added column, not a type change; and as a null
-    field it leaves the hashes of untouched rows unchanged.
+def test_nested_struct_field_added_is_a_type_change_except_for_full_load(
+    world: World, load_type: str
+) -> None:
+    """Pins documented behaviour; QA review C49: not a defect, see verifier reasoning.
 
-    Expected after load 2: success; s has type struct<a:int,b:string> in the target; the
-    target (current rows for SCD2) equals the source at V; untouched keys keep run-1 (SCD2:
-    no new version); APPEND_LOAD appends only the new key.
+    docs/load-types.md "Schema changes in the source": FULL_LOAD "the target takes the
+    new schema"; for APPEND_LOAD, INCREMENTAL_CDC and SCD_TYPE_2 an *added column* (a
+    top-level column) is added, while "A type change of an existing column fails the
+    load with SCHEMA_CHANGE_INCOMPATIBLE before anything is written to the target".
+    ALTER TABLE ADD COLUMNS (s.b STRING) changes the type of the existing column ``s``
+    from struct<a:int> to struct<a:int,b:string>; nested additive evolution is not
+    documented (P3 enhancement). Oracle: ERROR_CODES.md HF-LOAD-019, no target commit,
+    handuflow.sourceVersion and rows unchanged; FULL_LOAD reloads the source at V with
+    the new struct type.
     """
 
     spark = world.spark
@@ -70,7 +72,8 @@ def test_c49_nested_struct_field_added_to_the_source(world: World, load_type: st
     )
     v1 = latest_version(spark, world.src())
     assert world.load(load_type, run_id="run-1").success
-    loaded1 = read_rows(spark, world.tgt())
+    before = read_rows(spark, world.tgt())
+    t1 = latest_version(spark, world.tgt())
 
     world.sql(f"ALTER TABLE {world.src()} ADD COLUMNS (s.b STRING)")
     world.sql(f"UPDATE {world.src()} SET s = named_struct('a', 10, 'b', 'new') WHERE id = 1")
@@ -79,31 +82,24 @@ def test_c49_nested_struct_field_added_to_the_source(world: World, load_type: st
     assert (
         schema_of(spark, world.src(), v2)["s"].dataType.simpleString() == "struct<a:int,b:string>"
     )
-
-    result = world.load(load_type, run_id="run-2")
-    assert result.success and result.source_version == v2
     columns = ["id", "s", "note"]
-    assert_types_match(schema_of(spark, world.src(), v2), schema_of(spark, world.tgt()), columns)
-    rows = read_rows(spark, world.tgt())
-    if load_type == "APPEND_LOAD":
-        old = read_rows(spark, world.src(), v1)
-        new = [r for r in read_rows(spark, world.src(), v2) if r["id"] == 4]
-        # rows loaded before the field existed read back with s.b NULL
-        expected = [
-            dict(r, s=None if r["s"] is None else {"a": r["s"]["a"], "b": None}) for r in old
-        ]
-        expected += [dict(r, s={"a": r["s"]["a"], "b": r["s"]["b"]}) for r in new]
-        actual = [dict(r, s=None if r["s"] is None else r["s"].asDict()) for r in rows]
-        assert_exact_rows(expected, actual, columns, label="APPEND nested field")
+
+    if load_type == "FULL_LOAD":
+        result = world.load(load_type, run_id="run-2")
+        assert result.success and result.source_version == v2
+        assert_types_match(
+            schema_of(spark, world.src(), v2), schema_of(spark, world.tgt()), columns
+        )
+        assert_exact_rows(read_rows(spark, world.src(), v2), read_rows(spark, world.tgt()), columns)
         return
-    current = _state(world, load_type)
-    assert_exact_rows(read_rows(spark, world.src(), v2), current, columns, label=load_type)
-    if load_type != "FULL_LOAD":
-        untouched = {r["id"]: r[ROW_HASH] for r in loaded1 if r["id"] in (2, 3)}
-        assert {r["id"]: r[ROW_HASH] for r in current if r["id"] in (2, 3)} == untouched
-        assert sorted(r["id"] for r in current if r[RUN_ID] == "run-2") == [1, 4]
-    if load_type == "SCD_TYPE_2":
-        assert len(rows) == 5
+    with pytest.raises(HanduflowError) as caught:
+        world.load(load_type, run_id="run-2")
+    assert caught.value.code == SCHEMA_CHANGE_INCOMPATIBLE, caught.value
+    assert latest_version(spark, world.tgt()) == t1, "a failed load must not commit"
+    assert table_property(spark, world.tgt(), "handuflow.sourceVersion") == str(v1)
+    assert schema_of(spark, world.tgt())["s"].dataType.simpleString() == "struct<a:int>"
+    after = read_rows(spark, world.tgt())
+    assert_exact_rows(before, after, list(before[0].keys()), label="after the refused load")
 
 
 # ------------------------------------------------------------------------------ type change

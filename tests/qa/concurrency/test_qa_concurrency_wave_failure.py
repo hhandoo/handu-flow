@@ -232,46 +232,43 @@ def test_a_failing_feed_in_a_parallel_wave_commits_its_siblings_and_stops_later_
     assert check_scd2_invariants(w_rows, KEY) == []
 
 
-def test_the_wave_failure_tells_the_caller_which_feeds_committed(
+def test_the_wave_failure_raises_the_documented_error_and_the_log_records_committed_feeds(
     world: World, tmp_path: Path
 ) -> None:
-    """QA-DEFECT C52.
+    """Pins documented behaviour; QA review C52: not a defect, see verifier reasoning.
 
-    docs/ARCHITECTURE.md "Concurrency and consistency": "There is **no** atomicity across
-    tables: if a wave fails, feeds that already committed stay committed." docs/
-    API_REFERENCE.md: "A load failure is logged and raised as DataFlowError
-    (HF-DISPATCH-002)"; Orchestrator.run() returns no RunResult in that case, so the
-    raised error is the caller's only programmatic record of the run.
-
-    Invariant, not stated in docs: because committed feeds stay committed, the error
-    raised for a failed wave must identify the feeds that committed in this run (here A
-    and U in wave 0), so the caller can tell which targets the failed run changed.
-    LoadExecutionError carries only ``failed_results`` and ``context = {wave, feeds}``
-    with the FAILED ids; the successful results (A, U) are dropped with the PlanResult.
+    docs/API_REFERENCE.md Orchestrator: "A load failure is logged and raised as
+    DataFlowError (HF-DISPATCH-002) with the failing feed's exception as __cause__."
+    docs/ARCHITECTURE.md "Concurrency and consistency": "if a wave fails, feeds that
+    already committed stay committed" - nothing promises the error lists them (a per-feed
+    result API is the C57 enhancement). Oracle: the documented error code and cause
+    (ERROR_CODES.md HF-DISPATCH-002, HF-LOAD-011 for a failing feed), the committed
+    targets read back from Delta (A and U exist with one data commit each, the failing
+    and later-wave targets do not), and the run log, which records each committed feed.
     """
 
+    spark = world.spark
+    t = world.target_db
     _sources(world, seed=99)
-    outcome = run_project(world.spark, _project(world, tmp_path))
+    project = _project(world, tmp_path)
+    outcome = run_project(spark, project)
+
     error = outcome.error
-    assert isinstance(error, LoadExecutionError), repr(error)
-    reported = error.to_dict()
-    exposed: set[str] = set()
-    for value in (
-        *reported["context"].values(),
-        *(getattr(error, name, None) for name in ("results", "plan_result", "succeeded")),
-    ):
-        if isinstance(value, (list, tuple, set)):
-            exposed.update(str(getattr(v, "unique_identifier", v)) for v in value)
-        elif value is not None and hasattr(value, "results"):
-            exposed.update(r.unique_identifier for r in value.results if r.success)
-    record_evidence(
-        "wave_failure_report",
-        {
-            "to_dict": reported,
-            "public_attributes": [n for n in dir(error) if not n.startswith("_")],
-        },
-    )
-    assert {"A", "U"} <= exposed, (
-        f"the wave failure reports only {sorted(exposed)}; the committed feeds A and U are "
-        f"not reported: {reported}"
-    )
+    assert outcome.result is None, outcome.result
+    assert isinstance(error, DataFlowError) and error.code == "HF-DISPATCH-002", repr(error)
+    cause = error.__cause__
+    assert isinstance(cause, HanduflowError) and cause.code == "HF-LOAD-011", repr(cause)
+    assert cause.context["feed"] in FAILING
+    assert set(error.to_dict()) >= {"code", "message", "context", "cause"}
+
+    for feed in ("A", "U"):
+        ops = operations_after(spark, f"{t}.t_{feed.lower()}", -1)
+        assert len(data_commits(ops)) == 1, (feed, ops)
+    for name in ("t_y", "t_z", "t_b", "t_w", "t_dz"):
+        assert not table_exists(spark, f"{t}.{name}"), name
+
+    text = read_logs(project)
+    for feed in ("A", "U"):
+        assert f"[Wave 0] Feed succeeded: {feed}" in text, feed
+    for feed in FAILING:
+        assert f"[Wave 0] Feed failed: {feed}" in text, feed
