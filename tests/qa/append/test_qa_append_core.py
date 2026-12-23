@@ -384,7 +384,7 @@ def test_changes_committed_during_a_load_wait_for_the_next_run(world: World, mon
 
 
 def test_update_only_range_reports_zero_rows_written(world: World) -> None:
-    """QA-DEFECT C33 (APPEND_LOAD side): when the range holds only UPDATE commits, nothing is
+    """Regression for QA defect C33 (fixed) (APPEND_LOAD side): when the range holds only UPDATE commits, nothing is
     appended (Delta skips the empty append commit) but LoadResult reports the previous
     target commit's metrics as this load's records_inserted / records_written.
 

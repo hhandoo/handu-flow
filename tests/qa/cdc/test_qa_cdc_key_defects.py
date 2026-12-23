@@ -18,7 +18,7 @@ ROWS = [(i, f"n{i}", i * 10) for i in range(1, 11)]
 
 
 def test_c25_duplicate_key_built_across_commits_is_not_loaded_silently(world: World) -> None:
-    """QA-DEFECT C25. Invariant, not stated in docs: "After every load, the target's
+    """Regression for QA defect C25 (fixed). Invariant, not stated in docs: "After every load, the target's
     business columns hold exactly the source snapshot at V" (docs/load-types.md,
     "INCREMENTAL_CDC") cannot hold when the source at V holds one key twice, so such a
     load must not succeed. The same source state is refused with DUPLICATE_KEY by the
@@ -35,7 +35,7 @@ def test_c25_duplicate_key_built_across_commits_is_not_loaded_silently(world: Wo
 
 
 def test_c25_transient_duplicate_across_commits_deletes_a_live_key(world: World) -> None:
-    """QA-DEFECT C25. docs/load-types.md, "INCREMENTAL_CDC": "After every load, the
+    """Regression for QA defect C25 (fixed). docs/load-types.md, "INCREMENTAL_CDC": "After every load, the
     target's business columns hold exactly the source snapshot at V." The source holds
     unique keys at L and at V: commit 1 appends a second row for key 2, commit 2 deletes
     that row again. The source at V equals the source at L, so a successful load must
@@ -54,7 +54,7 @@ def test_c25_transient_duplicate_across_commits_deletes_a_live_key(world: World)
 
 
 def test_c25_key_change_into_an_existing_key_and_back_deletes_a_live_key(world: World) -> None:
-    """QA-DEFECT C25. docs/load-types.md, "INCREMENTAL_CDC": "After every load, the
+    """Regression for QA defect C25 (fixed). docs/load-types.md, "INCREMENTAL_CDC": "After every load, the
     target's business columns hold exactly the source snapshot at V." Commit 1 moves id 1
     onto the existing key 2 (UPDATE SET id = 2 WHERE id = 1), commit 2 moves it back.
     The source at V equals the source at L (unique keys), so a successful load must

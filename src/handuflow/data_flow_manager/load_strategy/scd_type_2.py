@@ -14,6 +14,7 @@ from .incremental import (
     IncrementalLoadStrategy,
     LoadContext,
     TargetCounts,
+    merge_counts,
 )
 
 VALID_FROM_COLUMN = "__x_valid_from"
@@ -32,6 +33,11 @@ class SCDType2Strategy(IncrementalLoadStrategy):
 
     LOAD_TYPE = "SCD_TYPE_2"
     KEYED = True
+
+    def _current_target_rows(self) -> DataFrame:
+        """The current version of each key; closed and deleted versions are history."""
+
+        return super()._current_target_rows().where(F.col(IS_CURRENT_COLUMN))
 
     def _initial_target_frame(self, staged: DataFrame, context: LoadContext) -> DataFrame:
         return staged.drop(CHANGE_COLUMN).select(
@@ -102,7 +108,7 @@ class SCDType2Strategy(IncrementalLoadStrategy):
             **self._business_assignments(context),
             **self._new_version_columns(context),
         }
-        (
+        result = (
             DeltaTable.forName(self.spark_session, target.table_identifier)
             .alias("t")
             .merge(source.alias("s"), matches)
@@ -121,15 +127,16 @@ class SCDType2Strategy(IncrementalLoadStrategy):
             .withSchemaEvolution()
             .execute()
         )
-        _, metrics = self._last_commit(target)
-        deleted = (
-            self.spark_session.table(target.table_identifier)
-            .where(F.col(IS_DELETED_COLUMN) & (F.col(VALID_TO_COLUMN) == load_time))
-            .count()
-        )
-        closed = int(metrics.get("numTargetRowsUpdated", 0))
-        return TargetCounts(
-            inserted=int(metrics.get("numTargetRowsInserted", 0)),
-            updated=closed - deleted,
-            deleted=deleted,
-        )
+        # The MERGE's own metrics: a later commit (auto compaction, another writer) or,
+        # when this MERGE changed nothing, an earlier one is never counted.
+        inserted, closed, _ = merge_counts(result)
+        deleted = 0
+        if closed:
+            # Versions this MERGE closed as deleted carry this load's time (captured once
+            # per attempt), so they are a subset of the versions it closed.
+            deleted = (
+                self.spark_session.table(target.table_identifier)
+                .where(F.col(IS_DELETED_COLUMN) & (F.col(VALID_TO_COLUMN) == load_time))
+                .count()
+            )
+        return TargetCounts(inserted=inserted, updated=closed - deleted, deleted=deleted)

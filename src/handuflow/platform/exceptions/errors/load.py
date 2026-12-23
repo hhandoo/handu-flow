@@ -77,9 +77,14 @@ class LoadErrors:
     CHANGE_FEED_UNAVAILABLE = ErrorDefinition(
         code="HF-LOAD-012",
         message=(
-            "The source's change data for the versions to load is not available (vacuumed, "
-            "recorded before the change feed was enabled, or no longer readable). To recover, "
-            "drop the target table so the next run does an initial load."
+            "The source's change data for the versions to load does not exist (vacuumed, "
+            "recorded before the change feed was enabled, or not readable across a schema "
+            "change). To recover without losing anything, set the target table property "
+            "handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON' so the next run compares source "
+            "snapshots instead of reading the change feed. Do not drop an APPEND_LOAD or "
+            "SCD_TYPE_2 target: it holds rows or history the source no longer has. Only for "
+            "INCREMENTAL_CDC, or when the older snapshot is no longer readable either, drop "
+            "the target so the next run does an initial load from the current source."
         ),
     )
 
@@ -119,8 +124,8 @@ class LoadErrors:
     DUPLICATE_KEY = ErrorDefinition(
         code="HF-LOAD-018",
         message=(
-            "The same key appears twice in the initial-load snapshot, or twice in one "
-            "source commit."
+            "The same key appears twice in the initial-load snapshot, twice in one "
+            "source commit, or twice in the source snapshot at the pinned version."
         ),
     )
 
@@ -132,4 +137,26 @@ class LoadErrors:
     CUSTOM_SELECTION_NOT_SUPPORTED = ErrorDefinition(
         code="HF-LOAD-020",
         message="feed_specs.custom_selection cannot be enabled for this load type.",
+    )
+
+    CHANGE_FEED_READ_FAILED = ErrorDefinition(
+        code="HF-LOAD-021",
+        message=(
+            "Reading the source's change data or an older source snapshot failed for a reason "
+            "other than missing change data (for example a network, storage or cluster "
+            "error). Nothing was written; the change data may still exist. Run the load "
+            "again; do not drop the target."
+        ),
+        recoverable=True,
+    )
+
+    CONCURRENT_LOAD = ErrorDefinition(
+        code="HF-LOAD-022",
+        message=(
+            "Another run loaded the same target while this run was loading it (the target's "
+            "handuflow.sourceVersion or this run's staging table changed under it). This run "
+            "did not record progress. Run the load again, and do not run the same feed twice "
+            "at the same time."
+        ),
+        recoverable=True,
     )

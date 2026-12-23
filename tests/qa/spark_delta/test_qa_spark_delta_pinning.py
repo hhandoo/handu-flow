@@ -199,7 +199,7 @@ def test_load_result_counts_come_from_the_load_commit_not_a_later_commit(
     table-maintenance job would do) commits to the target right after the load's data
     commit. The counts must still describe the load's own commit.
 
-    QA-DEFECT NEW-spark_delta-1: the strategies read the metrics of history(1), the
+    Regression for QA defect NEW-spark_delta-1 (fixed): the strategies read the metrics of history(1), the
     latest commit, after their data commit.
     """
 

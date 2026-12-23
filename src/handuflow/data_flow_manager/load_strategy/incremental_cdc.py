@@ -13,6 +13,7 @@ from .incremental import (
     IncrementalLoadStrategy,
     LoadContext,
     TargetCounts,
+    merge_counts,
 )
 
 
@@ -37,7 +38,7 @@ class IncrementalCDCStrategy(IncrementalLoadStrategy):
         target = self.load_manifest.target_address
         matches = " AND ".join(f"t.{quote(name)} = s.{quote(name)}" for name in context.key)
         assignments: dict[str, str | Column] = dict(self._business_assignments(context))
-        (
+        result = (
             DeltaTable.forName(self.spark_session, target.table_identifier)
             .alias("t")
             .merge(staged.alias("s"), matches)
@@ -53,9 +54,5 @@ class IncrementalCDCStrategy(IncrementalLoadStrategy):
             .withSchemaEvolution()
             .execute()
         )
-        _, metrics = self._last_commit(target)
-        return TargetCounts(
-            inserted=int(metrics.get("numTargetRowsInserted", 0)),
-            updated=int(metrics.get("numTargetRowsUpdated", 0)),
-            deleted=int(metrics.get("numTargetRowsDeleted", 0)),
-        )
+        inserted, updated, deleted = merge_counts(result)
+        return TargetCounts(inserted=inserted, updated=updated, deleted=deleted)

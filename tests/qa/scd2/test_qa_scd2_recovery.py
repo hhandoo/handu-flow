@@ -70,7 +70,7 @@ def test_failures_before_the_merge_commit_change_nothing_and_rerun_loads(
 def test_rerun_after_crash_between_merge_and_progress_reports_no_changes(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """QA-DEFECT C33.
+    """Regression for QA defect C33 (fixed).
 
     docs/load-types.md "Re-runs" (deletes of keys without a current row do nothing) and
     "LoadResult": "records_inserted, records_updated, records_deleted: What the target
@@ -161,7 +161,7 @@ def test_rerun_after_crash_inside_merge_with_further_source_commits(
 def test_counts_are_right_when_delta_auto_compaction_runs(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """QA-DEFECT C33 (auto-compaction variant).
+    """Regression for QA defect C33 (fixed) (auto-compaction variant).
 
     docs/load-types.md "LoadResult": the counts are "What the target commit did". Delta
     auto compaction (session setting spark.databricks.delta.autoCompact.enabled) adds

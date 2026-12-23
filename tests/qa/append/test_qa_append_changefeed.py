@@ -187,9 +187,9 @@ def test_source_history_missing_versions_of_the_range_is_unavailable(world: Worl
 def test_transient_read_error_is_not_reported_as_change_feed_unavailable(
     world: World, monkeypatch
 ) -> None:
-    """QA-DEFECT C27 (classification side): a transient failure while reading change data
-    that does exist is reported as CHANGE_FEED_UNAVAILABLE, whose documented recovery is
-    to drop the target.
+    """Regression for QA defect C27 (fixed) (classification side): a transient failure
+    while reading change data that does exist was reported as CHANGE_FEED_UNAVAILABLE,
+    whose documented recovery was to drop the target.
 
     docs/load-types.md, "Preconditions": CHANGE_FEED_UNAVAILABLE means change data does
     not exist for some version of L+1 … V ("not vacuumed, enabled in time"); "The
@@ -228,8 +228,15 @@ def test_transient_read_error_is_not_reported_as_change_feed_unavailable(
 
 
 def test_following_the_documented_recovery_keeps_every_row_ever_added(world: World) -> None:
-    """QA-DEFECT C27 (recovery side): the documented recovery for CHANGE_FEED_UNAVAILABLE
-    (drop the target, initial load) destroys APPEND_LOAD history.
+    """Regression for QA defect C27 (fixed) (recovery side): the documented recovery for
+    CHANGE_FEED_UNAVAILABLE (then: drop the target, initial load) destroyed APPEND_LOAD
+    history.
+
+    The fix changed the documented recovery (HF-LOAD-012 message, docs/load-types.md
+    "Recovering from CHANGE_FEED_UNAVAILABLE"): an APPEND_LOAD target must not be
+    dropped; set handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON' on it instead. This test
+    therefore follows the new documented recovery instead of the old one; its oracle
+    (every row ever added is still in the target) is unchanged.
 
     docs/load-types.md: APPEND_LOAD target holds "Every row ever added to the source";
     "Updates and deletes in the source are ignored by design." "The
@@ -259,11 +266,16 @@ def test_following_the_documented_recovery_keeps_every_row_ever_added(world: Wor
     with pytest.raises(DataFlowError) as excinfo:
         world.load("APPEND_LOAD", run_id="run-2")
     assert error_code(excinfo.value) == "HF-LOAD-012"
-    assert "drop the target" in str(excinfo.value)
+    advice = str(excinfo.value)
+    assert "Do not drop an APPEND_LOAD" in advice and "handuflow.nextLoadMode" in advice
 
-    world.sql(f"DROP TABLE {world.tgt()}")  # the documented recovery
+    world.sql(  # the documented recovery
+        f"ALTER TABLE {world.tgt()} "
+        "SET TBLPROPERTIES ('handuflow.nextLoadMode' = 'SNAPSHOT_COMPARISON')"
+    )
     recovered = world.load("APPEND_LOAD", run_id="run-3")
-    assert recovered.success and recovered.load_mode == "INITIAL"
+    assert recovered.success and recovered.load_mode == "SNAPSHOT_COMPARISON"
+    assert "handuflow.nextLoadMode" not in properties(spark, world.tgt())
 
     ever_added = {(r["id"], r["name"]) for r in history_before} | {(4, "d"), (5, "e")}
     held = {(r["id"], r["name"]) for r in table_rows(spark, world.tgt())}

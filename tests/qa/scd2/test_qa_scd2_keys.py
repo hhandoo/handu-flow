@@ -103,7 +103,7 @@ def test_duplicate_key_in_one_commit_is_refused(
 def test_transient_duplicate_keys_between_loads_do_not_delete_live_keys(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """QA-DEFECT C25 (SCD_TYPE_2 manifestation).
+    """Regression for QA defect C25 (fixed) (SCD_TYPE_2 manifestation).
 
     docs/load-types.md "SCD_TYPE_2": "These rules hold after every load: ... The current
     rows' business columns hold exactly the source snapshot at V, without the keys

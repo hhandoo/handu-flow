@@ -574,15 +574,18 @@ class CdcChecker:
                 k = row_key(row, self.key)
                 touched[k] = max(touched.get(k, -1), int(row["_commit_version"]))
         else:  # SNAPSHOT_COMPARISON
-            assert last is not None
-            old, old_types = read_version(spark, self.src, last)
-            old_columns = list(old_types)
+            # docs/load-types.md "When the change feed cannot be trusted": the snapshot at V
+            # is compared with what the target holds (not with the source at L, which the
+            # target no longer matches after an interrupted run: QA defect C24). Both
+            # snapshots are read and counted.
+            assert last is not None and before is not None
+            old, _ = read_version(spark, self.src, last)
             records_read = len(old) + len(snap)
-            old_hashes = {row_key(r, self.key): expected_row_hash(r, old_columns) for r in old}
+            target_hashes = {k: r["__x_row_hash"] for k, r in before.rows.items()}
             for k, row in expected.items():
-                if old_hashes.get(k) != expected_row_hash(row, current):
+                if target_hashes.get(k) != expected_row_hash(row, current):
                     touched[k] = version
-            for k in old_hashes:
+            for k in target_hashes:
                 if k not in expected:
                     touched[k] = version
 

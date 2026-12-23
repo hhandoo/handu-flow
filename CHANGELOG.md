@@ -28,6 +28,41 @@ starting a release, rename `Unreleased` to the version and date.
 
 - `SECURITY.md` states what feed and configuration authors can do (configuration is
   trusted code).
+### Fixed
+
+- `APPEND_LOAD`, `INCREMENTAL_CDC`, `SCD_TYPE_2`: only change data that really does not
+  exist (vacuumed, not recorded, not readable across a schema change) is reported as
+  `CHANGE_FEED_UNAVAILABLE` (`HF-LOAD-012`). Any other failure while reading the change
+  feed or an older snapshot, such as a connection reset, is the new recoverable
+  `CHANGE_FEED_READ_FAILED` (`HF-LOAD-021`), whose advice is to run again. (QA C27)
+- The `CHANGE_FEED_UNAVAILABLE` recovery no longer tells you to drop `APPEND_LOAD` and
+  `SCD_TYPE_2` targets, which lost appended rows and history. Set the target property
+  `handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON'` instead; docs/load-types.md says
+  exactly what dropping a target loses when that is the only way left. (QA C27)
+- `INCREMENTAL_CDC` and `SCD_TYPE_2` snapshot comparisons (a `RESTORE` in the range)
+  compare the source snapshot at `V` with the target's current rows instead of with the
+  source snapshot at `L`, so a re-run after an interrupted run converges to the source
+  at `V`. (QA C24)
+- `INCREMENTAL_CDC` and `SCD_TYPE_2` no longer delete or close live keys when a key was
+  briefly held twice by the source between two loads, and refuse a key held twice at
+  `V` with `DUPLICATE_KEY`: such keys are resolved from the source snapshot at `V`.
+  (QA C25)
+- `LoadResult` counts come from the load's own commit (the metrics the `MERGE` returns,
+  the tagged append commit, version 0 of a new target), not from the latest commit of
+  the target, which could be an auto compaction, another writer's commit or an earlier
+  run's commit. (QA C33, NEW-spark_delta-1)
+- Overlapping runs of one feed: `APPEND_LOAD` appends with Delta idempotent writes keyed
+  on the target and `V`; every incremental load re-checks the target's progress before
+  and after its target commit and only reads its own rows from the shared staging
+  table, planning again (at most three times, then `CONCURRENT_LOAD`, `HF-LOAD-022`)
+  when another run got in between. This is not a lock: see "Overlapping runs" in
+  docs/load-types.md. (QA C30)
+
+### Added
+
+- Errors `HF-LOAD-021` `CHANGE_FEED_READ_FAILED` and `HF-LOAD-022` `CONCURRENT_LOAD`
+  (both recoverable).
+- Target property `handuflow.nextLoadMode`.
 
 ## [1.0.1] - 2026-12-22
 
