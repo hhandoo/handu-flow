@@ -62,7 +62,7 @@ def _run_log(project: Project, run_id: str) -> str:
 def test_two_concurrent_runs_with_one_system_name_keep_their_own_run_logs(
     world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """QA-DEFECT C11.
+    """Regression for QA defect C11 (fixed).
 
     Documented: "standard (one file per run)"; "Each run logs to ...<log_file_name>_
     <run_id>.log". Two projects that happen to share a system_name (copies of one
@@ -140,7 +140,7 @@ def test_two_concurrent_runs_with_one_system_name_keep_their_own_run_logs(
 def test_system_name_root_does_not_take_over_the_host_applications_root_logger(
     tmp_path: Path,
 ) -> None:
-    """QA-DEFECT C11.
+    """Regression for QA defect C11 (fixed).
 
     docs/CONFIGURATION.md: system_name is "Letters and digits only (^[A-Za-z0-9]+$). Also
     the logger name." "root" matches the rule, and logging.getLogger("root") is the root
@@ -245,7 +245,7 @@ def test_ten_repeated_runs_leak_no_handlers_descriptors_or_threads(
 def test_log_handler_io_grows_linearly_with_the_number_of_records(
     tmp_path: Path, handler_type: str
 ) -> None:
-    """QA-DEFECT C58.
+    """Regression for QA defect C58 (fixed).
 
     Invariant, not stated in docs: the I/O a log handler causes is proportional to what
     it logs. Writing n records of ~100 bytes must cost O(n) bytes, i.e. total bytes
@@ -344,7 +344,7 @@ def test_many_threads_logging_through_one_handler_lose_and_mangle_no_line(
 
 
 def test_two_processes_sharing_a_rotating_log_do_not_lose_a_line(tmp_path: Path) -> None:
-    """QA-DEFECT C58 (cross-process).
+    """Regression for QA defect C58 (fixed) (cross-process).
 
     docs/CONFIGURATION.md: type "rotating (size-based rotation)" writes one fixed file,
     <log_directory_name>/<log_file_name>.log, for every run of the project (the run id

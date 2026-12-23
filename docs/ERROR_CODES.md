@@ -16,6 +16,7 @@ Raised as `ConfigurationError`.
 | `HF-CONFIGURATION-002` | `READ_CONFIGURATION_ERROR` | Something went wrong while reading configuration file. |
 | `HF-CONFIGURATION-003` | `LOGGER_ERROR` | Something went wrong while creating the logger. |
 | `HF-CONFIGURATION-004` | `UNKNOWN_CONFIGURATION_ERROR` | Unknown configuration error. |
+| `HF-CONFIGURATION-005` | `INVALID_LOG_LOCATION` | Invalid log location: log_directory_name must be a relative folder under the project directory and log_file_name a plain file name. |
 
 ## StorageErrors
 
@@ -33,6 +34,7 @@ Raised as `StorageError`.
 | `HF-STORAGE-008` | `MOVE_FAILED` | Failed to move storage object. |
 | `HF-STORAGE-009` | `INVALID_PATH` | Invalid storage path. |
 | `HF-STORAGE-010` | `PROVIDER_ERROR` | Storage provider error. |
+| `HF-STORAGE-011` | `UNSAFE_TEMP_DIRECTORY` | The private temporary directory cannot be used: it must be a real directory owned by the current user and closed to group and others. |
 
 ## ValidationErrors
 

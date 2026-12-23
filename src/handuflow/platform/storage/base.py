@@ -111,6 +111,46 @@ class StorageProvider(ABC):
     ) -> StoragePath:
         """Return a temporary path for writing."""
 
+    def is_symlink(
+        self,
+        path: StoragePath,
+        **kwargs: Any,
+    ) -> bool:
+        """Return ``True`` if ``path`` is a symbolic link.
+
+        Providers without links (object stores) keep this default, ``False``.
+        """
+        return False
+
+    def size(
+        self,
+        path: StoragePath,
+        **kwargs: Any,
+    ) -> int:
+        """Return the size of the file at ``path`` in bytes.
+
+        The default reads the file; providers should override it with a metadata call.
+        """
+        return len(self.read(path, **kwargs))
+
+    def append(
+        self,
+        path: StoragePath,
+        data: bytes,
+        **kwargs: Any,
+    ) -> None:
+        """Append ``data`` to the file at ``path``, creating it if it is missing.
+
+        A missing file is created through ``write_safe``. The default then appends by
+        reading the file and rewriting it through ``write_safe``, which works on every
+        provider but costs a full rewrite per call; providers that can append in place
+        (the local filesystem) override it.
+        """
+        if not (self.exists(path) and self.is_file(path)):
+            self.write_safe(path, data, **kwargs)
+            return
+        self.write_safe(path, self.read(path) + data, **kwargs)
+
     def write_safe(
         self,
         path: StoragePath,

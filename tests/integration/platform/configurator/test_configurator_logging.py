@@ -55,12 +55,14 @@ def test_logger_is_named_after_system_name(
     system_name: str,
 ) -> None:
     """
-    The context logger should be the process-wide logger named after system_name.
+    The context logger is the run's own logger, named after system_name; the
+    process-wide logger of that name carries the same handlers (QA defect C11: it is no
+    longer the same object, so concurrent runs cannot swap each other's handlers).
     """
     _, context = configure(make_hf_dir())
 
     assert context.logging.logger.name == system_name
-    assert context.logging.logger is logging.getLogger(system_name)
+    assert logging.getLogger(system_name).handlers == context.logging.logger.handlers
 
 
 def test_logger_level_comes_from_config(

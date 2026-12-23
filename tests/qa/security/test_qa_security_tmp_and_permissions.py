@@ -93,7 +93,7 @@ def _project(tmp_path: Path, world: World) -> tuple[Path, str]:
 def test_log_is_written_even_when_the_shared_temp_path_is_taken(
     world: World, tmp_path: Path, fake_tmp: Path
 ) -> None:
-    """QA-DEFECT C60. Another program (or user) owns the predictable path
+    """Regression for QA defect C60 (fixed). Another program (or user) owns the predictable path
     ``<tmp>/handuflow`` (here: a regular file). Expected: the run's log file exists and
     holds the logged line. Current code: every write_safe() fails, the handler swallows
     the error (logging.Handler.handleError), and the run has no log file at all.
@@ -110,7 +110,7 @@ def test_log_is_written_even_when_the_shared_temp_path_is_taken(
 def test_log_content_is_never_written_into_a_temp_dir_owned_by_another_user(
     world: World, tmp_path: Path, fake_tmp: Path, move_spy: list[dict[str, Any]]
 ) -> None:
-    """QA-DEFECT C60. A local user pre-creates ``<tmp>/handuflow`` (owner uid 65534,
+    """Regression for QA defect C60 (fixed). A local user pre-creates ``<tmp>/handuflow`` (owner uid 65534,
     mode 0777). Expected: handu-flow never writes log content into that directory (it
     checks ownership or uses a private temp location). Current code uses it as is: the
     owner can read and replace every temp copy of the log.
@@ -131,7 +131,7 @@ def test_log_content_is_never_written_into_a_temp_dir_owned_by_another_user(
 def test_private_project_log_is_not_readable_by_other_users_through_the_temp_copy(
     world: World, tmp_path: Path, fake_tmp: Path, umask_022: None, move_spy: list[dict[str, Any]]
 ) -> None:
-    """QA-DEFECT C60. The project directory is private (0700), so its log files are
+    """Regression for QA defect C60 (fixed). The project directory is private (0700), so its log files are
     unreachable for other users. With the common umask 022 every temp copy is created
     0644 in a 0755 ``<tmp>/handuflow``: a full copy of the log is world-readable while
     it exists. Expected: no temp copy is readable by others (file without o+r, or a
@@ -151,7 +151,11 @@ def test_private_project_log_is_not_readable_by_other_users_through_the_temp_cop
             "final_log_files": [
                 (str(p.relative_to(tmp_path)), oct(mode_of(p))) for p in final_logs
             ],
-            "shared_temp_dir_mode": oct(mode_of(fake_tmp / "handuflow")),
+            # Evidence only: the fixed <tmp>/handuflow is gone once C60 is fixed.
+            "shared_temp_dir_mode": (
+                oct(mode_of(fake_tmp / "handuflow")) if (fake_tmp / "handuflow").exists() else None
+            ),
+            "temp_dirs_used": sorted({m["temp_dir"] for m in move_spy}),
         },
     )
     assert move_spy, "no write_safe() move observed"

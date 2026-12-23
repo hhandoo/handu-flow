@@ -59,3 +59,11 @@ class StorageErrors:
         code="HF-STORAGE-010",
         message="Storage provider error.",
     )
+
+    UNSAFE_TEMP_DIRECTORY = ErrorDefinition(
+        code="HF-STORAGE-011",
+        message=(
+            "The private temporary directory cannot be used: it must be a real directory "
+            "owned by the current user and closed to group and others."
+        ),
+    )
