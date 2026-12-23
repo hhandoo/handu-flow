@@ -32,7 +32,7 @@ any data. Each rule below is enforced by a validation in
 
 | Key | Required | Meaning |
 |---|---|---|
-| `system_name` | yes | Letters and digits only (`^[A-Za-z0-9]+$`). Also the logger name. |
+| `system_name` | yes | Letters and digits only (`^[A-Za-z0-9]+$`). Also the logger name (see below). |
 | `environment` | yes | Free text, for example `dev`, `prod`. |
 
 ### [STAGING_LAYER]
@@ -56,14 +56,32 @@ catalog and namespace.
 | `type` | yes | | `standard` (one file per run) or `rotating` (size-based rotation). |
 | `log_directory_name` | yes | | Folder under the project directory for logs. Only this folder is skipped by the directory checks; a feed folder of the same name is validated like any other. |
 | `log_file_name` | yes | | File name stem; the run id is appended. |
+| `log_directory_name` | yes | | Folder under the project directory for logs: a relative path such as `logs` or `logs/app`. An absolute path, a URI or a `..` segment is rejected with `HF-CONFIGURATION-005`. |
+| `log_file_name` | yes | | File name stem; the run id is appended. A plain name: a `/` or `\` (or a drive prefix such as `C:`) is rejected with `HF-CONFIGURATION-005`. |
 | `default_log_level` | yes | | Numeric Python level: `10` DEBUG, `20` INFO, `30` WARNING, `40` ERROR. |
 | `log_format` | no | `%(asctime)s - %(name)s - %(levelname)s - %(message)s` | Python `logging` format string. |
 | `max_bytes` | no | `1048576` | `rotating` only: size at which the file rotates. |
 | `backup_count` | no | `5` | `rotating` only: rotated files kept. |
-| `log_retention_days` | no | `10` | Day folders older than this are removed. `0` or less keeps everything. |
+| `log_retention_days` | no | `10` | Day folders older than this are removed. `0` or less keeps everything. Symbolic links inside the log directory are never followed or removed by the purge. |
 
 Log files are written to
 `<project>/<log_directory_name>/YYYY/MM/DD/<log_file_name>_<run_id>.log`.
+`log_directory_name` and `log_file_name` are checked by `SystemConfigurator.configure()`
+before anything is written or purged; an invalid value raises `ConfigurationError`
+`HF-CONFIGURATION-005`.
+
+Every record is appended to the log file; the file is not re-read or rewritten per
+record. A new log file is created through a temporary copy in a private directory of the
+current process (made by `tempfile.mkdtemp`: mode 0700, owned by the current user, under
+the system temp directory). If that directory is no longer private, the write fails with
+`StorageError` `HF-STORAGE-011` (reported on stderr by Python logging) instead of using it.
+
+Each run gets its own logger, named after `system_name`, in
+`ConfigurationContext.logging.logger`. Two runs with the same `system_name` in one
+process keep their own run logs. The run's handlers are also installed on
+`logging.getLogger(system_name)` for code that looks the logger up by name (the last
+configured run wins there). The root logger is never changed, also not for
+`system_name = root`.
 
 ## Feed YAML
 

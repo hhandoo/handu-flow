@@ -153,7 +153,7 @@ def _logging_project(world: World, root: Path) -> Project:
 def test_log_directory_name_with_dotdot_does_not_write_outside_the_project(
     world: World, tmp_path: Path
 ) -> None:
-    """QA-DEFECT NEW-security-1. CONFIGURATION.md [LOGGING]: log_directory_name is the
+    """Regression for QA defect NEW-security-1 (fixed). CONFIGURATION.md [LOGGING]: log_directory_name is the
     "Folder under the project directory for logs". ``../escaped_logs`` is not under it.
 
     Expected: nothing is created outside the project directory (the value is rejected,
@@ -174,7 +174,7 @@ def test_log_directory_name_with_dotdot_does_not_write_outside_the_project(
 def test_log_file_name_with_dotdot_stays_in_the_dated_log_folder(
     world: World, tmp_path: Path
 ) -> None:
-    """QA-DEFECT NEW-security-2. CONFIGURATION.md [LOGGING]: "Log files are written to
+    """Regression for QA defect NEW-security-2 (fixed). CONFIGURATION.md [LOGGING]: "Log files are written to
     <project>/<log_directory_name>/YYYY/MM/DD/<log_file_name>_<run_id>.log".
     log_file_name ``../../../../escaped`` must not place the file anywhere else.
 

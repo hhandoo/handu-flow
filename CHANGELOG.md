@@ -120,6 +120,33 @@ starting a release, rename `Unreleased` to the version and date.
 ### Added
 
 - Error `HF-DATA-QUALITY-016` (`INVALID_RUN_TYPE`).
+### Security
+
+- `log_directory_name` and `log_file_name` that leave the project or the dated log
+  folder (`..`, absolute paths, URIs, path separators in the file name) are rejected by
+  `SystemConfigurator.configure()` with the new error `HF-CONFIGURATION-005`, before
+  anything is written or purged (QA defects NEW-security-1, NEW-security-2, C59).
+- The log retention purge no longer follows symbolic links: a linked year, month or day
+  folder is skipped, so nothing outside the log tree is deleted and a link no longer
+  makes every run fail with `HF-CONFIGURATION-003` (QA defect C59).
+  `LocalStorageProvider.delete()` removes a symbolic link itself, never its target.
+- `LocalStorageProvider` no longer writes temporary copies to the shared, predictable
+  `<tmp>/handuflow`. It uses a private per-process directory made by `tempfile.mkdtemp`
+  (mode 0700, current user) and raises the new error `HF-STORAGE-011` if that directory
+  is not private any more (QA defect C60).
+
+### Fixed
+
+- Log handlers append each record instead of re-reading and rewriting the whole file:
+  the I/O per record no longer grows with the log size, and a line another process
+  appends to a shared rotating log is no longer overwritten (QA defect C58). New
+  `StorageProvider` methods `append()`, `size()` and `is_symlink()` have default
+  implementations, so existing providers keep working.
+- Each run gets its own logger: two runs with the same `system_name` in one process no
+  longer swap log files, and `system_name = root` no longer replaces the host
+  application's root handlers (QA defect C11). The run's handlers are still installed on
+  `logging.getLogger(system_name)`, but `ConfigurationContext.logging.logger` is no
+  longer that same object.
 
 ## [1.0.1] - 2026-12-22
 

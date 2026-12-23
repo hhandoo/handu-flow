@@ -28,3 +28,11 @@ class ConfigurationErrors:
         code="HF-CONFIGURATION-004",
         message="Unknown configuration error.",
     )
+
+    INVALID_LOG_LOCATION = ErrorDefinition(
+        code="HF-CONFIGURATION-005",
+        message=(
+            "Invalid log location: log_directory_name must be a relative folder under the "
+            "project directory and log_file_name a plain file name."
+        ),
+    )

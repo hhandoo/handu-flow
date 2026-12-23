@@ -79,7 +79,10 @@ case-insensitively, ignoring surrounding whitespace; any other value raises
 
 `StorageManager`, `StoragePath` and `StorageProvider` give file access independent of
 the backing store. `StorageFileHandler` and `StorageRotatingFileHandler` are
-`logging.Handler`s that write through it.
+`logging.Handler`s that write through it, one `StorageProvider.append()` per record.
+`append()`, `size()` and `is_symlink()` have default implementations (read and rewrite
+through `write_safe()`, read the file, `False`); providers that can do better override
+them, as `LocalStorageProvider` does.
 
 ### Errors
 

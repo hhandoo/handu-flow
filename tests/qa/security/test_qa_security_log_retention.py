@@ -56,7 +56,7 @@ def test_documented_purge_removes_expired_day_folders_only(world: World, tmp_pat
 def test_purge_does_not_follow_a_symlinked_year_folder_out_of_the_log_tree(
     world: World, tmp_path: Path
 ) -> None:
-    """QA-DEFECT C59. logs/2020 is a symlink to another tree (``archive/2020``) holding
+    """Regression for QA defect C59 (fixed). logs/2020 is a symlink to another tree (``archive/2020``) holding
     ``01/01/keep.txt``. The purge descends through the symlink (is_dir follows links)
     and rmtree's the real folder ``archive/2020/01/01`` outside the log directory.
 
@@ -76,7 +76,7 @@ def test_purge_does_not_follow_a_symlinked_year_folder_out_of_the_log_tree(
 def test_symlinked_expired_day_folder_neither_breaks_the_run_nor_deletes_its_target(
     world: World, tmp_path: Path
 ) -> None:
-    """QA-DEFECT C59. logs/2020/01/02 is a symlink to another folder (holding
+    """Regression for QA defect C59 (fixed). logs/2020/01/02 is a symlink to another folder (holding
     keep.txt). The purge calls shutil.rmtree on it, which refuses symlinks with OSError.
 
     Expected: the other folder's file survives and configure() succeeds (the logger
@@ -98,7 +98,7 @@ def test_symlinked_expired_day_folder_neither_breaks_the_run_nor_deletes_its_tar
 def test_purge_does_not_delete_outside_the_project_before_validation(
     world: World, tmp_path: Path
 ) -> None:
-    """QA-DEFECT C59. CONFIGURATION.md: log_directory_name is the "Folder under the
+    """Regression for QA defect C59 (fixed). CONFIGURATION.md: log_directory_name is the "Folder under the
     project directory for logs". With ``../shared_logs`` the purge runs (inside
     configure(), before validation) on ``<tmp>/shared_logs`` and deletes another
     application's expired day folder there.
