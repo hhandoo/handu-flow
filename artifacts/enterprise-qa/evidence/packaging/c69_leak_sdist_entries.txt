@@ -1,0 +1,8 @@
+handu_flow-1.0.1.dev14+g1df685fdb/.claude/
+handu_flow-1.0.1.dev14+g1df685fdb/.claude/settings.local.json
+handu_flow-1.0.1.dev14+g1df685fdb/reports/
+handu_flow-1.0.1.dev14+g1df685fdb/reports/pytest_report.xlsx
+handu_flow-1.0.1.dev14+g1df685fdb/uat_test/
+handu_flow-1.0.1.dev14+g1df685fdb/uat_test/handuflow_directory/
+handu_flow-1.0.1.dev14+g1df685fdb/uat_test/handuflow_directory/config.ini
+handu_flow-1.0.1.dev14+g1df685fdb/uat_test/q.sql

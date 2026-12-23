@@ -1,0 +1,38 @@
+{
+  "change_feed_scans_incremental_cdc": {
+    "jobs": 44,
+    "row_evaluations": 30,
+    "scans": 3.0
+  },
+  "history_reads_incremental_cdc": {
+    "calls": [
+      {
+        "limit": 1,
+        "rows": 1
+      },
+      {
+        "limit": null,
+        "rows": 14
+      },
+      {
+        "limit": 1,
+        "rows": 1
+      },
+      {
+        "limit": 1,
+        "rows": 1
+      },
+      {
+        "limit": 1,
+        "rows": 1
+      }
+    ],
+    "source_versions": 14
+  },
+  "jobs_per_incremental_load_INCREMENTAL_CDC": {
+    "jobs_by_history_length": {
+      "15": 43,
+      "2": 43
+    }
+  }
+}

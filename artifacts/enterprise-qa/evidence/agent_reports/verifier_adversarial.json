@@ -1,0 +1,108 @@
+{
+ "area": "tests/qa/adversarial (handu-flow adversarial data correctness: enforce_schema, row hash, schema evolution, snapshot comparison, partitions, keys)",
+ "rerun_counts": {
+  "passed": 45,
+  "failed": 31,
+  "skipped": 0,
+  "errors": 0
+ },
+ "verdicts": [
+  {
+   "id": "C50",
+   "verdict": "CONFIRMED",
+   "severity": "P2",
+   "reproduced_twice": true,
+   "reasoning": "All 7 tests fail the same way on both runs, and the 4 valid-value refutation tests pass. With ANSI off, the load succeeds and stores NULL or wrapped numbers. With ANSI on, it raises a raw Py4JJavaError (TASK_WRITE_FAILED/CAST_INVALID_INPUT) or NumberFormatException instead of a HanduflowError. The code in base.py _apply_enforce_schema matches the root cause: a plain .cast() inside a try that only catches AnalysisException around select(). The cast fails lazily at the staging write, so the error is never mapped. The oracle (pytest.raises plus the error code) is independent of handu-flow. Doc caveat: docs/load-types.md only says enforce_schema 'selects and casts', which under Spark semantics allows NULL on a failed cast. Only ERROR_CODES HF-LOAD-005 ('source rows do not match enforce_schema') supports the expectation. So the silent NULLs under ANSI off are a real integrity gap, but the docs do not clearly promise validation. Under the Spark 4 default (ANSI on) the load fails without writing, only with the wrong error type. That is why I rate it P2, not P1."
+  },
+  {
+   "id": "NEW-adversarial-1",
+   "verdict": "CONFIRMED",
+   "severity": "P2",
+   "reproduced_twice": true,
+   "reasoning": "array, binary and struct each fail on both runs with 3 extra SCD2 versions for 3 identical rows. probe_to_json_output.txt shows to_json writing JVM identity strings ([B@..., ColumnarArray@...) as map keys, which differ per read. row_hash in base.py is sha2(to_json(struct)) with no handling of non-string map keys. The test checks version count, run ids and hash equality rather than using the hash model (which deliberately raises on non-string map keys), so its oracle is independent. Impact: spurious history or rewrites whenever unchanged rows pass through the change feed (an identical overwrite, or an update to the same values). No data is lost, and the key types are uncommon, so P2."
+  },
+  {
+   "id": "NEW-adversarial-2",
+   "verdict": "CONFIRMED",
+   "severity": "P2",
+   "reproduced_twice": true,
+   "reasoning": "CDC and SCD2 fail on both runs: the target keeps 636166E9 while the source has 636166E8. The oracle compares stored bytes as hex from a Delta time-travel read, so it is independent. The probe shows both values serialize as 'caf\\uFFFD' and hash the same. This is a silent lost update, which violates the documented 'target holds exactly the source snapshot at V'. It needs a STRING column holding invalid UTF-8 (for example from a binary cast or a bad ingest), which is abnormal data, so P2 rather than P1."
+  },
+  {
+   "id": "C29",
+   "verdict": "CONFIRMED",
+   "severity": "P2",
+   "reproduced_twice": true,
+   "reasoning": "All 4 tests fail on both runs. _HASH_JSON_OPTIONS in base.py pins only timeZone and the timestamp formats, not ignoreNullFields. Yet the row_hash docstring and docs rely on 'to_json leaves out null fields'. A session with spark.sql.jsonGenerator.ignoreNullFields=false rewrites every CDC row and adds SCD2 versions for every row that passes through the feed. With that setting always on, a newly added null column would also change hashes, contradicting the docs. The control test with default settings passes. The map-entry-order part is real but weaker (P3), because the same entries stored in a different order are unusual. Neither part loses data: both cause spurious rewrites or versions."
+  },
+  {
+   "id": "C49",
+   "verdict": "NOT_A_DEFECT",
+   "severity": "none",
+   "reproduced_twice": true,
+   "reasoning": "The behaviour reproduces on both runs: APPEND, CDC and SCD2 raise HF-LOAD-019 'struct<a:int> -> struct<a:int,b:string>', and FULL_LOAD passes. The docs say a 'type change of an existing column' fails with SCHEMA_CHANGE_INCOMPATIBLE 'before anything is written'. Adding a nested field does change the column's Spark type, and a nested field is not a top-level 'added column'. The product follows the docs literally and fails safely with a clear handu-flow error and no write. This is a missing feature (nested additive evolution), not a correctness defect. If the team wants nested evolution, it is a P3 enhancement or doc clarification."
+  },
+  {
+   "id": "NEW-adversarial-3",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "Both tests fail on both runs: 1 spurious SCD2 version, and a lost CDC update from 1582-10-10 to 1582-10-12. The probe shows both dates format as 1582-10-15 under LEGACY. _HASH_JSON_OPTIONS does not pin dateFormat or the parser policy. The oracle is independent (a time-travel read plus exact comparison). The bug is real, but it needs the deprecated LEGACY policy and dates in a 10-day window of 1582, so P3."
+  },
+  {
+   "id": "NEW-adversarial-4",
+   "verdict": "CONFIRMED",
+   "severity": "P2",
+   "reproduced_twice": true,
+   "reasoning": "All 3 load types fail on both runs with a raw Py4JJavaError DELTA_FEATURES_REQUIRE_MANUAL_ENABLEMENT, from saveAsTable for APPEND and MERGE execute for CDC/SCD2. docs/load-types.md promises an added column is added to the target, and CONFIGURATION.md lists timestamp_ntz as supported. The failure repeats on every run and is not mapped to a handu-flow error. Enabling delta.feature.timestampNtz on the target by hand works around it, so P2 (operational, with a workaround)."
+  },
+  {
+   "id": "NEW-adversarial-6",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "The test fails on both runs: the appended row has 0.0 where the source has -0.0 (DOUBLE, FLOAT and struct field). The full failure message shows ('float','-0x0.0p+0') missing. The probe shows exceptAll([-0.0]) returns [0.0], from Spark's NormalizeFloatingNumbers. This contradicts 'every row ever added to the source'. It only affects the SNAPSHOT_COMPARISON path (after a source RESTORE) and only the sign of zero or the NaN form, so P3."
+  },
+  {
+   "id": "NEW-adversarial-7",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "FULL_LOAD and INCREMENTAL_CDC fail on both runs: row 1 reads back with region NULL instead of ''. The probe shows plain Delta partitionBy behaves the same, so this is inherent Spark/Hive partition encoding rather than handu-flow logic. It still contradicts FULL_LOAD 'exact copy' and the CDC 'exact snapshot' promise, and CDC will never repair it because the stored hash matches. It is silent but narrow: it only affects '' in a partition column, and avoiding such partition columns works around it. P3, and the docs should say so."
+  },
+  {
+   "id": "NEW-adversarial-5",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "All 4 parameters fail on both runs with ValueError 'year 0 is out of range'. In incremental.py, both DUPLICATE_KEY paths .collect() the duplicate key row, and that list goes into the error payload (value={name: duplicate[0][name]}). Converting the TIMESTAMP 0001-01-01 to a Python datetime fails. The load still fails without writing (fail-safe), but with an unmapped error instead of HF-LOAD-018. The 2024-timestamp control passes. P3."
+  }
+ ],
+ "weak_tests": [
+  {
+   "test_id": "test_qa_adversarial_schema.py::test_c49_nested_struct_field_added_to_the_source[FULL_LOAD]",
+   "problem": "This is a control case that passes inside a QA-DEFECT-tagged test, so the folder's pass count includes a case that belongs to a claimed defect. It does check exact rows and types, so it is not empty, only mislabelled."
+  },
+  {
+   "test_id": "test_qa_adversarial_keys.py::test_null_composite_key_component_is_refused[INCREMENTAL_CDC|SCD_TYPE_2]",
+   "problem": "Refusal-only checks: the error code, no table, an unchanged version and unchanged rows. These are fine for a negative test, but they do not check which commit versions or keys the error reports."
+  },
+  {
+   "test_id": "test_qa_adversarial_timezone.py::test_time_zone_change_keeps_instants_and_hashes_for_full_and_append[*]",
+   "problem": "The hash-stability assertion (hashes2 == hashes1) compares handu-flow's output with its own earlier output, so a hash that is wrong but stable would pass that line. The test is still strong because its helper also checks exact rows and recomputes the documented hash."
+  },
+  {
+   "test_id": "test_qa_adversarial_values.py::test_adversarial_values_survive_initial_incremental_and_identical_rewrite[*]",
+   "problem": "Some assertions are trivial (len(__x_row_hash) == 64, the load-type column value). They are surrounded by strong independent checks (exact multiset, documented hash, change counts), so the test overall is not weak."
+  },
+  {
+   "test_id": "hf_qa_adversarial_oracle.exact (used by every test)",
+   "problem": "The value oracle compares maps as sets of entries. Map-order differences are therefore invisible to the row comparison by design, and the documented-hash model raises for non-string map keys. Tests involving map order or non-string map keys rely on version and run-id counts instead."
+  },
+  {
+   "test_id": "test_qa_adversarial_keys.py::test_highly_skewed_composite_key_prefix[*]",
+   "problem": "Exact rows and change counts are checked, but the 2500 run-2 rows are asserted by count, not by which keys changed. The exact-row multiset still covers the values, so this is minor."
+  }
+ ],
+ "unexpected_failures": "None. Across the 12 per-file runs the folder totals 76 tests: 45 passed, 31 failed, 0 skipped, 0 errors. This matches the tester's numbers. All 31 failures are the claimed-defect tests (C50: 7, NEW-1: 3, NEW-2: 2, C29: 4, NEW-3: 2, C49: 3, NEW-4: 3, NEW-6: 1, NEW-7: 2, NEW-5: 4), and each failed again on a second targeted -k run. Deviations from the requested procedure: (1) The single-process whole-folder command was not run, because the tester reports 1481 s and the foreground limit is 600 s. I ran each test file in its own sequential process instead. One of those runs (column_order+keys+values) went past 600 s and the harness moved it to the background automatically; I waited for it to finish before starting anything else. (2) JUnit and report files went to /tmp/claude-0/s/646022601528/scratchpad/reports/ (junit_*.xml, verify_adv_*.xlsx), not artifacts/enterprise-qa/evidence/adversarial/junit_verify.xml. No repo files were edited. Doc note: CONFIGURATION.md is at docs/CONFIGURATION.md, and ARCHITECTURE.md does not exist at the repo root."
+}

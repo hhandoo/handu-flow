@@ -1,1 +1,3 @@
 {"recorded_at": "2026-12-23T08:29:05", "staging_a": "`stg`.`t_sales_1cb3dfbf__x_e687b93b__b_s`", "staging_b": "`stg`.`t_sales_1cb3dfbf__x_e687b93b__b_s`", "target_a": "`sales`.`x_e687b93b__b`", "target_b": "`sales_1cb3dfbf__x`.`b`"}
+{"recorded_at": "2026-12-23T13:06:14", "staging_a": "`stg`.`t_sales_1cb3dfbf__x_e687b93b__b_s`", "staging_b": "`stg`.`t_sales_1cb3dfbf__x_e687b93b__b_s`", "target_a": "`sales`.`x_e687b93b__b`", "target_b": "`sales_1cb3dfbf__x`.`b`"}
+{"recorded_at": "2026-12-23T13:13:50", "staging_a": "`stg`.`t_sales_1cb3dfbf__x_e687b93b__b_s`", "staging_b": "`stg`.`t_sales_1cb3dfbf__x_e687b93b__b_s`", "target_a": "`sales`.`x_e687b93b__b`", "target_b": "`sales_1cb3dfbf__x`.`b`"}

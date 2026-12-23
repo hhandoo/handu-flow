@@ -1,0 +1,98 @@
+{
+ "area": "failure (tests/qa/failure, handu-flow dev branch). The whole folder was run as 11 sequential foreground pytest invocations, one process at a time with the mandated env and junit path: by file, with some files grouped. One call cannot hold the run because it takes about 33 min and a call is capped at 10 min. artifacts/enterprise-qa/evidence/failure/junit_verify.xml therefore holds only the last invocation, the second run of the maintenance tests. The counts below are the sum of the per-file runs.",
+ "rerun_counts": {
+  "passed": 75,
+  "failed": 15,
+  "skipped": 0,
+  "errors": 0
+ },
+ "verdicts": [
+  {
+   "id": "C05",
+   "verdict": "CONFIRMED",
+   "severity": "P2",
+   "reproduced_twice": true,
+   "reasoning": "All 5 tests fail the same way on both runs. Validation lowercases the format: enforce_load_details.py:168 uses .strip().lower() != 'delta', and TableState.is_delta / _read_delta_version also use .lower(). Step 8 compares case-sensitively: base.py:592 (_optimize_table) and base.py:631 (_enforce_partitioning) use `table.format != \"delta\"` and raise a bare ValueError. _enforce_partitioning runs on every change-feed load, even without partition_columns. So any APPEND_LOAD, INCREMENTAL_CDC or SCD_TYPE_2 feed with format Delta or DELTA, and FULL_LOAD with optimize enabled, fails after steps 6 and 7 have committed. Through the Orchestrator this becomes HF-DISPATCH-002 and later waves are skipped. The next run with an unchanged source reports UNCHANGED success. The test oracle is independent (a successful LoadResult or RunResult COMPLETED). No data is lost or duplicated: the companion test checks the target against a time-travel oracle. The workaround is trivial (write lowercase 'delta'), so P2 rather than P1."
+  },
+  {
+   "id": "C45",
+   "verdict": "NOT_A_DEFECT",
+   "severity": "none",
+   "reproduced_twice": true,
+   "reasoning": "The 4 C45 tests fail deterministically, but they expect something the docs rule out. docs/load-types.md step 4 says that for L == V 'the source is unchanged. Nothing is written to staging or target.' OPTIMIZE, VACUUM (VACUUM START/END commits) and the partition rewrite all write commits to the target, so running them on an unchanged re-run would break step 4. The tester's own passing tests encode the documented behaviour: test_optimize_failure_after_commit_is_reported_with_its_code and test_vacuum_failure_after_commit_is_reported_with_its_code assert that the re-run with the fault removed is UNCHANGED and writes no commits. The C45 tests and those tests cannot both pass. No data is affected, and maintenance runs on the next source change. Doc gap worth noting: the docs do not say that a failed step 8 is not retried until the source changes, or that partition_columns changes only take effect on a changed source. This is a design or enhancement item, not a defect."
+  },
+  {
+   "id": "C46",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "docs/load-types.md says: 'If either snapshot is no longer readable, the load fails with CHANGE_FEED_UNAVAILABLE.' ERROR_CODES.md HF-LOAD-012 includes 'no longer readable' and gives the drop-target recovery. Variant 1: _read_old_snapshot (incremental.py:419) probes with limit(1).collect(), which reads one file only. The missing file is hit later, when staging is written, and comes out as a raw Py4JJavaError from saveAsTable. Variant 2: _read_old_snapshot re-raises any HanduflowError, so SOURCE_UNREADABLE (HF-LOAD-009) from _read_source_table escapes instead of HF-LOAD-012. Both tests also check that nothing was committed, and that holds. The setups are realistic: deleting a data file simulates VACUUM, and log cleanup after a checkpoint is normal. The impact is the wrong error and recovery guidance in a rare RESTORE-plus-vacuum situation, with no data harm, so P3."
+  },
+  {
+   "id": "C33",
+   "verdict": "REFUTATION_CONFIRMED",
+   "severity": "none",
+   "reproduced_twice": false,
+   "reasoning": "Both test_rerun_after_progress_fault_reports_what_its_own_commit_did tests pass. The test asserts that a new MERGE commit exists after the failed attempt's version, and that the counts equal (read, 0, 0, 0, 0). read comes from an independent change_feed_rows count. If _last_commit returned the first attempt's MERGE metrics, inserted, updated or deleted would be non-zero and the test would fail. If no MERGE commit were written, the data_ops assertion would fail. So the test would catch the suspected defect. Only one pass was run, because these are passing refutation tests."
+  },
+  {
+   "id": "NEW-failure-1",
+   "verdict": "NOT_A_DEFECT",
+   "severity": "none",
+   "reproduced_twice": true,
+   "reasoning": "The behaviour reproduces: the run returns success=True, no log file exists, and stderr shows '--- Logging error ---'. It is deliberate and follows the standard Python logging contract. StorageFileHandler.emit (platform/logging/standard.py:138 and rotating.py:56) catches _EMIT_ERRORS and calls Handler.handleError, so a logging failure never breaks the application. No doc promises that a run fails when its log cannot be written: README only says where logs go, and SECURITY.md says nothing about audit logs. The tester's own passing test_log_storage_exhausted_during_the_load... accepts a COMPLETED run with lost load-stage log records, which contradicts this claim. It could be raised as an operational or audit hardening request (P3 at most), not as a defect."
+  },
+  {
+   "id": "NEW-failure-2",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "_enforce_partitioning (base.py:620-660) does not wrap the partition rewrite. The same step wraps OPTIMIZE and VACUUM in DataFlowError HF-LOAD-007/008 with feed and target context. A partition_columns typo therefore surfaces as a bare AnalysisException after the data and progress commits. The test oracle (isinstance HanduflowError) is fair given README 'All handu-flow errors are HanduflowError subclasses' and the sibling wrapping. Through Orchestrator.run it is still wrapped in HF-DISPATCH-002 with the cause chained, and no data is affected. This is an error-contract inconsistency, so P3."
+  },
+  {
+   "id": "NEW-failure-3",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "_check_target_ownership (incremental.py:309) checks only handuflow.loadType and sourceVersion, never TableState.is_delta. The UNCHANGED short-circuit then returns success with target_version=-1, because _read_delta_version returns -1 for a non-Delta table, for a parquet target. That breaks docs LoadResult target_version, which is described as 'The target's Delta version'. The 'format delta' precondition is only checked on the config at validation. Reaching this state requires recreating the target as parquet and copying handuflow.* TBLPROPERTIES by hand, which is an unusual operator action. No data is written or lost, so P3."
+  },
+  {
+   "id": "NEW-failure-4",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "DataQualityManager.run (data_quality/manager.py:424) logs and re-raises any check exception, and Orchestrator.__enforce_data_quality does not catch it. A Spark task failure in the null_check count therefore escapes Orchestrator.run as a raw pyspark PythonException. HF-DATA-QUALITY-013 CHECK_EXECUTION_FAILED ('The data quality check execution failed.') is defined in errors/data_quality.py but never raised anywhere in src, which suggests the wrapping was intended. API_REFERENCE says data quality failures are returned as RunResult(success=False), and load failures are wrapped (HF-DISPATCH-002), so the DQ path is inconsistent. The test accepts either a RunResult POST_LOAD_CHECKS or a HanduflowError, which is fair. The load stays committed and the re-run succeeds. This is an error-contract gap with no data impact, so P3."
+  }
+ ],
+ "unexpected_failures": "None. All 15 failures map to claimed defects: C05 x5, C45 x4, NEW-failure-2 x1, C46 x2, NEW-failure-3 x1, NEW-failure-4 x1, NEW-failure-1 x1. Every one of them failed again on a second run with the same assertion. Per-file results: format_case 1P/5F, maintenance 8P/5F, orchestrator 3P/2F, table_parquet 4P/1F, source_history 4P/2F, progress 6P, staging 8P, table_props 12P, table_state 8P, concurrent_source 4P, process_death 2P, process_death_keyed 3P, target_write 12P. Total: 90 tests, 75 passed, 15 failed, 0 skipped, 0 errors. This matches the tester's 08:43 junit. Two corrections: of C45's 5 failing tests, 1 belongs to NEW-failure-2. Also, the maintenance file took about 336 s and the whole folder well over 30 min on this machine.",
+ "weak_tests": [
+  {
+   "test_id": "test_qa_failure_format_case.py::test_target_format_Delta_failures_leave_committed_data_consistent",
+   "problem": "This is a characterization test that locks in the C05 bug: it asserts `type(first) is ValueError` and that the unchanged re-run is UNCHANGED success. It passes only while the defect exists and will fail once C05 is fixed. Its data assertions (target equals the time-travel oracle) are sound, but the error assertions are not a correctness oracle."
+  },
+  {
+   "test_id": "test_qa_failure_maintenance.py::test_optimize_failure_after_commit_is_reported_with_its_code[*] and ::test_vacuum_failure_after_commit_is_reported_with_its_code[*]",
+   "problem": "Their re-run section asserts that UNCHANGED writes no commits after a failed OPTIMIZE or VACUUM. That is the documented step-4 behaviour, and it directly contradicts the C45 tests in the same file. The two sets cannot both pass, so the suite has no single consistent expectation."
+  },
+  {
+   "test_id": "test_qa_failure_orchestrator.py::test_log_storage_exhausted_during_the_load_keeps_earlier_log_and_data_intact",
+   "problem": "It asserts '[Wave 0] Starting feed: fq' not in the log, which locks in silently lost log records while the run reports COMPLETED. This contradicts the NEW-failure-1 test, which treats the same behaviour as a defect."
+  },
+  {
+   "test_id": "test_qa_failure_process_death_keyed.py::test_spark_session_stopped_during_the_load_fails_it_without_a_commit",
+   "problem": "It checks only that something was raised (`stopped['raised']`), with no check of the error type, code or message. Any exception passes, including one unrelated to the stopped session. The no-commit and retry checks are meaningful."
+  },
+  {
+   "test_id": "test_qa_failure_orchestrator.py::test_failed_wave_reports_the_feed_error_and_keeps_finished_feeds",
+   "problem": "Not weak, but brittle: it asserts exact log message substrings such as 'Loading failed, terminating workflow: [HF-DISPATCH-002]' and '[Wave 1] Starting feed: fc' not in log. A harmless wording change breaks it, and a negative substring check can pass for the wrong reason if the message format changes."
+  },
+  {
+   "test_id": "test_qa_failure_table_parquet.py::test_parquet_target_carrying_handuflow_properties_is_not_reported_as_loaded / test_qa_failure_orchestrator.py::test_run_with_an_unwritable_log_directory_is_not_reported_as_logged",
+   "problem": "Both pass as soon as any HanduflowError is raised (an early `return`), without checking the code or that nothing was written. A fix that raises an unrelated HanduflowError after writing would still pass."
+  },
+  {
+   "test_id": "Sampled and found strong (for the record): test_qa_failure_concurrent_source.py::test_commit_during_the_load_is_left_for_the_next_run[*], test_qa_failure_progress.py::test_progress_fault_after_data_commit_then_rerun_is_exact[*], test_qa_failure_target_write.py::test_task_failure_during_target_write[*], test_qa_failure_table_state.py::test_source_version_property_removed_or_garbled[*], test_qa_failure_process_death.py::test_death_during_the_target_write_then_rerun_in_a_new_process[*]",
+   "problem": "No weakness found. Their oracles are independent of handu-flow: source snapshots by Delta time travel from the table location, a separate independent_row_hash, SCD2 history computed from the snapshots, Delta DESCRIBE HISTORY op lists and SIGKILL return codes. They check rows, counts, run ids and properties, not just row counts."
+  }
+ ]
+}

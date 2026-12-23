@@ -1,0 +1,507 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="7" skipped="0" tests="36" time="520.269" timestamp="2026-12-23T13:54:15.475068+00:00" hostname="vm"><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_chaining" name="test_chained_feed_without_enforce_schema_is_refused_with_reserved_column[FULL_LOAD]" time="32.865" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_chaining" name="test_chained_feed_without_enforce_schema_is_refused_with_reserved_column[INCREMENTAL_CDC]" time="6.964" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_chaining" name="test_chained_feed_with_enforce_schema_follows_the_upstream[APPEND_LOAD]" time="28.782" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_commits" name="test_initial_load_is_one_data_commit_carrying_the_properties[FULL_LOAD]" time="4.965"><failure message="AssertionError: FULL_LOAD: initial load must be exactly one non-maintenance commit, got [(0, 'CREATE OR REPLACE TABLE AS SELECT'), (1, 'SET TBLPROPERTIES')]&#10;assert [0, 1] == [0]&#10;  &#10;  Left contains one more item: 1&#10;  Use -v to get more diff">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7fbf06b05010&gt;, tag='9e33e9cf82', logger=&lt;Logger HFQA9e33e9cf82 (WARNING)&gt;)
+load_type = 'FULL_LOAD'
+
+    @pytest.mark.parametrize("load_type", ["FULL_LOAD", "SCD_TYPE_2"])
+    def test_initial_load_is_one_data_commit_carrying_the_properties(
+        world: World, load_type: str
+    ) -&gt; None:
+        """docs/load-types.md, Reference &gt; Table properties: "An initial load creates the
+        target with these properties in the same commit as its data." Standard load
+        sequence step 6: "Load the target from staging ... in a single Delta commit".
+        Step 8 only adds maintenance (VACUUM; no OPTIMIZE or partitioning here).
+    
+        QA-DEFECT C38 for FULL_LOAD (properties recorded by a separate ALTER commit).
+        """
+    
+        world.create_source(SCHEMA, [(1, "a", "x"), (2, "b", "y")])
+        v = latest_version(world.spark, world.src())
+        result = world.load(load_type)
+        assert result.success and result.load_mode == "INITIAL"
+    
+        entries = history(world.spark, world.tgt())
+        data = [e for e in entries if e["operation"] not in VACUUM_OPS]
+&gt;       assert [e["version"] for e in data] == [0], (
+            f"{load_type}: initial load must be exactly one non-maintenance commit, got "
+            f"{[(e['version'], e['operation']) for e in data]}"
+        )
+E       AssertionError: FULL_LOAD: initial load must be exactly one non-maintenance commit, got [(0, 'CREATE OR REPLACE TABLE AS SELECT'), (1, 'SET TBLPROPERTIES')]
+E       assert [0, 1] == [0]
+E         
+E         Left contains one more item: 1
+E         Use -v to get more diff
+
+tests/qa/spark_delta/test_qa_spark_delta_commits.py:57: AssertionError</failure></testcase><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_commits" name="test_initial_load_is_one_data_commit_carrying_the_properties[SCD_TYPE_2]" time="6.235" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_commits" name="test_changed_load_is_data_commit_then_one_alter_then_maintenance_only[FULL_LOAD]" time="8.493" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_commits" name="test_changed_load_is_data_commit_then_one_alter_then_maintenance_only[APPEND_LOAD]" time="10.797" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_commits" name="test_changed_load_is_data_commit_then_one_alter_then_maintenance_only[INCREMENTAL_CDC]" time="12.932" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_commits" name="test_unchanged_source_writes_nothing_to_staging_or_target[INCREMENTAL_CDC]" time="5.661" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_commits" name="test_cdc_merge_metrics_match_independent_counts" time="17.073" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_commits" name="test_scd2_merge_metrics_match_independent_counts" time="17.785" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_commits" name="test_row_hash_and_metadata_columns_recomputed_independently[INCREMENTAL_CDC]" time="11.281" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_concurrency" name="test_source_append_during_staging_write_is_not_loaded_and_is_picked_up_next_run[INCREMENTAL_CDC]" time="20.815" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_concurrency" name="test_target_append_during_merge_fails_cleanly_and_rerun_converges" time="19.604" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_maintenance" name="test_optimize_zorder_runs_after_progress_and_leaves_rows_unchanged[INCREMENTAL_CDC]" time="16.224" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_maintenance" name="test_source_optimize_commit_in_range_changes_nothing[SCD_TYPE_2]" time="11.160" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_maintenance" name="test_full_load_reloads_on_a_metadata_only_source_commit" time="10.176" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_maintenance" name="test_vacuum_hours_below_minimum_fails_before_anything_is_written[INCREMENTAL_CDC]" time="5.365" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_maintenance" name="test_vacuum_keeps_retention_check_and_time_travel[FULL_LOAD]" time="11.049" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_maintenance" name="test_user_table_properties_survive_loads[FULL_LOAD]" time="9.206" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_partitioning" name="test_partition_columns_added_later_repartitions_and_keeps_id_properties_history[SCD_TYPE_2]" time="24.761" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_partitioning" name="test_partition_column_case_mismatch_does_not_rewrite_the_target_on_every_load[INCREMENTAL_CDC]" time="15.863"><failure message="AssertionError: ['CREATE TABLE AS SELECT', 'CREATE OR REPLACE TABLE AS SELECT']&#10;assert ['CREATE TABL...LE AS SELECT'] == ['CREATE TABLE AS SELECT']&#10;  &#10;  Left contains one more item: 'CREATE OR REPLACE TABLE AS SELECT'&#10;  Use -v to get more diff">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7fbf06b05010&gt;, tag='fed5e0112f', logger=&lt;Logger HFQAfed5e0112f (WARNING)&gt;)
+load_type = 'INCREMENTAL_CDC'
+
+    @pytest.mark.parametrize("load_type", ["INCREMENTAL_CDC", "APPEND_LOAD"])
+    def test_partition_column_case_mismatch_does_not_rewrite_the_target_on_every_load(
+        world: World, load_type: str
+    ) -&gt; None:
+        """docs/CONFIGURATION.md: "partition_columns ... the target is partitioned by these
+        columns"; Spark column names are case-insensitive (spark.sql.caseSensitive=false),
+        so ['Region'] names the source column 'region'. docs/load-types.md step 6/7: the
+        target is loaded "in a single Delta commit" and later loads add "one ALTER TABLE
+        commit right after the data commit". A partitioning that already holds must not be
+        rewritten again (invariant): every rewrite is a data-changing overwrite that a
+        downstream change-feed consumer sees as delete-all + insert-all.
+    
+        QA-DEFECT C41. Observed: even the initial load is a CREATE TABLE AS SELECT followed
+        by a CREATE OR REPLACE TABLE AS SELECT rewrite of the same rows.
+        """
+    
+        world.create_source(SCHEMA, [(1, "a", "x"), (2, "b", "y")])
+        world.load(load_type, partition_columns=["Region"])
+        assert detail(world.spark, world.tgt())["partitionColumns"] == ["region"]
+        initial_core = ops(non_vacuum(commits_after(world.spark, world.tgt(), -1)))
+        world.sql(f"ALTER TABLE {world.tgt()} SET TBLPROPERTIES (delta.enableChangeDataFeed = true)")
+        cdf_from = latest_version(world.spark, world.tgt()) + 1
+        before = cdf_from - 1
+        world.insert(SCHEMA, [(3, "c", "z")])
+        world.load(load_type, partition_columns=["Region"], run_id="qa-run-2")
+        new_ops = ops(non_vacuum(commits_after(world.spark, world.tgt(), before)))
+        target_changes = change_feed(
+            world.spark, world.tgt(), cdf_from, latest_version(world.spark, world.tgt())
+        )
+        deletes = [c for c in target_changes if c["_change_type"] == "delete"]
+    
+&gt;       assert initial_core == ["CREATE TABLE AS SELECT"], initial_core
+E       AssertionError: ['CREATE TABLE AS SELECT', 'CREATE OR REPLACE TABLE AS SELECT']
+E       assert ['CREATE TABL...LE AS SELECT'] == ['CREATE TABLE AS SELECT']
+E         
+E         Left contains one more item: 'CREATE OR REPLACE TABLE AS SELECT'
+E         Use -v to get more diff
+
+tests/qa/spark_delta/test_qa_spark_delta_partitioning.py:123: AssertionError</failure></testcase><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_partitioning" name="test_partition_column_case_mismatch_does_not_rewrite_the_target_on_every_load[APPEND_LOAD]" time="12.404"><failure message="AssertionError: ['CREATE TABLE AS SELECT', 'CREATE OR REPLACE TABLE AS SELECT']&#10;assert ['CREATE TABL...LE AS SELECT'] == ['CREATE TABLE AS SELECT']&#10;  &#10;  Left contains one more item: 'CREATE OR REPLACE TABLE AS SELECT'&#10;  Use -v to get more diff">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7fbf06b05010&gt;, tag='c202fc3037', logger=&lt;Logger HFQAc202fc3037 (WARNING)&gt;)
+load_type = 'APPEND_LOAD'
+
+    @pytest.mark.parametrize("load_type", ["INCREMENTAL_CDC", "APPEND_LOAD"])
+    def test_partition_column_case_mismatch_does_not_rewrite_the_target_on_every_load(
+        world: World, load_type: str
+    ) -&gt; None:
+        """docs/CONFIGURATION.md: "partition_columns ... the target is partitioned by these
+        columns"; Spark column names are case-insensitive (spark.sql.caseSensitive=false),
+        so ['Region'] names the source column 'region'. docs/load-types.md step 6/7: the
+        target is loaded "in a single Delta commit" and later loads add "one ALTER TABLE
+        commit right after the data commit". A partitioning that already holds must not be
+        rewritten again (invariant): every rewrite is a data-changing overwrite that a
+        downstream change-feed consumer sees as delete-all + insert-all.
+    
+        QA-DEFECT C41. Observed: even the initial load is a CREATE TABLE AS SELECT followed
+        by a CREATE OR REPLACE TABLE AS SELECT rewrite of the same rows.
+        """
+    
+        world.create_source(SCHEMA, [(1, "a", "x"), (2, "b", "y")])
+        world.load(load_type, partition_columns=["Region"])
+        assert detail(world.spark, world.tgt())["partitionColumns"] == ["region"]
+        initial_core = ops(non_vacuum(commits_after(world.spark, world.tgt(), -1)))
+        world.sql(f"ALTER TABLE {world.tgt()} SET TBLPROPERTIES (delta.enableChangeDataFeed = true)")
+        cdf_from = latest_version(world.spark, world.tgt()) + 1
+        before = cdf_from - 1
+        world.insert(SCHEMA, [(3, "c", "z")])
+        world.load(load_type, partition_columns=["Region"], run_id="qa-run-2")
+        new_ops = ops(non_vacuum(commits_after(world.spark, world.tgt(), before)))
+        target_changes = change_feed(
+            world.spark, world.tgt(), cdf_from, latest_version(world.spark, world.tgt())
+        )
+        deletes = [c for c in target_changes if c["_change_type"] == "delete"]
+    
+&gt;       assert initial_core == ["CREATE TABLE AS SELECT"], initial_core
+E       AssertionError: ['CREATE TABLE AS SELECT', 'CREATE OR REPLACE TABLE AS SELECT']
+E       assert ['CREATE TABL...LE AS SELECT'] == ['CREATE TABLE AS SELECT']
+E         
+E         Left contains one more item: 'CREATE OR REPLACE TABLE AS SELECT'
+E         Use -v to get more diff
+
+tests/qa/spark_delta/test_qa_spark_delta_partitioning.py:123: AssertionError</failure></testcase><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_partitioning" name="test_upstream_repartition_does_not_duplicate_a_downstream_append_load" time="18.653"><failure message="handuflow.platform.exceptions.domains.data_flow.DataFlowError: [HF-LOAD-012] The source's change data for the versions to load is not available (vacuumed, recorded before the change feed was enabled, or no longer readable). To recover, drop the target table so the next run does an initial load. (feed='B', source='`qa_tgt_92e7efade4`.`cur`', versions='4..8')">self = &lt;handuflow.data_flow_manager.load_strategy.append_load.AppendLoadStrategy object at 0x7fbf06da6360&gt;
+start = 4, end = 8
+
+    def _probe_change_feed(self, start: int, end: int) -&gt; tuple[DataFrame, list[Any]]:
+        """Return the change feed for start..end, and its rows per commit and change type.
+    
+        The probe reads the whole change feed once. Every failure to read it
+        (change data vacuumed, recorded before the change feed was enabled, or
+        not readable across a schema change) is CHANGE_FEED_UNAVAILABLE.
+        """
+    
+        null_key = F.lit(False)
+        for name in self.business_key_columns:
+            null_key = null_key | col(name).isNull()
+        try:
+            changes = self._read_change_feed(start, end)
+            return changes, (
+                changes.groupBy(COMMIT_VERSION, CHANGE_TYPE)
+                .agg(
+                    F.count(F.lit(1)).alias("rows"),
+                    F.sum(F.when(null_key, 1).otherwise(0)).alias("null_keys"),
+                )
+&gt;               .collect()
+                 ^^^^^^^^^
+            )
+
+src/handuflow/data_flow_manager/load_strategy/incremental.py:496: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/tmp/claude-0/s/646022601528/scratchpad/venv/lib/python3.13/site-packages/pyspark/sql/classic/dataframe.py:504: in collect
+    sock_info = self._jdf.collectToPython()
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/tmp/claude-0/s/646022601528/scratchpad/venv/lib/python3.13/site-packages/py4j/java_gateway.py:1362: in __call__
+    return_value = get_return_value(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+a = ('xro12574', &lt;py4j.clientserver.JavaClient object at 0x7fbf06cf38c0&gt;, 'o12573', 'collectToPython')
+kw = {}
+
+    def deco(*a: Any, **kw: Any) -&gt; Any:
+        from py4j.protocol import Py4JJavaError
+    
+        try:
+            return f(*a, **kw)
+        except Py4JJavaError as e:
+            converted = convert_exception(e.java_exception)
+            if not isinstance(converted, UnknownException):
+                # Hide where the exception came from that shows a non-Pythonic
+                # JVM exception message.
+&gt;               raise converted from None
+E               pyspark.errors.exceptions.captured.UnsupportedOperationException: [DELTA_CHANGE_DATA_FEED_INCOMPATIBLE_SCHEMA_CHANGE] Retrieving table changes between version 4 and 8 failed because of an incompatible schema change.
+E               Your read schema is {"type":"struct","fields":[{"name":"id","type":"integer","nullable":true,"metadata":{}},{"name":"region","type":"string","nullable":true,"metadata":{}},{"name":"v","type":"string","nullable":true,"metadata":{}},{"name":"__x_run_id","type":"string","nullable":true,"metadata":{}},{"name":"__x_row_hash","type":"string","nullable":true,"metadata":{}},{"name":"__x_load_type","type":"string","nullable":true,"metadata":{}},{"name":"__x_ingestion_date","type":"timestamp","nullable":true,"metadata":{}},{"name":"__x_source_version","type":"long","nullable":true,"metadata":{}}]} at version 8, but we found an incompatible schema change at version 5.
+E               If possible, please query table changes separately from version 4 to 5 - 1, and from version 5 to 8.
+
+/tmp/claude-0/s/646022601528/scratchpad/venv/lib/python3.13/site-packages/pyspark/errors/exceptions/captured.py:262: UnsupportedOperationException
+
+The above exception was the direct cause of the following exception:
+
+world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7fbf06b05010&gt;, tag='92e7efade4', logger=&lt;Logger HFQA92e7efade4 (WARNING)&gt;)
+
+    def test_upstream_repartition_does_not_duplicate_a_downstream_append_load(
+        world: World,
+    ) -&gt; None:
+        """Chain: feed A (INCREMENTAL_CDC raw -&gt; cur, CDF enabled on cur by the user) and feed B
+        (APPEND_LOAD cur -&gt; mart, enforce_schema on the business columns). The user adds
+        partition_columns to A, and one raw row is updated.
+    
+        docs/load-types.md APPEND_LOAD: incremental loads append "the change feed rows with
+        _change_type = insert"; "Updates and deletes in the source are ignored by design";
+        duplication is documented only for "An overwrite of the source" (a user action).
+        Here nobody overwrote cur: A's only data change is an update, so B must append
+        nothing (APPEND_LOAD: "Every row ever added to the source").
+    
+        QA-DEFECT C48 (also the downstream effect of C41). Observed on Delta 4.5: A's
+        re-partitioning (CREATE OR REPLACE TABLE AS SELECT) is a partitioning change that
+        Delta's change feed refuses to read across (DELTA_CHANGE_DATA_FEED_INCOMPATIBLE_
+        SCHEMA_CHANGE), so B fails with HF-LOAD-012 and can only recover by dropping its
+        APPEND_LOAD target and re-loading from the current snapshot of cur.
+        """
+    
+        world.create_source(SCHEMA, [(1, "a", "x"), (2, "b", "y"), (3, "c", "z")])
+        cur = (world.target_db, "cur")
+        mart = (world.target_db, "mart")
+        business = enforce([("id", "integer"), ("region", "string"), ("v", "string")])
+        load_between(world, "INCREMENTAL_CDC", (world.source_db, "src"), cur, feed_id="A")
+        world.sql(
+            f"ALTER TABLE {world.target_db}.cur SET TBLPROPERTIES (delta.enableChangeDataFeed = true)"
+        )
+        load_between(world, "APPEND_LOAD", cur, mart, feed_id="B", enforce_schema=business)
+        mart_before = table_rows(world.spark, f"{world.target_db}.mart")
+    
+        world.sql(f"UPDATE {world.src()} SET v = 'x2' WHERE id = 1")
+        load_between(
+            world,
+            "INCREMENTAL_CDC",
+            (world.source_db, "src"),
+            cur,
+            feed_id="A",
+            run_id="qa-run-2",
+            partition_columns=["region"],
+        )
+        assert detail(world.spark, f"{world.target_db}.cur")["partitionColumns"] == ["region"]
+&gt;       result = load_between(
+            world, "APPEND_LOAD", cur, mart, feed_id="B", run_id="qa-run-2", enforce_schema=business
+        )
+
+tests/qa/spark_delta/test_qa_spark_delta_partitioning.py:170: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/qa/spark_delta/hf_qa_spark_delta_helpers.py:157: in load_between
+    return STRATEGIES[load_type](manifest, world.context(run_id)).execute()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/handuflow/data_flow_manager/load_strategy/incremental.py:210: in execute
+    change_set = self._incremental_change_set(snapshot, start, context)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/handuflow/data_flow_manager/load_strategy/incremental.py:543: in _incremental_change_set
+    changes, probe = self._probe_change_feed(start + 1, context.source_version)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;handuflow.data_flow_manager.load_strategy.append_load.AppendLoadStrategy object at 0x7fbf06da6360&gt;
+start = 4, end = 8
+
+    def _probe_change_feed(self, start: int, end: int) -&gt; tuple[DataFrame, list[Any]]:
+        """Return the change feed for start..end, and its rows per commit and change type.
+    
+        The probe reads the whole change feed once. Every failure to read it
+        (change data vacuumed, recorded before the change feed was enabled, or
+        not readable across a schema change) is CHANGE_FEED_UNAVAILABLE.
+        """
+    
+        null_key = F.lit(False)
+        for name in self.business_key_columns:
+            null_key = null_key | col(name).isNull()
+        try:
+            changes = self._read_change_feed(start, end)
+            return changes, (
+                changes.groupBy(COMMIT_VERSION, CHANGE_TYPE)
+                .agg(
+                    F.count(F.lit(1)).alias("rows"),
+                    F.sum(F.when(null_key, 1).otherwise(0)).alias("null_keys"),
+                )
+                .collect()
+            )
+        except HanduflowError:
+            raise
+        except Exception as error:  # noqa: BLE001 - the change data could not be read
+&gt;           raise DataFlowError(
+                LoadErrors.CHANGE_FEED_UNAVAILABLE,
+                cause=error,
+                feed=self.feed_id,
+                source=self.load_manifest.source_address.table_identifier,
+                versions=f"{start}..{end}",
+            ) from error
+E           handuflow.platform.exceptions.domains.data_flow.DataFlowError: [HF-LOAD-012] The source's change data for the versions to load is not available (vacuumed, recorded before the change feed was enabled, or no longer readable). To recover, drop the target table so the next run does an initial load. (feed='B', source='`qa_tgt_92e7efade4`.`cur`', versions='4..8')
+
+src/handuflow/data_flow_manager/load_strategy/incremental.py:501: DataFlowError</failure></testcase><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_pinning" name="test_full_load_is_pinned_to_v_when_the_source_moves_during_the_load" time="13.281" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_pinning" name="test_initial_load_is_pinned_to_v_when_the_source_moves_during_the_load[SCD_TYPE_2]" time="15.774" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_pinning" name="test_change_feed_range_is_pinned_when_the_source_moves_after_the_probe[INCREMENTAL_CDC]" time="23.847" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_pinning" name="test_load_result_counts_come_from_the_load_commit_not_a_later_commit[INCREMENTAL_CDC]" time="12.369"><failure message="AssertionError: LoadResult LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 14, 0, 53, 85307), completed_at=datetime.datetime(2026, 12, 23, 14, 0, 59, 692274), records_read=2, records_written=0, records_updated=0, records_inserted=0, records_deleted=0, records_rejected=0, error_message=None, source_version=2, target_version=7, load_mode='INCREMENTAL')&#10;assert 0 == 2&#10;[+1 more line; full report in element text]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7fbf06b05010&gt;, tag='9e3d301a75', logger=&lt;Logger HFQA9e3d301a75 (WARNING)&gt;)
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7fbeffe97050&gt;
+load_type = 'INCREMENTAL_CDC'
+
+    @pytest.mark.parametrize("load_type", ["INCREMENTAL_CDC", "APPEND_LOAD"])
+    def test_load_result_counts_come_from_the_load_commit_not_a_later_commit(
+        world: World, monkeypatch: pytest.MonkeyPatch, load_type: str
+    ) -&gt; None:
+        """docs/load-types.md LoadResult: "records_inserted, records_updated, records_deleted:
+        What the target commit did". Another writer (here a metadata-only ALTER, as a
+        table-maintenance job would do) commits to the target right after the load's data
+        commit. The counts must still describe the load's own commit.
+    
+        QA-DEFECT NEW-spark_delta-1: the strategies read the metrics of history(1), the
+        latest commit, after their data commit.
+        """
+    
+        world.create_source(SCHEMA, [(1, "a", "x"), (2, "b", "y")])
+        world.load(load_type)
+        before = latest_version(world.spark, world.tgt())
+        world.insert(SCHEMA, [(3, "c", "z"), (4, "d", "w")])
+        writer = _commit_to_target_after(world)
+        target_name = world.tgt()
+    
+        if load_type == "APPEND_LOAD":
+            original_save = DataFrameWriter.saveAsTable
+    
+            def save_then_commit(self: Any, name: str, *args: Any, **kwargs: Any) -&gt; Any:
+                out = original_save(self, name, *args, **kwargs)
+                if name == target_name:
+                    writer()
+                return out
+    
+            monkeypatch.setattr(DataFrameWriter, "saveAsTable", save_then_commit)
+        else:
+            original_execute = DeltaMergeBuilder.execute
+    
+            def execute_then_commit(self: Any) -&gt; Any:
+                out = original_execute(self)
+                writer()
+                return out
+    
+            monkeypatch.setattr(DeltaMergeBuilder, "execute", execute_then_commit)
+        result = world.load(load_type, run_id="qa-run-2")
+        monkeypatch.undo()
+    
+        data = [
+            e
+            for e in commits_after(world.spark, world.tgt(), before)
+            if e["operation"] in ("MERGE", "WRITE")
+        ]
+        assert len(data) == 1
+        metrics = data[0]["operationMetrics"]
+        expected_inserted = int(metrics.get("numTargetRowsInserted", metrics.get("numOutputRows", 0)))
+        assert expected_inserted == 2  # oracle sanity: two new keys
+&gt;       assert result.records_inserted == 2, f"LoadResult {result}"
+E       AssertionError: LoadResult LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 14, 0, 53, 85307), completed_at=datetime.datetime(2026, 12, 23, 14, 0, 59, 692274), records_read=2, records_written=0, records_updated=0, records_inserted=0, records_deleted=0, records_rejected=0, error_message=None, source_version=2, target_version=7, load_mode='INCREMENTAL')
+E       assert 0 == 2
+E        +  where 0 = LoadResult(success=True, load_type='INCREMENTAL_CDC', started_at=datetime.datetime(2026, 12, 23, 14, 0, 53, 85307), co...records_deleted=0, records_rejected=0, error_message=None, source_version=2, target_version=7, load_mode='INCREMENTAL').records_inserted
+
+tests/qa/spark_delta/test_qa_spark_delta_pinning.py:244: AssertionError</failure></testcase><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_pinning" name="test_load_result_counts_come_from_the_load_commit_not_a_later_commit[APPEND_LOAD]" time="9.931" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_resources" name="test_incremental_load_reads_only_the_history_of_its_range" time="18.993"><failure message="AssertionError: history() read without a limit: [{'limit': None, 'rows': 14}] (source has 14 versions, the load range is 1 version)&#10;assert [{'limit': None, 'rows': 14}] == []&#10;  &#10;  Left contains one more item: {'limit': None, 'rows': 14}&#10;  Use -v to get more diff">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7fbf06b05010&gt;, tag='418331eab9', logger=&lt;Logger HFQA418331eab9 (WARNING)&gt;)
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7fbeffe93110&gt;
+
+    def test_incremental_load_reads_only_the_history_of_its_range(
+        world: World, monkeypatch: pytest.MonkeyPatch
+    ) -&gt; None:
+        """Invariant, not stated in docs: the work of an incremental load is bounded by its
+        change range L+1 ... V (docs/load-types.md step 4), not by the source's whole
+        retained history. The load needs the history of L+1 ... V only (to find RESTORE
+        commits and missing versions). Measured: history rows the load reads through
+        DeltaTable.history, on a source with 12 commits before L and 1 commit in range.
+    
+        QA-DEFECT C51
+        """
+    
+        _source_with_history(world, 12)
+        world.load("INCREMENTAL_CDC")
+        world.insert(SCHEMA, [(1, "b", "new")])
+        v = latest_version(world.spark, world.src())
+        calls: list[dict[str, Any]] = []
+        original = DeltaTable.history
+    
+        def spy(self: DeltaTable, limit: int | None = None) -&gt; Any:
+            frame = original(self, limit) if limit is not None else original(self)
+            calls.append({"limit": limit, "rows": frame.count()})
+            return frame
+    
+        monkeypatch.setattr(DeltaTable, "history", spy)
+        world.load("INCREMENTAL_CDC", run_id="qa-run-2")
+        monkeypatch.undo()
+        assert_same_rows(
+            snapshot(world.spark, world.src(), v), table_rows(world.spark, world.tgt()), BUSINESS
+        )
+        unbounded = [c for c in calls if c["limit"] is None]
+        _record("history_reads_incremental_cdc", {"source_versions": v + 1, "calls": calls})
+&gt;       assert unbounded == [], (
+            f"history() read without a limit: {unbounded} (source has {v + 1} versions, "
+            "the load range is 1 version)"
+        )
+E       AssertionError: history() read without a limit: [{'limit': None, 'rows': 14}] (source has 14 versions, the load range is 1 version)
+E       assert [{'limit': None, 'rows': 14}] == []
+E         
+E         Left contains one more item: {'limit': None, 'rows': 14}
+E         Use -v to get more diff
+
+tests/qa/spark_delta/test_qa_spark_delta_resources.py:72: AssertionError</failure></testcase><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_resources" name="test_spark_jobs_per_incremental_load_do_not_grow_with_source_history[INCREMENTAL_CDC]" time="35.310" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_resources" name="test_change_feed_scans_per_incremental_load" time="11.461" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_schema" name="test_added_source_column_is_added_to_the_target[INCREMENTAL_CDC]" time="15.191" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_schema" name="test_removed_source_column_stays_in_the_target_with_nulls[INCREMENTAL_CDC]" time="7.312"><failure message="handuflow.platform.exceptions.domains.data_flow.DataFlowError: [HF-LOAD-012] The source's change data for the versions to load is not available (vacuumed, recorded before the change feed was enabled, or no longer readable). To recover, drop the target table so the next run does an initial load. (feed='feed', source='`qa_src_2fad60dab1`.`src`', versions='2..4')">self = &lt;handuflow.data_flow_manager.load_strategy.incremental_cdc.IncrementalCDCStrategy object at 0x7fbeffced780&gt;
+start = 2, end = 4
+
+    def _probe_change_feed(self, start: int, end: int) -&gt; tuple[DataFrame, list[Any]]:
+        """Return the change feed for start..end, and its rows per commit and change type.
+    
+        The probe reads the whole change feed once. Every failure to read it
+        (change data vacuumed, recorded before the change feed was enabled, or
+        not readable across a schema change) is CHANGE_FEED_UNAVAILABLE.
+        """
+    
+        null_key = F.lit(False)
+        for name in self.business_key_columns:
+            null_key = null_key | col(name).isNull()
+        try:
+            changes = self._read_change_feed(start, end)
+            return changes, (
+                changes.groupBy(COMMIT_VERSION, CHANGE_TYPE)
+                .agg(
+                    F.count(F.lit(1)).alias("rows"),
+                    F.sum(F.when(null_key, 1).otherwise(0)).alias("null_keys"),
+                )
+&gt;               .collect()
+                 ^^^^^^^^^
+            )
+
+src/handuflow/data_flow_manager/load_strategy/incremental.py:496: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/tmp/claude-0/s/646022601528/scratchpad/venv/lib/python3.13/site-packages/pyspark/sql/classic/dataframe.py:504: in collect
+    sock_info = self._jdf.collectToPython()
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/tmp/claude-0/s/646022601528/scratchpad/venv/lib/python3.13/site-packages/py4j/java_gateway.py:1362: in __call__
+    return_value = get_return_value(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+a = ('xro18582', &lt;py4j.clientserver.JavaClient object at 0x7fbf06cf38c0&gt;, 'o18581', 'collectToPython')
+kw = {}
+
+    def deco(*a: Any, **kw: Any) -&gt; Any:
+        from py4j.protocol import Py4JJavaError
+    
+        try:
+            return f(*a, **kw)
+        except Py4JJavaError as e:
+            converted = convert_exception(e.java_exception)
+            if not isinstance(converted, UnknownException):
+                # Hide where the exception came from that shows a non-Pythonic
+                # JVM exception message.
+&gt;               raise converted from None
+E               pyspark.errors.exceptions.captured.UnsupportedOperationException: [DELTA_CHANGE_DATA_FEED_INCOMPATIBLE_DATA_SCHEMA] Retrieving table changes between version 2 and 4 failed because of an incompatible data schema.
+E               Your read schema is {"type":"struct","fields":[{"name":"id","type":"integer","nullable":true,"metadata":{"delta.columnMapping.id":1,"delta.columnMapping.physicalName":"id"}},{"name":"region","type":"string","nullable":true,"metadata":{"delta.columnMapping.id":2,"delta.columnMapping.physicalName":"region"}}]} at version 4, but we found an incompatible data schema at version 2.
+E               If possible, please retrieve the table changes using the end version's schema by setting spark.databricks.delta.changeDataFeed.defaultSchemaModeForColumnMappingTable to `endVersion`, or contact support.
+
+/tmp/claude-0/s/646022601528/scratchpad/venv/lib/python3.13/site-packages/pyspark/errors/exceptions/captured.py:262: UnsupportedOperationException
+
+The above exception was the direct cause of the following exception:
+
+world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7fbf06b05010&gt;, tag='2fad60dab1', logger=&lt;Logger HFQA2fad60dab1 (WARNING)&gt;)
+load_type = 'INCREMENTAL_CDC'
+
+    @pytest.mark.parametrize("load_type", ["INCREMENTAL_CDC"])
+    def test_removed_source_column_stays_in_the_target_with_nulls(world: World, load_type: str) -&gt; None:
+        """docs/load-types.md Schema changes: "A removed column stays in the target. Rows
+        loaded after the removal have NULL there." A Delta source can only drop a column
+        with column mapping (delta.columnMapping.mode = name) and ALTER TABLE DROP COLUMN.
+    
+        QA-DEFECT NEW-spark_delta-2: the change-feed read over the drop fails in Delta
+        (DELTA_CHANGE_DATA_FEED_INCOMPATIBLE_DATA_SCHEMA) and handu-flow reports
+        HF-LOAD-012 CHANGE_FEED_UNAVAILABLE, telling the user to drop the target.
+        """
+    
+        world.create_source(SCHEMA, [(1, "a", "x"), (2, "b", "y")])
+        world.load(load_type)
+        world.sql(
+            f"ALTER TABLE {world.src()} SET TBLPROPERTIES ("
+            "'delta.columnMapping.mode' = 'name', 'delta.minReaderVersion' = '2', "
+            "'delta.minWriterVersion' = '5')"
+        )
+        world.sql(f"ALTER TABLE {world.src()} DROP COLUMN v")
+        world.insert("id INT, region STRING", [(3, "c")])
+        v = latest_version(world.spark, world.src())
+&gt;       result = world.load(load_type, run_id="qa-run-2")
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/qa/spark_delta/test_qa_spark_delta_schema.py:89: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/qa/hf_qa_helpers.py:283: in load
+    return STRATEGIES[manifest.load_type](manifest, self.context(run_id)).execute()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/handuflow/data_flow_manager/load_strategy/incremental.py:210: in execute
+    change_set = self._incremental_change_set(snapshot, start, context)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/handuflow/data_flow_manager/load_strategy/incremental.py:543: in _incremental_change_set
+    changes, probe = self._probe_change_feed(start + 1, context.source_version)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;handuflow.data_flow_manager.load_strategy.incremental_cdc.IncrementalCDCStrategy object at 0x7fbeffced780&gt;
+start = 2, end = 4
+
+    def _probe_change_feed(self, start: int, end: int) -&gt; tuple[DataFrame, list[Any]]:
+        """Return the change feed for start..end, and its rows per commit and change type.
+    
+        The probe reads the whole change feed once. Every failure to read it
+        (change data vacuumed, recorded before the change feed was enabled, or
+        not readable across a schema change) is CHANGE_FEED_UNAVAILABLE.
+        """
+    
+        null_key = F.lit(False)
+        for name in self.business_key_columns:
+            null_key = null_key | col(name).isNull()
+        try:
+            changes = self._read_change_feed(start, end)
+            return changes, (
+                changes.groupBy(COMMIT_VERSION, CHANGE_TYPE)
+                .agg(
+                    F.count(F.lit(1)).alias("rows"),
+                    F.sum(F.when(null_key, 1).otherwise(0)).alias("null_keys"),
+                )
+                .collect()
+            )
+        except HanduflowError:
+            raise
+        except Exception as error:  # noqa: BLE001 - the change data could not be read
+&gt;           raise DataFlowError(
+                LoadErrors.CHANGE_FEED_UNAVAILABLE,
+                cause=error,
+                feed=self.feed_id,
+                source=self.load_manifest.source_address.table_identifier,
+                versions=f"{start}..{end}",
+            ) from error
+E           handuflow.platform.exceptions.domains.data_flow.DataFlowError: [HF-LOAD-012] The source's change data for the versions to load is not available (vacuumed, recorded before the change feed was enabled, or no longer readable). To recover, drop the target table so the next run does an initial load. (feed='feed', source='`qa_src_2fad60dab1`.`src`', versions='2..4')
+
+src/handuflow/data_flow_manager/load_strategy/incremental.py:501: DataFlowError</failure></testcase><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_schema" name="test_type_change_fails_before_anything_is_written[SCD_TYPE_2]" time="7.060" /><testcase classname="tests.qa.spark_delta.test_qa_spark_delta_schema" name="test_full_load_takes_the_new_schema" time="10.407" /></testsuite></testsuites>

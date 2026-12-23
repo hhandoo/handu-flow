@@ -1,0 +1,76 @@
+{
+ "area": "FULL_LOAD (tests/qa/full; src/handuflow/data_flow_manager/load_strategy/full_load.py, base.py)",
+ "rerun_counts": {
+  "passed": 35,
+  "failed": 8,
+  "skipped": 0,
+  "errors": 0
+ },
+ "verdicts": [
+  {
+   "id": "C37",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "Both defect tests failed the same way in two -k runs and in the full run. Lower version: HF-LOAD-010 with source_version=1 and last_loaded_version=3. Unreadable id: a successful UNCHANGED result with the old rows. The same-version refutation test passes. The code matches the claim: _decide raises on last_version > source_version before it compares the ids, and _source_table_id swallows every exception and returns None, which skips the id check. The docs contradict each other. The docs/load-types.md sourceTableId row says FULL_LOAD reloads when the id changes. Step 4 ('L > V: the source went back in time (it was recreated or restored) ... fails with SOURCE_VERSION_REGRESSED') and the ERROR_CODES.md HF-LOAD-010 text explicitly document the observed lower-version behaviour. So the lower-version half is really a doc contradiction: it fails safe with a clear error and a recovery step, and nothing is lost. The real product defect is the unreadable-id variant: a swallowed DESCRIBE DETAIL failure yields a successful UNCHANGED run with a stale target. That needs DESCRIBE DETAIL to fail while the source read succeeds, which was only shown by fault injection. Hence P3, not P2. The test oracles (Delta time travel of the source, DESCRIBE DETAIL id, SHOW TBLPROPERTIES) are independent of handu-flow."
+  },
+  {
+   "id": "C38",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "Failed deterministically. The _delta_log has v0 CREATE OR REPLACE TABLE AS SELECT with empty handuflow configuration, then v1 SET TBLPROPERTIES. The oracle reads the _delta_log JSON directly, so it is independent. The docs/load-types.md Table properties section explicitly says 'An initial load creates the target with these properties in the same commit as its data.' full_load.py always calls saveAsTable and then _set_table_properties. Impact is small: if the run stops between v0 and v1, the target has no handuflow.loadType, and FULL_LOAD replaces an unmanaged target, so a re-run recovers (test_stop_after_the_initial_data_commit_is_recovered_by_a_rerun passes). This is a doc/behaviour mismatch with no data loss."
+  },
+  {
+   "id": "C39",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "Both tests failed deterministically: recorded properties are {} and DESCRIBE DETAIL format is 'delta'. The code confirms it: full_load.py writes format('delta') unconditionally, while _read_delta_version returns -1 when Address.format != 'delta', so _set_table_properties records nothing and target_version is reported from the declared format. CONFIGURATION.md requires delta only for the change-feed types, so validation passes. The test accepts either a refusal or correct progress recording, which is fair. Consequences: the declared format is silently ignored, no progress is recorded, every run reloads (no UNCHANGED) and target_version is wrong. There is no data corruption, and the workaround is to declare delta. P3."
+  },
+  {
+   "id": "C40",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "Both tests failed deterministically. Pinning: row (99,'late-commit') is in the target while __x_source_version and handuflow.sourceVersion say V. _run_custom_selection is just spark.sql(query) with no versionAsOf, and the lazy plan is resolved when staging is written. This breaks step 1 ('Every read of the source in this load uses V') and the meaning of __x_source_version. Injecting the commit with a monkeypatch of _write_staging is a legitimate race simulation. The next run self-heals, because V moved and the target reloads, so the impact is a mislabelled snapshot window: P3. The joined-table half is a real staleness (the target keeps EMEA and NULL after the dim changes), but the docs define FULL_LOAD change detection as 'whenever its version changed' of the source. That makes it a documented design limitation and doc gap (no warning that other tables in the SQL are not tracked), not a contract violation. I keep the overall verdict on the pinning part. P2 is too high for the confirmed part; the joined-table limitation deserves a doc warning."
+  },
+  {
+   "id": "C48",
+   "verdict": "REFUTATION_CONFIRMED",
+   "severity": "none",
+   "reproduced_twice": true,
+   "reasoning": "The refuting test passed in both runs. docs/load-types.md documents FULL_LOAD change detection as 'whenever its version changed' and step 4 'L < V ... FULL_LOAD reloads the snapshot at V', so a reload after OPTIMIZE or SET TBLPROPERTIES is the documented behaviour. The test is strong enough to catch a deviation. It asserts RELOAD, source_version = the new V, identical business rows and row hashes against the pre-load target, rows equal to the source time-travel snapshot, exactly one data-changing target commit, and __x_source_version = the new V. It also checks independently that the source commits had no dataChange actions. The downstream APPEND_LOAD re-append is outside this area."
+  },
+  {
+   "id": "NEW-full-1",
+   "verdict": "CONFIRMED",
+   "severity": "P2",
+   "reproduced_twice": true,
+   "reasoning": "Failed deterministically: the 10-day-old unreferenced file was deleted with vacuum_hours=720. I checked the delta-spark_4.2_2.13-4.5.0.jar in the ivy cache. It contains the conf vacuum.retentionWindowIgnore.enabled, described as 'When set, retention window as part of Vacuum will be ignored unless the value is 0'. handu-flow neither sets this conf nor deletedFileRetentionDuration. _enforce_vacuum_on_table only issues 'VACUUM t RETAIN N HOURS', so retention always falls back to the table default of 7 days. The docs say vacuum_hours is the 'VACUUM retention for the target' (CONFIGURATION.md) and step 8 says vacuum runs with it. The oracle (back-dated mtime of stray files, which is what Delta VACUUM uses) is independent and sound. Impact: a feed asking for more than 7 days of retention silently loses time travel or restore ability for older target versions. Current data is unaffected and a workaround exists (set delta.deletedFileRetentionDuration or the conf). P2."
+  }
+ ],
+ "weak_tests": [
+  {
+   "test_id": "tests/qa/full/test_qa_full_schema_specs.py::test_optimize_command_runs_where_and_zorder_after_the_load",
+   "problem": "On an initial load it asserts names[1] == 'SET TBLPROPERTIES' and optimize_at == 2. That locks in the defective C38 behaviour (a separate ALTER commit on the initial load) and contradicts test_initial_load_sets_the_properties_in_the_data_commit. When C38 is fixed this test fails for the wrong reason. It should find the OPTIMIZE commit relative to the data commit instead of using fixed positions."
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_core.py::test_unchanged_source_reruns_write_nothing_and_are_idempotent",
+   "problem": "The docstring says 'Re-run several times', but the loop is `for run_id in (\"r2\",)`, which is a single re-run (r3 is skipped). Repeated idempotence is not actually exercised. The rest of the assertions (fingerprints, zero counts, UNCHANGED) are strong."
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_core.py::test_large_source_of_5000_rows_reloads_to_the_exact_snapshot",
+   "problem": "Row contents are checked well against Delta time travel. For the mixed types (double, decimal, date, timestamp, boolean), __x_row_hash is checked only structurally (64 hex chars, equal rows give equal hashes, no collisions) and never recomputed. A wrong but deterministic hash serialization for those types would pass. The metadata test recomputes the hash only for int and string columns."
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_failures.py::test_stop_after_the_initial_data_commit_is_recovered_by_a_rerun",
+   "problem": "It does not assert the re-run's load_mode, the handuflow.loadType property or the number of data commits. It checks only the multiset of rows and sourceVersion. That is adequate for no duplicates, but it would not notice an unexpected mode or a missing loadType."
+  },
+  {
+   "test_id": "tests/qa/full/test_qa_full_versions.py::test_non_delta_source_reports_version_minus_one_and_stays_a_copy",
+   "problem": "It is reasonable but light. It checks rows, source_version -1 and the absence of sourceTableId. It does not check that a second run reloads (V = -1 should always reload) or what handuflow.sourceVersion = '-1' does on the next run."
+  }
+ ],
+ "unexpected_failures": "None. The full run of tests/qa/full gave 43 tests: 35 passed, 8 failed, 0 skipped, 0 errors, in 849.7 s (junit at /home/user/handuflow/artifacts/enterprise-qa/evidence/full/junit_verify.xml). All 8 failures are the claimed-defect tests: C37 x2, C38, C39 x2, C40 x2, NEW-full-1. Each also failed identically in two separate -k runs. The tests I sampled and judged sound, with independent oracles (Delta time travel snapshots, direct _delta_log JSON, an independent hashlib row hash, DESCRIBE DETAIL and SHOW TBLPROPERTIES): test_initial_load_copies_the_pinned_snapshot_with_result_and_properties, test_reload_replaces_changed_added_and_removed_rows, test_emptied_source_empties_the_target, test_duplicate_and_null_business_keys_are_copied_as_a_multiset, test_metadata_columns_match_the_documented_meaning, test_row_hash_ignores_column_order_and_added_null_columns, test_later_load_sets_the_properties_in_one_alter_commit_after_the_data_commit, test_target_write_failing_inside_the_spark_job_commits_nothing, test_stop_between_data_commit_and_progress_rerun_produces_the_same_table, test_source_commits_after_the_pin_are_not_loaded, test_recorded_version_above_the_source_version_fails_regressed, test_target_managed_by_another_load_type_is_refused. Doc contradiction to fix: docs/load-types.md step 4 and the ERROR_CODES.md HF-LOAD-010 text say a recreated source fails with SOURCE_VERSION_REGRESSED, while the docs/load-types.md sourceTableId row says FULL_LOAD reloads. Item worth saving to memory (learned in this session, not from memory): delta-spark 4.5.0 in this repo has vacuum.retentionWindowIgnore.enabled, so VACUUM RETAIN N HOURS with N != 0 is ignored. No memory notes affected this task."
+}

@@ -1,17 +1,17 @@
 {
   "final_log_files": [
     [
-      "project/logs/2026/12/23/hf_qa_815ff1e5-2712-46f9-9045-f641d0d16e29.log",
+      "project/logs/2026/12/23/hf_qa_51932000-36e6-4dfb-b428-a44a2af80da5.log",
       "0o644"
     ]
   ],
   "observed_moves": [
     {
-      "destination": "/tmp/pytest-of-root/pytest-393/test_private_project_log_is_no0/project/logs/2026/12/23/hf_qa_815ff1e5-2712-46f9-9045-f641d0d16e29.log",
-      "temp_dir": "/tmp/pytest-of-root/pytest-393/test_private_project_log_is_no0/systmp/handuflow",
+      "destination": "/tmp/pytest-of-root/pytest-462/test_private_project_log_is_no0/project/logs/2026/12/23/hf_qa_51932000-36e6-4dfb-b428-a44a2af80da5.log",
+      "temp_dir": "/tmp/pytest-of-root/pytest-462/test_private_project_log_is_no0/systmp/handuflow",
       "temp_dir_mode": "0o755",
       "temp_dir_uid": 0,
-      "temp_file": "/tmp/pytest-of-root/pytest-393/test_private_project_log_is_no0/systmp/handuflow/f6baae5091774bd6812dad48dd725c71",
+      "temp_file": "/tmp/pytest-of-root/pytest-462/test_private_project_log_is_no0/systmp/handuflow/699cdbf2176146aab34cf51a45096017",
       "temp_file_mode": "0o644"
     }
   ],

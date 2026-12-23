@@ -1,0 +1,399 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="8" skipped="0" tests="43" time="849.579" timestamp="2026-12-23T12:48:50.775799+00:00" hostname="vm"><testcase classname="tests.qa.full.test_qa_full_core" name="test_initial_load_copies_the_pinned_snapshot_with_result_and_properties" time="69.179" /><testcase classname="tests.qa.full.test_qa_full_core" name="test_reload_replaces_changed_added_and_removed_rows" time="34.679" /><testcase classname="tests.qa.full.test_qa_full_core" name="test_unchanged_source_reruns_write_nothing_and_are_idempotent" time="25.971" /><testcase classname="tests.qa.full.test_qa_full_core" name="test_empty_source_initial_load_creates_an_empty_copy" time="10.132" /><testcase classname="tests.qa.full.test_qa_full_core" name="test_emptied_source_empties_the_target" time="18.224" /><testcase classname="tests.qa.full.test_qa_full_core" name="test_duplicate_and_null_business_keys_are_copied_as_a_multiset" time="18.229" /><testcase classname="tests.qa.full.test_qa_full_core" name="test_large_source_of_5000_rows_reloads_to_the_exact_snapshot" time="28.031" /><testcase classname="tests.qa.full.test_qa_full_failures" name="test_failed_staging_write_leaves_the_target_unchanged" time="22.423" /><testcase classname="tests.qa.full.test_qa_full_failures" name="test_target_write_failing_inside_the_spark_job_commits_nothing" time="26.620" /><testcase classname="tests.qa.full.test_qa_full_failures" name="test_stop_between_data_commit_and_progress_rerun_produces_the_same_table" time="23.243" /><testcase classname="tests.qa.full.test_qa_full_failures" name="test_stop_after_the_initial_data_commit_is_recovered_by_a_rerun" time="11.448" /><testcase classname="tests.qa.full.test_qa_full_maintenance" name="test_vacuum_applies_the_configured_vacuum_hours" time="12.971"><failure message="AssertionError: a 10-day-old file was vacuumed although feed_meta.vacuum_hours = 720 (30 days)&#10;assert False&#10; +  where False = exists()&#10; +    where exists = PosixPath('/tmp/pytest-of-root/pytest-433/spark0/spark-warehouse/qa_tgt_ee06e7ff5e.db/tgt/part-00000-qa-stray-10d.snappy.parquet').exists">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f2f0da99550&gt;, tag='ee06e7ff5e', logger=&lt;Logger HFQAee06e7ff5e (WARNING)&gt;)
+
+    def test_vacuum_applies_the_configured_vacuum_hours(world: World) -&gt; None:
+        """QA-DEFECT NEW-full-1. docs/CONFIGURATION.md feed_meta.vacuum_hours: "Integer from 168
+        (7 days) to 26280 (3 years); VACUUM retention for the target." docs/load-types.md
+        step 8: "run vacuum with feed_meta.vacuum_hours". Oracle: VACUUM's retention rule,
+        only files older than the retention that no current or retained version references
+        are removed. Three unreferenced files are placed in the target directory, 1 hour,
+        10 days and 40 days old (back-dated mtime). A FULL_LOAD with vacuum_hours = 720
+        (30 days) must remove only the 40-day-old file. With delta-spark 4.5 the RETAIN clause
+        is ignored (spark.databricks.delta.vacuum.retentionWindowIgnore.enabled; Delta logs
+        "Vacuum with retention threshold other than 0 hours is ignored") and the table's
+        delta.deletedFileRetentionDuration (default 7 days) applies instead, so the 10-day-old
+        file is removed too. Consequence: with vacuum_hours above 168, target versions older
+        than 7 days lose their files although the feed asked to keep them."""
+        spark = world.spark
+        world.create_source(SCHEMA, [(1, "a", 1), (2, "b", 2)])
+        world.load(FULL, vacuum_hours=720)
+        location = table_location(spark, world.tgt())
+        young = _stray_file(location, "part-00000-qa-stray-1h.snappy.parquet", 1)
+        ten_days = _stray_file(location, "part-00000-qa-stray-10d.snappy.parquet", 240)
+        forty_days = _stray_file(location, "part-00000-qa-stray-40d.snappy.parquet", 960)
+        world.insert(SCHEMA, [(3, "c", 3)])
+        vacuums_before = [op for _, op, _ in history(spark, world.tgt())].count("VACUUM END")
+    
+        result = world.load(FULL, vacuum_hours=720)
+    
+        assert result.load_mode == "RELOAD"
+        assert_same_rows(
+            snapshot(spark, world.src(), latest_version(spark, world.src())),
+            table_rows(spark, world.tgt()),
+            ["id", "name", "amount"],
+        )
+        assert [op for _, op, _ in history(spark, world.tgt())].count(
+            "VACUUM END"
+        ) == vacuums_before + 1
+        assert young.exists(), "a 1-hour-old file was vacuumed"
+        assert not forty_days.exists(), "VACUUM did not remove a file older than vacuum_hours"
+&gt;       assert ten_days.exists(), (
+            "a 10-day-old file was vacuumed although feed_meta.vacuum_hours = 720 (30 days)"
+        )
+E       AssertionError: a 10-day-old file was vacuumed although feed_meta.vacuum_hours = 720 (30 days)
+E       assert False
+E        +  where False = exists()
+E        +    where exists = PosixPath('/tmp/pytest-of-root/pytest-433/spark0/spark-warehouse/qa_tgt_ee06e7ff5e.db/tgt/part-00000-qa-stray-10d.snappy.parquet').exists
+
+tests/qa/full/test_qa_full_maintenance.py:64: AssertionError</failure></testcase><testcase classname="tests.qa.full.test_qa_full_metadata" name="test_metadata_columns_match_the_documented_meaning" time="8.696" /><testcase classname="tests.qa.full.test_qa_full_metadata" name="test_row_hash_ignores_column_order_and_added_null_columns" time="18.829" /><testcase classname="tests.qa.full.test_qa_full_metadata" name="test_initial_load_sets_the_properties_in_the_data_commit" time="6.451"><failure message="AssertionError: properties at the initial data commit v0: {}; operations: [(0, 'CREATE OR REPLACE TABLE AS SELECT'), (1, 'SET TBLPROPERTIES'), (2, 'VACUUM START'), (3, 'VACUUM END')]&#10;assert {} == {'handuflow.l...5c7ef190f4c6'}&#10;  &#10;  Right contains 3 more items:&#10;  {'handuflow.loadType': 'FULL_LOAD',&#10;   'handuflow.sourceTableId': 'a2c47812-b450-48d8-a628-5c7ef190f4c6',&#10;   'handuflow.sourceVersion': '1'}&#10;  Use -v to get more diff">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f2f0da99550&gt;, tag='39e609f123', logger=&lt;Logger HFQA39e609f123 (WARNING)&gt;)
+
+    def test_initial_load_sets_the_properties_in_the_data_commit(world: World) -&gt; None:
+        """QA-DEFECT C38. docs/load-types.md "Reference / Table properties": "An initial load
+        creates the target with these properties in the same commit as its data. Later loads
+        set them in one ALTER TABLE commit right after the data commit." Oracle: the target's
+        _delta_log JSON. The commit that adds the initial data must carry handuflow.loadType,
+        handuflow.sourceVersion = V and handuflow.sourceTableId in its metaData configuration,
+        and the initial load needs no separate SET TBLPROPERTIES commit."""
+        spark = world.spark
+        world.create_source(SCHEMA, ROWS)
+        version = latest_version(spark, world.src())
+        world.load(FULL)
+    
+        commits = delta_log(spark, world.tgt())
+        data_commits = data_change_versions(commits)
+        assert data_commits == [0]
+        expected = {
+            P_LOAD_TYPE: FULL,
+            P_SOURCE_VERSION: str(version),
+            P_SOURCE_TABLE_ID: table_id(spark, world.src()),
+        }
+        at_data_commit = {
+            k: v for k, v in configuration_as_of(commits, data_commits[0]).items() if k in expected
+        }
+&gt;       assert at_data_commit == expected, (
+            f"properties at the initial data commit v{data_commits[0]}: {at_data_commit}; "
+            f"operations: {[(v, commit_operation(a)) for v, a in sorted(commits.items())]}"
+        )
+E       AssertionError: properties at the initial data commit v0: {}; operations: [(0, 'CREATE OR REPLACE TABLE AS SELECT'), (1, 'SET TBLPROPERTIES'), (2, 'VACUUM START'), (3, 'VACUUM END')]
+E       assert {} == {'handuflow.l...5c7ef190f4c6'}
+E         
+E         Right contains 3 more items:
+E         {'handuflow.loadType': 'FULL_LOAD',
+E          'handuflow.sourceTableId': 'a2c47812-b450-48d8-a628-5c7ef190f4c6',
+E          'handuflow.sourceVersion': '1'}
+E         Use -v to get more diff
+
+tests/qa/full/test_qa_full_metadata.py:136: AssertionError</failure></testcase><testcase classname="tests.qa.full.test_qa_full_metadata" name="test_later_load_sets_the_properties_in_one_alter_commit_after_the_data_commit" time="13.234" /><testcase classname="tests.qa.full.test_qa_full_pinning" name="test_source_commits_after_the_pin_are_not_loaded" time="15.259" /><testcase classname="tests.qa.full.test_qa_full_pinning" name="test_custom_selection_sql_result_is_loaded_with_its_metadata" time="13.106" /><testcase classname="tests.qa.full.test_qa_full_pinning" name="test_custom_selection_reads_the_pinned_source_version" time="11.964"><failure message="AssertionError: custom selection vs snapshot at V rows differ on columns ['id', 'name']:&#10;  expected 4 rows, got 5&#10;  missing from actual (0): []&#10;  unexpected in actual (1): [((99, 'late-commit'), 1)]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f2f0da99550&gt;, tag='c8c0e2c4ab', logger=&lt;Logger HFQAc8c0e2c4ab (WARNING)&gt;)
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-433/test_custom_selection_reads_th0')
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7f2f06e8eb50&gt;
+
+    def test_custom_selection_reads_the_pinned_source_version(
+        world: World, tmp_path: Path, monkeypatch
+    ) -&gt; None:
+        """QA-DEFECT C40. docs/load-types.md step 1: "Every read of the source in this load uses
+        V"; step 7 records handuflow.sourceVersion = V; "__x_source_version | Source commit
+        version the row came from (V for snapshot rows)". With custom_selection, a source commit
+        that lands after V is pinned (here: right before staging is written) must not be loaded:
+        the target must equal the SQL evaluated on the snapshot at V, which is the version it
+        records."""
+        spark = world.spark
+        world.create_source(SCHEMA, ROWS)
+        pinned = latest_version(spark, world.src())
+        project = _project(world, tmp_path, f"SELECT id, name FROM {world.src()} WHERE id &lt;&gt; 0")
+    
+        original_stage = FullLoadStrategy._write_staging
+        late: list[int] = []
+    
+        def commit_then_stage(self, frame):
+            if not late:
+                late.append(1)
+                world.insert(SCHEMA, [(99, "late-commit", 9)])
+            return original_stage(self, frame)
+    
+        monkeypatch.setattr(FullLoadStrategy, "_write_staging", commit_then_stage)
+    
+        run = project.run(spark)
+    
+        assert run.success is True, run
+        assert late == [1]
+        assert latest_version(spark, world.src()) == pinned + 1
+        assert handuflow_properties(spark, world.tgt())[P_SOURCE_VERSION] == str(pinned)
+        expected = [
+            {"id": r["id"], "name": r["name"]}
+            for r in snapshot(spark, world.src(), pinned)
+            if r["id"] != 0
+        ]
+        target = table_rows(spark, world.tgt())
+        assert {r["__x_source_version"] for r in target} == {pinned}
+&gt;       assert_same_rows(expected, target, ["id", "name"], label="custom selection vs snapshot at V")
+
+tests/qa/full/test_qa_full_pinning.py:193: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+expected = [{'id': 1, 'name': 'a'}, {'id': 2, 'name': 'b'}, {'id': 3, 'name': 'c'}, {'id': 4, 'name': 'd'}]
+actual = [{'id': 99, 'name': 'late-commit', '__x_run_id': '768b9747-7f9b-4da9-bee6-459f88c3dff9', '__x_row_hash': '7c3fe56f6907...7f9b-4da9-bee6-459f88c3dff9', '__x_row_hash': 'd3bc0d0b92002695d954219a976b919ab50d0fd8e6ea9dab4c0878b0e2ad673a', ...}]
+columns = ['id', 'name'], label = 'custom selection vs snapshot at V'
+
+    def assert_same_rows(
+        expected: Iterable[dict[str, Any]],
+        actual: Iterable[dict[str, Any]],
+        columns: Sequence[str],
+        *,
+        label: str = "",
+    ) -&gt; None:
+        """Multiset equality of rows on ``columns``, with a readable diff on failure."""
+        expected_counter = Counter(row_key(row, columns) for row in expected)
+        actual_counter = Counter(row_key(row, columns) for row in actual)
+        if expected_counter == actual_counter:
+            return
+        missing = expected_counter - actual_counter
+        unexpected = actual_counter - expected_counter
+&gt;       raise AssertionError(
+            f"{label} rows differ on columns {list(columns)}:\n"
+            f"  expected {sum(expected_counter.values())} rows, got {sum(actual_counter.values())}\n"
+            f"  missing from actual ({sum(missing.values())}): {list(missing.items())[:10]}\n"
+            f"  unexpected in actual ({sum(unexpected.values())}): {list(unexpected.items())[:10]}"
+        )
+E       AssertionError: custom selection vs snapshot at V rows differ on columns ['id', 'name']:
+E         expected 4 rows, got 5
+E         missing from actual (0): []
+E         unexpected in actual (1): [((99, 'late-commit'), 1)]
+
+tests/qa/hf_qa_helpers.py:88: AssertionError</failure></testcase><testcase classname="tests.qa.full.test_qa_full_pinning" name="test_custom_selection_target_follows_a_change_of_a_joined_table" time="17.825"><failure message="AssertionError: target after the joined table changed rows differ on columns ['id', 'name', 'region']:&#10;  expected 3 rows, got 3&#10;  missing from actual (2): [((3, 'c', 'AMER'), 1), ((1, 'a', 'EMEA-NEW'), 1)]&#10;  unexpected in actual (2): [((3, 'c', None), 1), ((1, 'a', 'EMEA'), 1)]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f2f0da99550&gt;, tag='6d774a4cfd', logger=&lt;Logger HFQA6d774a4cfd (WARNING)&gt;)
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-433/test_custom_selection_target_f0')
+
+    def test_custom_selection_target_follows_a_change_of_a_joined_table(
+        world: World, tmp_path: Path
+    ) -&gt; None:
+        """QA-DEFECT C40. docs/load-types.md "FULL_LOAD | An exact copy of the source";
+        docs/CONFIGURATION.md "The SQL file's query replaces reading the source table".
+        Invariant, not stated in docs for multi-table SQL: after every successful run the
+        target holds the custom selection's result. The SQL joins the declared source with a
+        second table; only the second table changes; the next successful run must not keep
+        the old joined values (it may reload, or refuse, but not report success with a stale
+        target)."""
+        spark = world.spark
+        world.create_source("id INT, name STRING", [(1, "a"), (2, "b"), (3, "c")])
+        dim = world.create_source("id INT, region STRING", [(1, "EMEA"), (2, "APAC")], name="dim")
+        sql = f"SELECT s.id, s.name, d.region FROM {world.src()} s LEFT JOIN {dim} d ON s.id = d.id"
+        project = _project(world, tmp_path, sql)
+    
+        def expected() -&gt; list[dict]:
+            regions = {r["id"]: r["region"] for r in snapshot(spark, dim)}
+            return [
+                {"id": r["id"], "name": r["name"], "region": regions.get(r["id"])}
+                for r in snapshot(spark, world.src())
+            ]
+    
+        first = project.run(spark)
+        assert first.success is True, first
+        assert_same_rows(expected(), table_rows(spark, world.tgt()), ["id", "name", "region"])
+    
+        world.sql(f"UPDATE {dim} SET region = 'EMEA-NEW' WHERE id = 1")
+        world.insert("id INT, region STRING", [(3, "AMER")], name="dim")
+    
+        second = project.run(spark)
+    
+        assert second.success is True, second
+&gt;       assert_same_rows(
+            expected(),
+            table_rows(spark, world.tgt()),
+            ["id", "name", "region"],
+            label="target after the joined table changed",
+        )
+
+tests/qa/full/test_qa_full_pinning.py:229: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+expected = [{'id': 2, 'name': 'b', 'region': 'APAC'}, {'id': 3, 'name': 'c', 'region': 'AMER'}, {'id': 1, 'name': 'a', 'region': 'EMEA-NEW'}]
+actual = [{'id': 2, 'name': 'b', 'region': 'APAC', '__x_run_id': 'd8cc2c32-09d6-430f-b47b-9158730671cd', ...}, {'id': 3, 'name'...58730671cd', ...}, {'id': 1, 'name': 'a', 'region': 'EMEA', '__x_run_id': 'd8cc2c32-09d6-430f-b47b-9158730671cd', ...}]
+columns = ['id', 'name', 'region']
+label = 'target after the joined table changed'
+
+    def assert_same_rows(
+        expected: Iterable[dict[str, Any]],
+        actual: Iterable[dict[str, Any]],
+        columns: Sequence[str],
+        *,
+        label: str = "",
+    ) -&gt; None:
+        """Multiset equality of rows on ``columns``, with a readable diff on failure."""
+        expected_counter = Counter(row_key(row, columns) for row in expected)
+        actual_counter = Counter(row_key(row, columns) for row in actual)
+        if expected_counter == actual_counter:
+            return
+        missing = expected_counter - actual_counter
+        unexpected = actual_counter - expected_counter
+&gt;       raise AssertionError(
+            f"{label} rows differ on columns {list(columns)}:\n"
+            f"  expected {sum(expected_counter.values())} rows, got {sum(actual_counter.values())}\n"
+            f"  missing from actual ({sum(missing.values())}): {list(missing.items())[:10]}\n"
+            f"  unexpected in actual ({sum(unexpected.values())}): {list(unexpected.items())[:10]}"
+        )
+E       AssertionError: target after the joined table changed rows differ on columns ['id', 'name', 'region']:
+E         expected 3 rows, got 3
+E         missing from actual (2): [((3, 'c', 'AMER'), 1), ((1, 'a', 'EMEA-NEW'), 1)]
+E         unexpected in actual (2): [((3, 'c', None), 1), ((1, 'a', 'EMEA'), 1)]
+
+tests/qa/hf_qa_helpers.py:88: AssertionError</failure></testcase><testcase classname="tests.qa.full.test_qa_full_pinning" name="test_metadata_only_source_commits_reload_identical_rows" time="20.162" /><testcase classname="tests.qa.full.test_qa_full_process_death" name="test_hard_death_between_data_and_progress_commits_then_recovery" time="197.644" /><testcase classname="tests.qa.full.test_qa_full_schema_specs" name="test_source_schema_changes_reach_the_target" time="37.490" /><testcase classname="tests.qa.full.test_qa_full_schema_specs" name="test_enforce_schema_selects_and_casts_the_rows" time="16.655" /><testcase classname="tests.qa.full.test_qa_full_schema_specs" name="test_enforce_schema_mismatch_fails_before_anything_is_written" time="16.847" /><testcase classname="tests.qa.full.test_qa_full_schema_specs" name="test_partition_columns_are_applied_and_changed_with_the_data_commit" time="28.259" /><testcase classname="tests.qa.full.test_qa_full_schema_specs" name="test_optimize_command_runs_where_and_zorder_after_the_load" time="8.472" /><testcase classname="tests.qa.full.test_qa_full_schema_specs" name="test_reserved_source_column_is_refused_before_anything_is_written[__x_custom]" time="0.855" /><testcase classname="tests.qa.full.test_qa_full_schema_specs" name="test_reserved_source_column_is_refused_before_anything_is_written[__X_Mixed]" time="0.831" /><testcase classname="tests.qa.full.test_qa_full_schema_specs" name="test_reserved_source_column_is_refused_before_anything_is_written[_change_type]" time="1.463" /><testcase classname="tests.qa.full.test_qa_full_schema_specs" name="test_reserved_source_column_is_refused_before_anything_is_written[_commit_version]" time="0.866" /><testcase classname="tests.qa.full.test_qa_full_versions" name="test_recreated_source_at_a_lower_version_is_reloaded" time="8.607"><failure message="handuflow.platform.exceptions.domains.data_flow.DataFlowError: [HF-LOAD-010] The source went back in time: its Delta version is older than the version the target was last loaded from, or the source table was recreated. To recover, drop the target table so the next run does an initial load. (feed='feed', source='`qa_src_3abf1417cb`.`src`', source_version=1, last_loaded_version=3)">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f2f0da99550&gt;, tag='3abf1417cb', logger=&lt;Logger HFQA3abf1417cb (WARNING)&gt;)
+
+    def test_recreated_source_at_a_lower_version_is_reloaded(world: World) -&gt; None:
+        """QA-DEFECT C37. docs/load-types.md "Reference / Table properties": handuflow.sourceTableId
+        "Delta table id of the source. If it changes, the source was recreated: FULL_LOAD
+        reloads, the other load types fail with SOURCE_VERSION_REGRESSED." A FULL_LOAD source
+        dropped and recreated (new id, versions restart below L) must be reloaded, recording
+        the new V and the new table id. (Step 4 says L &gt; V fails, but the table-properties rule
+        is the FULL_LOAD-specific one, and "Choosing a load type" recommends FULL_LOAD for a
+        source that "is fully rewritten each time".)"""
+        spark = world.spark
+        last = _source_with_commits(world, [[(1, "a", 1)], [(2, "b", 2)], [(3, "c", 3)]])
+        assert last == 3
+        world.load(FULL)
+        old_id = table_id(spark, world.src())
+    
+        new_version = _recreate_source(world, [[(10, "new", 100), (11, "newer", 110)]])
+        assert new_version == 1
+        new_id = table_id(spark, world.src())
+        assert new_id != old_id
+    
+&gt;       result = world.load(FULL)
+                 ^^^^^^^^^^^^^^^^
+
+tests/qa/full/test_qa_full_versions.py:77: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/qa/hf_qa_helpers.py:283: in load
+    return STRATEGIES[manifest.load_type](manifest, self.context(run_id)).execute()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src/handuflow/data_flow_manager/load_strategy/full_load.py:66: in execute
+    mode = self._decide(target_state, source_version, source_table_id)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;handuflow.data_flow_manager.load_strategy.full_load.FullLoadStrategy object at 0x7f2f06de08f0&gt;
+target_state = TableState(format='delta', table_id='b7535df4-3cda-4762-aebd-25a2436fac8a', partition_columns=[], properties={'handufl...Type': 'FULL_LOAD', 'handuflow.sourceVersion': '3', 'handuflow.sourceTableId': '52dd5942-5fbd-4d5c-8641-0d41e1a04622'})
+source_version = 1, source_table_id = '59fdd186-cd13-4231-a970-e89875b1ccea'
+
+    def _decide(
+        self,
+        target_state: TableState | None,
+        source_version: int,
+        source_table_id: str | None,
+    ) -&gt; str:
+        """INITIAL, RELOAD or UNCHANGED; SOURCE_VERSION_REGRESSED when the source went back."""
+    
+        if target_state is None:
+            return MODE_INITIAL
+        last_version = target_state.source_version
+        if last_version is None:
+            return MODE_INITIAL
+        if source_version &lt; 0:
+            # A source without a Delta version cannot be compared: always reload.
+            return MODE_RELOAD
+        if last_version &gt; source_version:
+&gt;           raise DataFlowError(
+                LoadErrors.SOURCE_VERSION_REGRESSED,
+                feed=self.feed_id,
+                source=self.load_manifest.source_address.table_identifier,
+                source_version=source_version,
+                last_loaded_version=last_version,
+            )
+E           handuflow.platform.exceptions.domains.data_flow.DataFlowError: [HF-LOAD-010] The source went back in time: its Delta version is older than the version the target was last loaded from, or the source table was recreated. To recover, drop the target table so the next run does an initial load. (feed='feed', source='`qa_src_3abf1417cb`.`src`', source_version=1, last_loaded_version=3)
+
+src/handuflow/data_flow_manager/load_strategy/full_load.py:146: DataFlowError</failure></testcase><testcase classname="tests.qa.full.test_qa_full_versions" name="test_recreated_source_at_the_same_version_is_reloaded" time="18.996" /><testcase classname="tests.qa.full.test_qa_full_versions" name="test_recreated_source_is_not_reported_unchanged_when_its_id_cannot_be_read" time="11.322"><failure message="AssertionError: recreated source reported UNCHANGED&#10;assert 'UNCHANGED' != 'UNCHANGED'&#10; +  where 'UNCHANGED' = LoadResult(success=True, load_type='FULL_LOAD', started_at=datetime.datetime(2026, 12, 23, 13, 1, 45, 531066), complet..., records_deleted=0, records_rejected=0, error_message=None, source_version=2, target_version=3, load_mode='UNCHANGED').load_mode&#10;[+1 more line; full report in element text]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f2f0da99550&gt;, tag='e9ec1673d8', logger=&lt;Logger HFQAe9ec1673d8 (WARNING)&gt;)
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7f2f06dc4450&gt;
+
+    def test_recreated_source_is_not_reported_unchanged_when_its_id_cannot_be_read(
+        world: World, monkeypatch
+    ) -&gt; None:
+        """QA-DEFECT C37 (variant). docs/load-types.md handuflow.sourceTableId: "If it changes,
+        the source was recreated: FULL_LOAD reloads." Invariant, not stated in docs: a load
+        that cannot read the source's table id (fault injected: DESCRIBE DETAIL of the source
+        raises, while the source itself stays readable) must not report success with a stale
+        target. Recreated source at V == L: acceptable outcomes are a HanduflowError with the
+        target unchanged, or a reload to the new rows; UNCHANGED with the old rows is not."""
+        spark = world.spark
+        _source_with_commits(world, [[(1, "a", 1)], [(2, "b", 2)]])
+        world.load(FULL)
+        new_version = _recreate_source(world, [[(50, "recreated", 5)], [(51, "recreated", 6)]])
+        target_before = fingerprint(spark, world.tgt())
+    
+        original_describe = FullLoadStrategy._describe_table
+    
+        def describe(self, table):
+            if table.table_identifier == self.load_manifest.source_address.table_identifier:
+                raise RuntimeError("QA injected: DESCRIBE DETAIL of the source failed")
+            return original_describe(self, table)
+    
+        monkeypatch.setattr(FullLoadStrategy, "_describe_table", describe)
+    
+        outcome = attempt(lambda: world.load(FULL))
+    
+        if outcome.error is not None:
+            assert isinstance(outcome.error, HanduflowError), repr(outcome.error)
+            assert fingerprint(spark, world.tgt()) == target_before
+        else:
+            assert outcome.result is not None
+&gt;           assert outcome.result.load_mode != "UNCHANGED", "recreated source reported UNCHANGED"
+E           AssertionError: recreated source reported UNCHANGED
+E           assert 'UNCHANGED' != 'UNCHANGED'
+E            +  where 'UNCHANGED' = LoadResult(success=True, load_type='FULL_LOAD', started_at=datetime.datetime(2026, 12, 23, 13, 1, 45, 531066), complet..., records_deleted=0, records_rejected=0, error_message=None, source_version=2, target_version=3, load_mode='UNCHANGED').load_mode
+E            +    where LoadResult(success=True, load_type='FULL_LOAD', started_at=datetime.datetime(2026, 12, 23, 13, 1, 45, 531066), complet..., records_deleted=0, records_rejected=0, error_message=None, source_version=2, target_version=3, load_mode='UNCHANGED') = Outcome(result=LoadResult(success=True, load_type='FULL_LOAD', started_at=datetime.datetime(2026, 12, 23, 13, 1, 45, 5...eted=0, records_rejected=0, error_message=None, source_version=2, target_version=3, load_mode='UNCHANGED'), error=None).result
+
+tests/qa/full/test_qa_full_versions.py:148: AssertionError</failure></testcase><testcase classname="tests.qa.full.test_qa_full_versions" name="test_recorded_version_above_the_source_version_fails_regressed" time="11.215" /><testcase classname="tests.qa.full.test_qa_full_versions" name="test_restored_source_is_reloaded_to_the_restored_snapshot" time="22.693" /><testcase classname="tests.qa.full.test_qa_full_versions" name="test_target_managed_by_another_load_type_is_refused[SCD_TYPE_2]" time="3.235" /><testcase classname="tests.qa.full.test_qa_full_versions" name="test_target_managed_by_another_load_type_is_refused[APPEND_LOAD]" time="2.830" /><testcase classname="tests.qa.full.test_qa_full_versions" name="test_target_managed_by_another_load_type_is_refused[INCREMENTAL_CDC]" time="3.072" /><testcase classname="tests.qa.full.test_qa_full_versions" name="test_existing_unmanaged_target_is_replaced" time="8.324" /><testcase classname="tests.qa.full.test_qa_full_versions" name="test_non_delta_target_format_still_records_progress" time="7.467"><failure message="AssertionError: ({}, 'delta')&#10;assert None == 'FULL_LOAD'&#10; +  where None = &lt;built-in method get of dict object at 0x7f2f067928c0&gt;('handuflow.loadType')&#10; +    where &lt;built-in method get of dict object at 0x7f2f067928c0&gt; = {}.get">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f2f0da99550&gt;, tag='c27f6e5f85', logger=&lt;Logger HFQAc27f6e5f85 (WARNING)&gt;)
+
+    def test_non_delta_target_format_still_records_progress(world: World) -&gt; None:
+        """QA-DEFECT C39. docs/load-types.md step 7 "Record progress. Set the target properties
+        handuflow.sourceVersion = V and handuflow.loadType", step 4 "L == V ... Nothing is
+        written", LoadResult "target_version | The target's Delta version after the load";
+        docs/CONFIGURATION.md "format is the table format" (validation only requires delta for
+        the change-feed types). A FULL_LOAD with target.format 'parquet' must either be refused
+        before writing, or record its progress (so an unchanged re-run writes nothing). Today
+        it writes a Delta table, silently skips the properties and reports target_version -1."""
+        spark = world.spark
+        version = _source_with_commits(world, [[(1, "a", 1), (2, "b", 2)]])
+        manifest = full_manifest(world, target_format="parquet")
+    
+        first = attempt(lambda: run_manifest(world, manifest, "parquet-1"))
+    
+        if first.error is not None:
+            assert isinstance(first.error, HanduflowError), repr(first.error)
+            assert not table_exists(spark, world.tgt())
+            return
+        assert first.result is not None and first.result.success is True
+        assert_same_rows(snapshot(spark, world.src(), version), table_rows(spark, world.tgt()), COLUMNS)
+        recorded = handuflow_properties(spark, world.tgt())
+&gt;       assert recorded.get(P_LOAD_TYPE) == FULL, (recorded, table_format(spark, world.tgt()))
+E       AssertionError: ({}, 'delta')
+E       assert None == 'FULL_LOAD'
+E        +  where None = &lt;built-in method get of dict object at 0x7f2f067928c0&gt;('handuflow.loadType')
+E        +    where &lt;built-in method get of dict object at 0x7f2f067928c0&gt; = {}.get
+
+tests/qa/full/test_qa_full_versions.py:263: AssertionError</failure></testcase><testcase classname="tests.qa.full.test_qa_full_versions" name="test_non_delta_target_format_through_the_orchestrator" time="8.123"><failure message="AssertionError: ({}, 'delta')&#10;assert None == 'FULL_LOAD'&#10; +  where None = &lt;built-in method get of dict object at 0x7f2f065541c0&gt;('handuflow.loadType')&#10; +    where &lt;built-in method get of dict object at 0x7f2f065541c0&gt; = {}.get">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7f2f0da99550&gt;, tag='be0639070a', logger=&lt;Logger HFQAbe0639070a (WARNING)&gt;)
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-433/test_non_delta_target_format_t0')
+
+    def test_non_delta_target_format_through_the_orchestrator(world: World, tmp_path: Path) -&gt; None:
+        """QA-DEFECT C39. Same contract as above, end to end: docs/CONFIGURATION.md requires a delta
+        format only "For the three change-feed types", so a FULL_LOAD feed with target.format
+        'parquet' passes validation. Then either the run is refused (stage VALIDATION, nothing
+        written) or the target records handuflow.loadType / handuflow.sourceVersion and a
+        second run with an unchanged source writes nothing (docs/load-types.md steps 4 and 7)."""
+        spark = world.spark
+        version = _source_with_commits(world, [[(1, "a", 1), (2, "b", 2)]])
+        feed = feed_yaml("pq_feed", FULL, (world.source_db, "src"), (world.target_db, "tgt"))
+        feed["target"]["format"] = "parquet"
+        project = Project(tmp_path / "project", staging_db=world.staging_db)
+        project.add_feed("pq.yml", feed)
+    
+        first = project.run(spark)
+    
+        if not first.success:
+            assert str(first.stage).upper().endswith("VALIDATION"), first
+            assert not table_exists(spark, world.tgt())
+            return
+        recorded = handuflow_properties(spark, world.tgt())
+&gt;       assert recorded.get(P_LOAD_TYPE) == FULL, (recorded, table_format(spark, world.tgt()))
+E       AssertionError: ({}, 'delta')
+E       assert None == 'FULL_LOAD'
+E        +  where None = &lt;built-in method get of dict object at 0x7f2f065541c0&gt;('handuflow.loadType')
+E        +    where &lt;built-in method get of dict object at 0x7f2f065541c0&gt; = {}.get
+
+tests/qa/full/test_qa_full_versions.py:292: AssertionError</failure></testcase><testcase classname="tests.qa.full.test_qa_full_versions" name="test_non_delta_source_reports_version_minus_one_and_stays_a_copy" time="7.452" /></testsuite></testsuites>

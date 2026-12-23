@@ -1,0 +1,865 @@
+{
+ "area": "failure",
+ "summary": "I resumed the failure area after the interruption. The work was already finished: 13 test files and 6 helper modules in /home/user/handuflow/tests/qa/failure, the matrix in /home/user/handuflow/artifacts/enterprise-qa/evidence/failure/FAILURE_MATRIX.md (31 scenarios), and a complete folder run whose results are in /home/user/handuflow/artifacts/enterprise-qa/evidence/failure/junit.xml. That run started at 08:43 and wrote the junit at 09:15. The last edit to any file in the folder was at 08:32, so the run covers the current code. I checked again in this session: ruff check reports \"All checks passed!\", ruff format --check reports \"19 files already formatted\", every failing test carries a QA-DEFECT id in its docstring, and there are no xfail or skip marks. I did not run the suite again. It takes about 32.5 minutes (1950 s), and a foreground Bash call is limited to 10 minutes while the rules forbid background runs. The counts below come from that 08:43 run. Final counts: 90 tests, 75 passed, 15 failed, 0 skipped, 0 errors. All 15 failures are intended defect reproductions, not harness problems. Candidates: C05 reproduced (5 failing tests). C45 reproduced (5 failing tests). C46 reproduced in 2 variants (2 failing tests). C33 crash side refuted (2 passing tests). New defects: NEW-failure-1 to NEW-failure-4 (one failing test each). Covered without defects: a fault before staging creation, ENOSPC during the staging write, a fault after staging completes, a task failure during the overwrite/append/MERGE, a task failure while the initial target is created, a fault while table properties are recorded followed by an exact re-run, OPTIMIZE and VACUUM failures reported with HF-LOAD-007 and HF-LOAD-008 and their cause chains, a concurrent source commit, missing source history (HF-LOAD-012), tampered properties (sourceVersion removed / not an integer / ahead of the source, loadType changed or removed), a target replaced by a parquet table, Orchestrator wave failure (HF-DISPATCH-002 with its cause chain and log lines), POST_LOAD check failure (RunResult POST_LOAD_CHECKS), log-storage ENOSPC, and in child processes: driver SIGKILL during the FULL/APPEND write and the SCD2 MERGE followed by an exact re-run, a read-only target _delta_log, and SparkSession.stop() mid-run. In none of these scenarios did duplicates, lost rows or corrupted SCD2 history appear. No multi-table atomicity is claimed.",
+ "junit_path": "/home/user/handuflow/artifacts/enterprise-qa/evidence/failure/junit.xml",
+ "final_counts": {
+  "passed": 75,
+  "failed": 15,
+  "skipped": 0,
+  "errors": 0
+ },
+ "harness_problems": "No problems found in the shared harness (hf_qa_helpers.py / conftest.py). The area's own helpers are in tests/qa/failure/hf_qa_failure_*.py, with a local conftest.py. Process limitation: the full folder run takes about 32.5 minutes, longer than the 10-minute foreground limit, so this session could not repeat the final run. The reported counts come from the run that started at 08:43, after the last edit to the folder (08:32). Re-run it with: cd /home/user/handuflow && HF_PYTEST_REPORT_FILE=/tmp/claude-0/s/646022601528/scratchpad/reports/failure.xlsx /tmp/claude-0/s/646022601528/scratchpad/venv/bin/python -m pytest -p no:cacheprovider tests/qa/failure -q -rA --junitxml=artifacts/enterprise-qa/evidence/failure/junit.xml",
+ "tests": [
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_concurrent_source.py::test_commit_during_the_load_is_left_for_the_next_run[FULL_LOAD]",
+   "component": "FULL_LOAD",
+   "scenario": "source commit after V is pinned (step 5)",
+   "expected": "target = snapshot V; next run picks up V+1",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_concurrent_source.py::test_commit_during_the_load_is_left_for_the_next_run[APPEND_LOAD]",
+   "component": "APPEND_LOAD",
+   "scenario": "concurrent source commit",
+   "expected": "target = V, then V+1",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_concurrent_source.py::test_commit_during_the_load_is_left_for_the_next_run[INCREMENTAL_CDC]",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "concurrent source commit",
+   "expected": "target = V, then V+1",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_concurrent_source.py::test_commit_during_the_load_is_left_for_the_next_run[SCD_TYPE_2]",
+   "component": "SCD_TYPE_2",
+   "scenario": "concurrent source commit",
+   "expected": "SCD2 history over 3 snapshots exact",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_format_case.py::test_change_feed_load_into_target_format_Delta_succeeds[APPEND_LOAD]",
+   "component": "APPEND_LOAD step 8",
+   "scenario": "target format 'Delta' (passes validation)",
+   "expected": "load succeeds",
+   "actual": "ValueError: Partitioning is only supported for Delta tables. Got format=Delta.",
+   "status": "failed",
+   "defect_ids": "C05"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_format_case.py::test_change_feed_load_into_target_format_Delta_succeeds[INCREMENTAL_CDC]",
+   "component": "INCREMENTAL_CDC step 8",
+   "scenario": "target format 'Delta'",
+   "expected": "load succeeds",
+   "actual": "raw ValueError after the commits",
+   "status": "failed",
+   "defect_ids": "C05"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_format_case.py::test_change_feed_load_into_target_format_Delta_succeeds[SCD_TYPE_2]",
+   "component": "SCD_TYPE_2 step 8",
+   "scenario": "target format 'Delta'",
+   "expected": "load succeeds",
+   "actual": "raw ValueError after the commits",
+   "status": "failed",
+   "defect_ids": "C05"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_format_case.py::test_full_load_into_target_format_DELTA_with_optimize_succeeds",
+   "component": "FULL_LOAD _optimize_table",
+   "scenario": "format 'DELTA' with optimize_command",
+   "expected": "load succeeds",
+   "actual": "ValueError: OPTIMIZE is only supported for Delta tables. Got format='DELTA'.",
+   "status": "failed",
+   "defect_ids": "C05"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_format_case.py::test_target_format_Delta_failures_leave_committed_data_consistent",
+   "component": "all",
+   "scenario": "records the C05 facts: data consistent after the failure",
+   "expected": "committed data = oracle",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": "C05"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_format_case.py::test_orchestrator_runs_a_validated_feed_with_target_format_Delta",
+   "component": "Orchestrator",
+   "scenario": "a validated feed with format Delta through Orchestrator.run",
+   "expected": "COMPLETED",
+   "actual": "LoadExecutionError HF-DISPATCH-002",
+   "status": "failed",
+   "defect_ids": "C05"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_maintenance.py::test_optimize_failure_after_commit_is_reported_with_its_code[FULL_LOAD]",
+   "component": "FULL_LOAD",
+   "scenario": "OPTIMIZE fails after the commits",
+   "expected": "HF-LOAD-007 with __cause__; data + progress committed",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_maintenance.py::test_optimize_failure_after_commit_is_reported_with_its_code[APPEND_LOAD]",
+   "component": "APPEND_LOAD",
+   "scenario": "OPTIMIZE fails",
+   "expected": "HF-LOAD-007",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_maintenance.py::test_optimize_failure_after_commit_is_reported_with_its_code[INCREMENTAL_CDC]",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "OPTIMIZE fails",
+   "expected": "HF-LOAD-007",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_maintenance.py::test_optimize_failure_after_commit_is_reported_with_its_code[SCD_TYPE_2]",
+   "component": "SCD_TYPE_2",
+   "scenario": "OPTIMIZE fails",
+   "expected": "HF-LOAD-007",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_maintenance.py::test_failed_optimize_is_applied_once_the_command_is_fixed[FULL_LOAD]",
+   "component": "FULL_LOAD step 8",
+   "scenario": "OPTIMIZE fixed, then re-run",
+   "expected": "OPTIMIZE runs",
+   "actual": "UNCHANGED success, no OPTIMIZE commit",
+   "status": "failed",
+   "defect_ids": "C45"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_maintenance.py::test_failed_optimize_is_applied_once_the_command_is_fixed[INCREMENTAL_CDC]",
+   "component": "INCREMENTAL_CDC step 8",
+   "scenario": "OPTIMIZE fixed, then re-run",
+   "expected": "OPTIMIZE runs",
+   "actual": "UNCHANGED success, no OPTIMIZE",
+   "status": "failed",
+   "defect_ids": "C45"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_maintenance.py::test_vacuum_failure_after_commit_is_reported_with_its_code[FULL_LOAD]",
+   "component": "FULL_LOAD",
+   "scenario": "VACUUM fails",
+   "expected": "HF-LOAD-008 with cause/context",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_maintenance.py::test_vacuum_failure_after_commit_is_reported_with_its_code[APPEND_LOAD]",
+   "component": "APPEND_LOAD",
+   "scenario": "VACUUM fails",
+   "expected": "HF-LOAD-008",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_maintenance.py::test_vacuum_failure_after_commit_is_reported_with_its_code[INCREMENTAL_CDC]",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "VACUUM fails",
+   "expected": "HF-LOAD-008",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_maintenance.py::test_vacuum_failure_after_commit_is_reported_with_its_code[SCD_TYPE_2]",
+   "component": "SCD_TYPE_2",
+   "scenario": "VACUUM fails",
+   "expected": "HF-LOAD-008",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_maintenance.py::test_failed_vacuum_runs_again_on_the_next_successful_run",
+   "component": "step 8",
+   "scenario": "re-run after a VACUUM failure",
+   "expected": "VACUUM runs",
+   "actual": "UNCHANGED success, no VACUUM",
+   "status": "failed",
+   "defect_ids": "C45"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_maintenance.py::test_partitioning_failure_after_commit_is_reported_as_a_handuflow_error",
+   "component": "_enforce_partitioning",
+   "scenario": "partition_columns typo after the initial load",
+   "expected": "HanduflowError subclass",
+   "actual": "raw AnalysisException",
+   "status": "failed",
+   "defect_ids": "NEW-failure-2"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_maintenance.py::test_partitioning_is_applied_once_the_partition_columns_are_fixed",
+   "component": "step 8",
+   "scenario": "partition_columns fixed, then re-run",
+   "expected": "target partitioned by [name]",
+   "actual": "UNCHANGED, partitioned by []",
+   "status": "failed",
+   "defect_ids": "C45"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_orchestrator.py::test_failed_wave_reports_the_feed_error_and_keeps_finished_feeds",
+   "component": "Orchestrator",
+   "scenario": "a feed's VACUUM fails in wave 0",
+   "expected": "HF-DISPATCH-002, cause chain, wave 1 not started, re-run completes",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_orchestrator.py::test_failed_post_load_check_reports_the_stage_and_keeps_the_loads",
+   "component": "Orchestrator POST_LOAD",
+   "scenario": "null_check fails",
+   "expected": "RunResult(False, POST_LOAD_CHECKS)",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_orchestrator.py::test_post_load_check_that_cannot_execute_is_reported_as_a_handuflow_error",
+   "component": "Orchestrator POST_LOAD",
+   "scenario": "a Spark task fails inside the check",
+   "expected": "RunResult or HanduflowError",
+   "actual": "raw PythonException escapes run()",
+   "status": "failed",
+   "defect_ids": "NEW-failure-4"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_orchestrator.py::test_run_with_an_unwritable_log_directory_is_not_reported_as_logged",
+   "component": "logging StorageFileHandler",
+   "scenario": "read-only logs dir",
+   "expected": "failure reported",
+   "actual": "success=True, no log file",
+   "status": "failed",
+   "defect_ids": "NEW-failure-1"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_orchestrator.py::test_log_storage_exhausted_during_the_load_keeps_earlier_log_and_data_intact",
+   "component": "logging",
+   "scenario": "ENOSPC from LocalStorageProvider._write",
+   "expected": "data intact, log lines whole",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_process_death.py::test_death_during_the_target_write_then_rerun_in_a_new_process[FULL_LOAD]",
+   "component": "FULL_LOAD child process",
+   "scenario": "SIGKILL during the overwrite",
+   "expected": "no commit; re-run = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_process_death.py::test_death_during_the_target_write_then_rerun_in_a_new_process[APPEND_LOAD]",
+   "component": "APPEND_LOAD child process",
+   "scenario": "SIGKILL during the append",
+   "expected": "no duplicates on re-run",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_process_death_keyed.py::test_death_during_the_scd2_merge_then_rerun_in_a_new_process",
+   "component": "SCD_TYPE_2 child process",
+   "scenario": "SIGKILL during the MERGE",
+   "expected": "SCD2 history exact",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_process_death_keyed.py::test_read_only_target_log_folder_fails_the_load_without_a_commit",
+   "component": "INCREMENTAL_CDC child process",
+   "scenario": "read-only _delta_log",
+   "expected": "no commit; re-run = oracle",
+   "actual": "as expected (raw Py4JJavaError reported)",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_process_death_keyed.py::test_spark_session_stopped_during_the_load_fails_it_without_a_commit",
+   "component": "child process",
+   "scenario": "SparkSession.stop() between steps 5 and 6",
+   "expected": "no commit; re-run = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_progress.py::test_progress_fault_after_data_commit_then_rerun_is_exact[FULL_LOAD]",
+   "component": "FULL_LOAD step 7",
+   "scenario": "ALTER TBLPROPERTIES fails, then re-run",
+   "expected": "re-run = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_progress.py::test_progress_fault_after_data_commit_then_rerun_is_exact[APPEND_LOAD]",
+   "component": "APPEND_LOAD step 7",
+   "scenario": "progress fault",
+   "expected": "no duplicates on re-run",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_progress.py::test_progress_fault_after_data_commit_then_rerun_is_exact[INCREMENTAL_CDC]",
+   "component": "INCREMENTAL_CDC step 7",
+   "scenario": "progress fault",
+   "expected": "re-run = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_progress.py::test_progress_fault_after_data_commit_then_rerun_is_exact[SCD_TYPE_2]",
+   "component": "SCD_TYPE_2 step 7",
+   "scenario": "progress fault",
+   "expected": "SCD2 history exact",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_progress.py::test_rerun_after_progress_fault_reports_what_its_own_commit_did[INCREMENTAL_CDC]",
+   "component": "LoadResult metrics",
+   "scenario": "C33 crash side",
+   "expected": "counts are the re-run's own (read,0,0,0,0)",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": "C33 (refuted)"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_progress.py::test_rerun_after_progress_fault_reports_what_its_own_commit_did[SCD_TYPE_2]",
+   "component": "LoadResult metrics",
+   "scenario": "C33 crash side",
+   "expected": "counts are the re-run's own",
+   "actual": "as expected",
+   "status": "passed",
+   "defect_ids": "C33 (refuted)"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_source_history.py::test_change_feed_range_missing_from_the_source_history[FULL_LOAD]",
+   "component": "FULL_LOAD",
+   "scenario": "source commits before V deleted after a checkpoint",
+   "expected": "reload = snapshot V",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_source_history.py::test_change_feed_range_missing_from_the_source_history[APPEND_LOAD]",
+   "component": "APPEND_LOAD",
+   "scenario": "missing history",
+   "expected": "HF-LOAD-012",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_source_history.py::test_change_feed_range_missing_from_the_source_history[INCREMENTAL_CDC]",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "missing history",
+   "expected": "HF-LOAD-012",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_source_history.py::test_change_feed_range_missing_from_the_source_history[SCD_TYPE_2]",
+   "component": "SCD_TYPE_2",
+   "scenario": "missing history",
+   "expected": "HF-LOAD-012",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_source_history.py::test_partly_vacuumed_old_snapshot_fails_with_change_feed_unavailable",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "RESTORE in the range and a data file of snapshot L removed",
+   "expected": "HF-LOAD-012",
+   "actual": "raw Py4JJavaError FAILED_READ_FILE",
+   "status": "failed",
+   "defect_ids": "C46"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_source_history.py::test_old_snapshot_without_its_commit_log_fails_with_change_feed_unavailable",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "RESTORE in the range and the log of snapshot L cleaned",
+   "expected": "HF-LOAD-012",
+   "actual": "HF-LOAD-009 SOURCE_UNREADABLE",
+   "status": "failed",
+   "defect_ids": "C46"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_staging.py::test_fault_before_staging_creation[FULL_LOAD]",
+   "component": "FULL_LOAD",
+   "scenario": "_build_staging_layer raises",
+   "expected": "nothing committed; retry = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_staging.py::test_fault_before_staging_creation[APPEND_LOAD]",
+   "component": "APPEND_LOAD",
+   "scenario": "fault before staging",
+   "expected": "retry = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_staging.py::test_fault_before_staging_creation[INCREMENTAL_CDC]",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "fault before staging",
+   "expected": "retry = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_staging.py::test_fault_before_staging_creation[SCD_TYPE_2]",
+   "component": "SCD_TYPE_2",
+   "scenario": "fault before staging",
+   "expected": "retry = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_staging.py::test_storage_exhausted_during_staging_write[FULL_LOAD]",
+   "component": "FULL_LOAD",
+   "scenario": "ENOSPC in a staging write task",
+   "expected": "nothing committed; retry = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_staging.py::test_storage_exhausted_during_staging_write[APPEND_LOAD]",
+   "component": "APPEND_LOAD",
+   "scenario": "ENOSPC during staging",
+   "expected": "retry = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_staging.py::test_storage_exhausted_during_staging_write[INCREMENTAL_CDC]",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "ENOSPC during staging",
+   "expected": "retry = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_staging.py::test_storage_exhausted_during_staging_write[SCD_TYPE_2]",
+   "component": "SCD_TYPE_2",
+   "scenario": "ENOSPC during staging",
+   "expected": "retry = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_parquet.py::test_target_replaced_by_a_parquet_table[FULL_LOAD]",
+   "component": "FULL_LOAD",
+   "scenario": "target replaced by parquet",
+   "expected": "replaced by Delta = snapshot V",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_parquet.py::test_target_replaced_by_a_parquet_table[APPEND_LOAD]",
+   "component": "APPEND_LOAD",
+   "scenario": "parquet target",
+   "expected": "TARGET_NOT_MANAGED, rows untouched",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_parquet.py::test_target_replaced_by_a_parquet_table[INCREMENTAL_CDC]",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "parquet target",
+   "expected": "TARGET_NOT_MANAGED",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_parquet.py::test_target_replaced_by_a_parquet_table[SCD_TYPE_2]",
+   "component": "SCD_TYPE_2",
+   "scenario": "parquet target",
+   "expected": "TARGET_NOT_MANAGED",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_parquet.py::test_parquet_target_carrying_handuflow_properties_is_not_reported_as_loaded",
+   "component": "INCREMENTAL_CDC target checks",
+   "scenario": "parquet target with copied handuflow.* properties",
+   "expected": "refused (not Delta)",
+   "actual": "success UNCHANGED, target_version=-1",
+   "status": "failed",
+   "defect_ids": "NEW-failure-3"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_props.py::test_source_version_property_ahead_of_the_source[FULL_LOAD]",
+   "component": "FULL_LOAD",
+   "scenario": "sourceVersion = V+5",
+   "expected": "HF-LOAD-010",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_props.py::test_source_version_property_ahead_of_the_source[APPEND_LOAD]",
+   "component": "APPEND_LOAD",
+   "scenario": "sourceVersion ahead",
+   "expected": "HF-LOAD-010",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_props.py::test_source_version_property_ahead_of_the_source[INCREMENTAL_CDC]",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "sourceVersion ahead",
+   "expected": "HF-LOAD-010",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_props.py::test_source_version_property_ahead_of_the_source[SCD_TYPE_2]",
+   "component": "SCD_TYPE_2",
+   "scenario": "sourceVersion ahead",
+   "expected": "HF-LOAD-010",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_props.py::test_load_type_property_changed_or_removed[FULL_LOAD-other_type]",
+   "component": "FULL_LOAD",
+   "scenario": "loadType changed",
+   "expected": "HF-LOAD-013",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_props.py::test_load_type_property_changed_or_removed[FULL_LOAD-unset]",
+   "component": "FULL_LOAD",
+   "scenario": "loadType unset",
+   "expected": "replace, loadType FULL_LOAD",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_props.py::test_load_type_property_changed_or_removed[APPEND_LOAD-other_type]",
+   "component": "APPEND_LOAD",
+   "scenario": "loadType changed",
+   "expected": "HF-LOAD-013",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_props.py::test_load_type_property_changed_or_removed[APPEND_LOAD-unset]",
+   "component": "APPEND_LOAD",
+   "scenario": "loadType unset",
+   "expected": "TARGET_NOT_MANAGED",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_props.py::test_load_type_property_changed_or_removed[INCREMENTAL_CDC-other_type]",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "loadType changed",
+   "expected": "HF-LOAD-013",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_props.py::test_load_type_property_changed_or_removed[INCREMENTAL_CDC-unset]",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "loadType unset",
+   "expected": "TARGET_NOT_MANAGED",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_props.py::test_load_type_property_changed_or_removed[SCD_TYPE_2-other_type]",
+   "component": "SCD_TYPE_2",
+   "scenario": "loadType changed",
+   "expected": "HF-LOAD-013",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_props.py::test_load_type_property_changed_or_removed[SCD_TYPE_2-unset]",
+   "component": "SCD_TYPE_2",
+   "scenario": "loadType unset",
+   "expected": "TARGET_NOT_MANAGED",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_state.py::test_source_version_property_removed_or_garbled[FULL_LOAD-unset]",
+   "component": "FULL_LOAD",
+   "scenario": "sourceVersion removed",
+   "expected": "reload = snapshot V",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_state.py::test_source_version_property_removed_or_garbled[FULL_LOAD-not_an_integer]",
+   "component": "FULL_LOAD",
+   "scenario": "sourceVersion 'x7'",
+   "expected": "reload = snapshot V",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_state.py::test_source_version_property_removed_or_garbled[APPEND_LOAD-unset]",
+   "component": "APPEND_LOAD",
+   "scenario": "sourceVersion removed",
+   "expected": "HF-LOAD-014",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_state.py::test_source_version_property_removed_or_garbled[APPEND_LOAD-not_an_integer]",
+   "component": "APPEND_LOAD",
+   "scenario": "sourceVersion not an integer",
+   "expected": "HF-LOAD-014",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_state.py::test_source_version_property_removed_or_garbled[INCREMENTAL_CDC-unset]",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "sourceVersion removed",
+   "expected": "HF-LOAD-014",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_state.py::test_source_version_property_removed_or_garbled[INCREMENTAL_CDC-not_an_integer]",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "sourceVersion not an integer",
+   "expected": "HF-LOAD-014",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_state.py::test_source_version_property_removed_or_garbled[SCD_TYPE_2-unset]",
+   "component": "SCD_TYPE_2",
+   "scenario": "sourceVersion removed",
+   "expected": "HF-LOAD-014",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_table_state.py::test_source_version_property_removed_or_garbled[SCD_TYPE_2-not_an_integer]",
+   "component": "SCD_TYPE_2",
+   "scenario": "sourceVersion not an integer",
+   "expected": "HF-LOAD-014",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_target_write.py::test_fault_after_staging_completed[FULL_LOAD]",
+   "component": "FULL_LOAD",
+   "scenario": "_target_prep raises after staging",
+   "expected": "nothing committed; retry = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_target_write.py::test_fault_after_staging_completed[APPEND_LOAD]",
+   "component": "APPEND_LOAD",
+   "scenario": "fault after staging",
+   "expected": "retry = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_target_write.py::test_fault_after_staging_completed[INCREMENTAL_CDC]",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "fault after staging",
+   "expected": "retry = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_target_write.py::test_fault_after_staging_completed[SCD_TYPE_2]",
+   "component": "SCD_TYPE_2",
+   "scenario": "fault after staging",
+   "expected": "retry = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_target_write.py::test_task_failure_during_target_write[FULL_LOAD]",
+   "component": "FULL_LOAD",
+   "scenario": "task fails during the overwrite",
+   "expected": "atomic: nothing committed; retry = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_target_write.py::test_task_failure_during_target_write[APPEND_LOAD]",
+   "component": "APPEND_LOAD",
+   "scenario": "task fails during the append",
+   "expected": "no duplicates on retry",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_target_write.py::test_task_failure_during_target_write[INCREMENTAL_CDC]",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "task fails during the MERGE",
+   "expected": "retry = oracle",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_target_write.py::test_task_failure_during_target_write[SCD_TYPE_2]",
+   "component": "SCD_TYPE_2",
+   "scenario": "task fails during the MERGE",
+   "expected": "SCD2 history exact on retry",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_target_write.py::test_task_failure_while_creating_the_target[FULL_LOAD]",
+   "component": "FULL_LOAD",
+   "scenario": "initial create fails",
+   "expected": "no target registered; retry = snapshot",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_target_write.py::test_task_failure_while_creating_the_target[APPEND_LOAD]",
+   "component": "APPEND_LOAD",
+   "scenario": "initial create fails",
+   "expected": "retry = snapshot",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_target_write.py::test_task_failure_while_creating_the_target[INCREMENTAL_CDC]",
+   "component": "INCREMENTAL_CDC",
+   "scenario": "initial create fails",
+   "expected": "retry = snapshot",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/failure/test_qa_failure_target_write.py::test_task_failure_while_creating_the_target[SCD_TYPE_2]",
+   "component": "SCD_TYPE_2",
+   "scenario": "initial create fails",
+   "expected": "retry = snapshot",
+   "actual": "as expected",
+   "status": "passed"
+  }
+ ],
+ "defects": [
+  {
+   "id": "C05",
+   "title": "Target format 'Delta'/'DELTA' passes validation but step 8 compares the format case-sensitively",
+   "status": "reproduced",
+   "severity": "P1",
+   "component": "strategies step 8 (_enforce_partitioning, _optimize_table)",
+   "reproduction": "tests/qa/failure/test_qa_failure_format_case.py (5 failing tests)",
+   "root_cause": "Validation accepts the format case-insensitively, but step 8 checks format == 'delta' case-sensitively and raises a raw ValueError",
+   "data_integrity_impact": "Data and progress are committed before the error, so the data stays consistent. But every changed-source run fails, VACUUM never runs, and the Orchestrator aborts with HF-DISPATCH-002.",
+   "suggested_fix": "Normalise the format to lower case in the config model, or compare case-insensitively in step 8",
+   "test_ids": "test_qa_failure_format_case.py::*"
+  },
+  {
+   "id": "C45",
+   "title": "A step-8 maintenance failure after the commits is never retried; later runs report UNCHANGED success",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "LoadStrategy run lifecycle (unchanged short-circuit before step 8)",
+   "reproduction": "Make OPTIMIZE, VACUUM or partitioning fail after steps 6 and 7 commit, fix the cause, then re-run with the source unchanged. The re-run returns UNCHANGED and skips maintenance.",
+   "root_cause": "The progress property is recorded before maintenance runs, and an unchanged source makes the run return before step 8",
+   "data_integrity_impact": "Row data is not lost or duplicated. A fixed OPTIMIZE, a VACUUM that failed and corrected partitioning are never applied, and each run reports success.",
+   "suggested_fix": "Run maintenance on UNCHANGED runs too, or record maintenance-pending state and retry it",
+   "test_ids": "test_qa_failure_maintenance.py::test_failed_optimize_is_applied_once_the_command_is_fixed[*], ::test_failed_vacuum_runs_again_on_the_next_successful_run, ::test_partitioning_is_applied_once_the_partition_columns_are_fixed"
+  },
+  {
+   "id": "C46",
+   "title": "An unreadable snapshot at L is reported as a raw Spark error or SOURCE_UNREADABLE instead of CHANGE_FEED_UNAVAILABLE",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "change-set / source history checks",
+   "reproduction": "A RESTORE in L+1..V, then either one data file of snapshot L removed (raw Py4JJavaError FAILED_READ_FILE) or the commits up to L cleaned after a checkpoint (HF-LOAD-009)",
+   "root_cause": "The history check covers only missing commit versions. When the old snapshot itself cannot be read, the load is not routed to HF-LOAD-012.",
+   "data_integrity_impact": "Nothing is committed, so no data damage. The error is misreported and does not give the documented recovery.",
+   "suggested_fix": "Wrap reads of snapshot L and map file-not-found or time-travel failures to CHANGE_FEED_UNAVAILABLE",
+   "test_ids": "test_qa_failure_source_history.py::test_partly_vacuumed_old_snapshot_fails_with_change_feed_unavailable, ::test_old_snapshot_without_its_commit_log_fails_with_change_feed_unavailable"
+  },
+  {
+   "id": "C33",
+   "title": "Crash side: the LoadResult metrics of a re-run after a progress fault",
+   "status": "refuted",
+   "severity": "P3",
+   "component": "LoadResult / _last_commit",
+   "reproduction": "test_qa_failure_progress.py::test_rerun_after_progress_fault_reports_what_its_own_commit_did[*]",
+   "root_cause": "n/a: in Delta 4.5 a MERGE that changes nothing still writes its own commit, so the re-run's metrics are reported",
+   "data_integrity_impact": "None observed"
+  },
+  {
+   "id": "NEW-failure-1",
+   "title": "A failed log write is swallowed and the run still reports success",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "logging StorageFileHandler.emit",
+   "reproduction": "chattr +i on the project logs directory, then Orchestrator.run() returns success=True and no log file exists",
+   "root_cause": "emit passes write errors to logging.Handler.handleError, which only prints '--- Logging error ---' to stderr",
+   "data_integrity_impact": "The load data is correct, but the audit and run log is lost without any signal",
+   "suggested_fix": "Surface log write failures in the RunResult, or fail the run when the log sink cannot be written",
+   "test_ids": "test_qa_failure_orchestrator.py::test_run_with_an_unwritable_log_directory_is_not_reported_as_logged"
+  },
+  {
+   "id": "NEW-failure-2",
+   "title": "A step-8 partitioning failure escapes as a raw AnalysisException",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": "_enforce_partitioning",
+   "reproduction": "Add partition_columns [nme] (a typo) after the initial load, then load. The result is a raw AnalysisException, raised after the commits.",
+   "root_cause": "Unlike OPTIMIZE and VACUUM, partitioning is not wrapped in a DataFlowError",
+   "data_integrity_impact": "Data is committed and consistent. The failure has no error code and no feed context.",
+   "suggested_fix": "Wrap it in a HanduflowError subclass with feed/target context",
+   "test_ids": "test_qa_failure_maintenance.py::test_partitioning_failure_after_commit_is_reported_as_a_handuflow_error"
+  },
+  {
+   "id": "NEW-failure-3",
+   "title": "A parquet target carrying handuflow properties is reported as loaded (UNCHANGED, target_version -1)",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "target state checks",
+   "reproduction": "Recreate the CDC target as parquet with copied handuflow.* TBLPROPERTIES, leave the source unchanged, then load",
+   "root_cause": "The target format is not checked before the unchanged short-circuit",
+   "data_integrity_impact": "A non-Delta and possibly empty target is reported as up to date",
+   "suggested_fix": "Verify the target is Delta before evaluating the properties",
+   "test_ids": "test_qa_failure_table_parquet.py::test_parquet_target_carrying_handuflow_properties_is_not_reported_as_loaded"
+  },
+  {
+   "id": "NEW-failure-4",
+   "title": "A Spark failure inside a POST_LOAD check escapes Orchestrator.run as a raw PythonException",
+   "status": "reproduced",
+   "severity": "P2",
+   "component": "Orchestrator POST_LOAD checks",
+   "reproduction": "Inject a task failure into the null_check count",
+   "root_cause": "Check execution errors are not caught and mapped (HF-DATA-QUALITY-013 exists but is not used here)",
+   "data_integrity_impact": "The loads are committed. The caller gets no RunResult or stage information.",
+   "suggested_fix": "Catch execution errors and return RunResult(POST_LOAD_CHECKS) or raise a HanduflowError",
+   "test_ids": "test_qa_failure_orchestrator.py::test_post_load_check_that_cannot_execute_is_reported_as_a_handuflow_error"
+  }
+ ],
+ "untestable": [
+  {
+   "scenario": "Repeating the final complete folder run in this resumed session",
+   "reason": "The run takes about 32.5 minutes, longer than the 10-minute foreground limit, and background runs are forbidden. The reported counts come from the complete run that started at 08:43, after the last edit (08:32); ruff check and format were confirmed clean in this session.",
+   "alternative": "Run the command given in harness_problems from a terminal without a timeout limit"
+  },
+  {
+   "scenario": "Stopping the SparkSession inside the shared pytest session",
+   "reason": "It would destroy the shared session for every other test",
+   "alternative": "Covered in a child process with its own Spark and Derby: test_qa_failure_process_death_keyed.py::test_spark_session_stopped_during_the_load_fails_it_without_a_commit"
+  },
+  {
+   "scenario": "Atomicity across several tables",
+   "reason": "Not provided by design (ARCHITECTURE.md), so it is not claimed or tested; the tests only check that finished feeds are kept",
+   "alternative": "n/a"
+  }
+ ]
+}

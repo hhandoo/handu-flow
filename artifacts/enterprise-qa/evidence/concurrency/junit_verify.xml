@@ -1,0 +1,924 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="13" skipped="0" tests="19" time="357.675" timestamp="2026-12-23T13:04:13.316805+00:00" hostname="vm"><testcase classname="tests.qa.concurrency.test_qa_concurrency_dispatch" name="test_a_strategy_that_returns_no_load_result_does_not_count_as_a_successful_load" time="52.602"><failure message="AssertionError: the run reported success although A never loaded: Outcome(result=RunResult(run_id='f83a6694-d45d-4d6f-8869-52cf6fc38342', success=True, stage=&lt;RunStage.COMPLETED: 'COMPLETED'&gt;, reason=None), error=None, seconds=23.902829256000132, thread='MainThread')&#10;assert not True&#10;[+1 more line; full report in element text]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7ff93d2f6270&gt;, tag='64d6b25f0d', logger=&lt;Logger HFQA64d6b25f0d (WARNING)&gt;)
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-442/test_a_strategy_that_returns_n0')
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7ff93c0e90f0&gt;
+
+    def test_a_strategy_that_returns_no_load_result_does_not_count_as_a_successful_load(
+        world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -&gt; None:
+        """QA-DEFECT C53.
+    
+        docs/API_REFERENCE.md lower-level API: "Strategy(load_manifest, context).execute()
+        -&gt; LoadResult loads one feed"; docs/ARCHITECTURE.md "Load strategies": "6. Return a
+        LoadResult with row counts, versions and the load mode"; "Extension points": load
+        types are registered in STRATEGIES. CONFIGURATION.md depends_on: "feeds that must
+        finish before this feed loads".
+    
+        A strategy (here a registered FULL_LOAD strategy with a bug) returns None for feed A
+        without loading anything. Correct behaviour: the dispatcher cannot know the load
+        happened, so A is not a success: the run fails (HF-DISPATCH-002 or a failed
+        RunResult) and B, which depends on A, does not run. Today the dispatcher logs a
+        WARNING, counts A as successful, runs B and the run ends COMPLETED.
+        """
+    
+        class BrokenFullLoad(FullLoadStrategy):
+            def execute(self) -&gt; LoadResult:  # type: ignore[override]
+                if feed_of(self) == "A":
+                    return None  # type: ignore[return-value]
+                return super().execute()
+    
+        monkeypatch.setitem(STRATEGIES, "FULL_LOAD", BrokenFullLoad)
+        rng = random.Random(53)
+        Source(world, "s1", rng).create()
+        Source(world, "s2", rng).create()
+        s, t = world.source_db, world.target_db
+        project = Project(tmp_path / "c53", staging_db=world.staging_db)
+        project.add_feed(
+            "a.yml", feed_yaml("A", "FULL_LOAD", (s, "s1"), (t, "t_a"), checks=_pre_load_check("A"))
+        )
+        project.add_feed("b.yml", feed_yaml("B", "FULL_LOAD", (s, "s2"), (t, "t_b"), depends_on=["A"]))
+        outcome = run_project(world.spark, project)
+        text = read_logs(project)
+        record_evidence(
+            "dispatch_non_load_result",
+            {
+                "result": repr(outcome.result),
+                "error": repr(outcome.error),
+                "t_a_exists": table_exists(world.spark, world.tgt("t_a")),
+                "t_b_exists": table_exists(world.spark, world.tgt("t_b")),
+                "warning_lines": [x for x in text.splitlines() if "not a LoadResult" in x],
+            },
+        )
+        assert not table_exists(world.spark, world.tgt("t_a"))  # A really loaded nothing
+&gt;       assert not outcome.success, f"the run reported success although A never loaded: {outcome}"
+E       AssertionError: the run reported success although A never loaded: Outcome(result=RunResult(run_id='f83a6694-d45d-4d6f-8869-52cf6fc38342', success=True, stage=&lt;RunStage.COMPLETED: 'COMPLETED'&gt;, reason=None), error=None, seconds=23.902829256000132, thread='MainThread')
+E       assert not True
+E        +  where True = Outcome(result=RunResult(run_id='f83a6694-d45d-4d6f-8869-52cf6fc38342', success=True, stage=&lt;RunStage.COMPLETED: 'COMPLETED'&gt;, reason=None), error=None, seconds=23.902829256000132, thread='MainThread').success
+
+tests/qa/concurrency/test_qa_concurrency_dispatch.py:114: AssertionError</failure></testcase><testcase classname="tests.qa.concurrency.test_qa_concurrency_dispatch" name="test_parallel_feeds_run_with_the_callers_spark_local_properties" time="30.631"><failure message="AssertionError: feeds that ran without the caller's Spark local properties: {'P1': {'spark.scheduler.pool': None, 'spark.jobGroup.id': None, 'hfqa.caller': None}, 'P2': {'spark.scheduler.pool': None, 'spark.jobGroup.id': None, 'hfqa.caller': None}}&#10;assert not {'P1': {'spark.scheduler.pool': None, 'spark.jobGroup.id': None, 'hfqa.caller': None}, 'P2': {'spark.scheduler.pool': None, 'spark.jobGroup.id': None, 'hfqa.caller': None}}">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7ff93d2f6270&gt;, tag='f4fbe4db0e', logger=&lt;Logger HFQAf4fbe4db0e (WARNING)&gt;)
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-442/test_parallel_feeds_run_with_t0')
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7ff93d8a3bb0&gt;
+
+    def test_parallel_feeds_run_with_the_callers_spark_local_properties(
+        world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -&gt; None:
+        """QA-DEFECT C54.
+    
+        docs/ARCHITECTURE.md: "Feeds in the same wave share one SparkSession and run in
+        parallel threads"; handu-flow "runs inside your Spark driver process and uses the
+        SparkSession you pass in". Invariant, not stated in docs: every feed's Spark jobs
+        run with the caller's thread-local Spark properties (scheduler pool, job group used
+        to cancel a notebook cell or a job, job description), whether its wave is parallel
+        or not. PySpark only carries them into a new thread through
+        pyspark.InheritableThread / inheritable_thread_target.
+    
+        The caller sets spark.scheduler.pool, a job group and a custom property, then runs a
+        project with two independent feeds (one parallel wave) and a dependent feed (a
+        one-feed wave). Each feed records what it sees in its own thread.
+        """
+    
+        spark = world.spark
+        sc = spark.sparkContext
+        rng = random.Random(54)
+        for name in ("s1", "s2"):
+            Source(world, name, rng).create()
+        s, t = world.source_db, world.target_db
+        project = Project(tmp_path / "c54", staging_db=world.staging_db)
+        project.add_feed("p1.yml", feed_yaml("P1", "FULL_LOAD", (s, "s1"), (t, "t_p1")))
+        project.add_feed("p2.yml", feed_yaml("P2", "FULL_LOAD", (s, "s2"), (t, "t_p2")))
+        project.add_feed("q.yml", feed_yaml("Q", "FULL_LOAD", (s, "s1"), (t, "t_q"), depends_on=["P1"]))
+        keys = ("spark.scheduler.pool", "spark.jobGroup.id", "hfqa.caller")
+        seen: dict[str, dict[str, str | None]] = {}
+    
+        def look(feed: str, _strategy: object, _args: tuple) -&gt; None:
+            seen[feed] = {
+                "thread": threading.current_thread().name,
+                **{key: sc.getLocalProperty(key) for key in keys},
+            }
+    
+        wrap_method(monkeypatch, FullLoadStrategy, "execute", before=look)
+        sc.setLocalProperty("spark.scheduler.pool", "hfqa_pool")
+        sc.setJobGroup("hfqa-group", "QA caller job group")
+        sc.setLocalProperty("hfqa.caller", "test thread")
+        try:
+            outcome = run_project(spark, project)
+        finally:
+            for key in (*keys, "spark.job.description", "spark.job.interruptOnCancel"):
+                sc.setLocalProperty(key, None)  # type: ignore[arg-type]
+        assert outcome.success, (outcome.result, repr(outcome.error))
+        record_evidence("dispatch_local_properties", {"seen": seen})
+        expected = {"spark.scheduler.pool": "hfqa_pool", "spark.jobGroup.id": "hfqa-group"}
+        expected["hfqa.caller"] = "test thread"
+        assert seen["Q"]["thread"] == "MainThread" and seen["P1"]["thread"] != seen["P2"]["thread"]
+        lost = {
+            feed: {k: v for k, v in values.items() if k in expected and v != expected[k]}
+            for feed, values in seen.items()
+        }
+        lost = {feed: values for feed, values in lost.items() if values}
+&gt;       assert not lost, f"feeds that ran without the caller's Spark local properties: {lost}"
+E       AssertionError: feeds that ran without the caller's Spark local properties: {'P1': {'spark.scheduler.pool': None, 'spark.jobGroup.id': None, 'hfqa.caller': None}, 'P2': {'spark.scheduler.pool': None, 'spark.jobGroup.id': None, 'hfqa.caller': None}}
+E       assert not {'P1': {'spark.scheduler.pool': None, 'spark.jobGroup.id': None, 'hfqa.caller': None}, 'P2': {'spark.scheduler.pool': None, 'spark.jobGroup.id': None, 'hfqa.caller': None}}
+
+tests/qa/concurrency/test_qa_concurrency_dispatch.py:177: AssertionError</failure></testcase><testcase classname="tests.qa.concurrency.test_qa_concurrency_dispatch" name="test_a_feed_reading_another_feeds_target_without_depends_on_is_ordered_or_flagged" time="38.300"><failure message="AssertionError: B silently loaded the previous run's copy of A's target in a successful run (no depends_on, no warning, same wave as A): [{'order': 'A then B', 'success': True, 'error': 'None', 'source_version': 1, 't_b_equals_source_at_v': True, 'one_parallel_wave': True}, {'order': 'B then A', 'success': True, 'error': 'None', 'source_version': 6, 't_b_equals_source_at_v': False, 'one_parallel_wave': True}]&#10;assert (False or [])">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7ff93d2f6270&gt;, tag='31aa76c866', logger=&lt;Logger HFQA31aa76c866 (WARNING)&gt;)
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-442/test_a_feed_reading_another_fe0')
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7ff9366a6f90&gt;
+
+    def test_a_feed_reading_another_feeds_target_without_depends_on_is_ordered_or_flagged(
+        world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -&gt; None:
+        """QA-DEFECT C55.
+    
+        docs/CONFIGURATION.md: "depends_on | no | List of unique_identifiers that must finish
+        before this feed loads"; docs/ARCHITECTURE.md "5. Plan: LoadPlanner orders feeds by
+        depends_on into waves"; "Validated before anything runs" (README). The docs do not
+        say that a feed reading another feed's target must declare depends_on.
+    
+        B (FULL_LOAD) reads A's target and does not declare depends_on. Both are planned
+        into wave 0 and run in parallel, so what B loads depends on thread timing. Run 1 is
+        forced A-then-B (B gets this run's data), run 2 is forced B-then-A (B gets the
+        previous run's data) - both runs report success with no warning.
+    
+        Invariant, not stated in docs: a successful run gives a deterministic result, so
+        either validation rejects or warns about the undeclared dependency, or the planner
+        orders B after A and B holds A's output of this run. Asserted on run 2.
+        """
+    
+        spark = world.spark
+        source = Source(world, "s", random.Random(55)).create()
+        s, t = world.source_db, world.target_db
+        project = Project(tmp_path / "c55", staging_db=world.staging_db)
+        project.add_feed("a.yml", feed_yaml("A", "FULL_LOAD", (s, "s"), (t, "t_a")))
+        project.add_feed(
+            "b.yml", feed_yaml("B", "FULL_LOAD", (t, "t_a"), (t, "t_b"), enforce_schema=BUSINESS_SCHEMA)
+        )
+        order: dict = {}
+    
+        def before(feed: str, _strategy: object, _args: tuple) -&gt; None:
+            first, second = order["first"], order["second"]
+            if feed == second:
+                wait(order["done"], f"{first} to finish")
+    
+        def after(feed: str, _strategy: object, _result: object) -&gt; None:
+            if feed == order["first"]:
+                order["done"].set()
+    
+        wrap_method(monkeypatch, FullLoadStrategy, "execute", before=before, after=after)
+        runs = []
+        for first, second in (("A", "B"), ("B", "A")):
+            if runs:
+                source.mutate()
+            order.update(first=first, second=second, done=threading.Event())
+            v = source.version()
+            outcome = run_project(spark, project)
+            text = read_logs(project)
+            runs.append(
+                {
+                    "order": f"{first} then {second}",
+                    "success": outcome.success,
+                    "error": repr(outcome.error),
+                    "source_version": v,
+                    "t_b_equals_source_at_v": sorted(
+                        (r["id"], r["amount"]) for r in table_rows(spark, f"{t}.t_b")
+                    )
+                    == sorted((r["id"], r["amount"]) for r in snapshot(spark, source.table, v)),
+                    "one_parallel_wave": "[wave 0]  (2 feeds, parallel)  roots" in text,
+                }
+            )
+            assert outcome.success, (runs[-1], outcome.result)
+        record_evidence("dispatch_undeclared_dependency", {"runs": runs})
+        assert runs[0]["one_parallel_wave"] and runs[0]["t_b_equals_source_at_v"]
+        warned = [
+            line
+            for line in read_logs(project).splitlines()
+            if (" - WARNING - " in line or " - ERROR - " in line) and "depends_on" in line
+        ]
+        fresh = runs[1]["t_b_equals_source_at_v"]
+&gt;       assert fresh or warned, (
+            "B silently loaded the previous run's copy of A's target in a successful run "
+            f"(no depends_on, no warning, same wave as A): {runs}"
+        )
+E       AssertionError: B silently loaded the previous run's copy of A's target in a successful run (no depends_on, no warning, same wave as A): [{'order': 'A then B', 'success': True, 'error': 'None', 'source_version': 1, 't_b_equals_source_at_v': True, 'one_parallel_wave': True}, {'order': 'B then A', 'success': True, 'error': 'None', 'source_version': 6, 't_b_equals_source_at_v': False, 'one_parallel_wave': True}]
+E       assert (False or [])
+
+tests/qa/concurrency/test_qa_concurrency_dispatch.py:253: AssertionError</failure></testcase><testcase classname="tests.qa.concurrency.test_qa_concurrency_dispatch" name="test_two_different_targets_never_share_a_staging_table_name" time="0.008"><failure message="AssertionError: `sales`.`x_e687b93b__b` and `sales_1cb3dfbf__x`.`b` both stage in `stg`.`t_sales_1cb3dfbf__x_e687b93b__b_s`&#10;assert '`stg`.`t_sales_1cb3dfbf__x_e687b93b__b_s`' != '`stg`.`t_sales_1cb3dfbf__x_e687b93b__b_s`'">def test_two_different_targets_never_share_a_staging_table_name() -&gt; None:
+        """QA-DEFECT C56.
+    
+        docs/load-types.md step 5: "The staging table (one per target, named by the staging
+        layer settings) is dropped and rewritten with this load's change set". docs/
+        CONFIGURATION.md [STAGING_LAYER]: the name is "&lt;table_prefix&gt;&lt;target namespace&gt;_
+        &lt;hash&gt;__&lt;target name&gt;&lt;table_suffix&gt;". Validation only requires targets to differ.
+    
+        Two different targets - namespace "sales", table "x_&lt;h2&gt;__b" and namespace
+        "sales_&lt;h1&gt;__x", table "b" - are built so that the "__" separator makes their staging
+        names equal. Correct behaviour: different targets get different staging tables.
+        """
+    
+        staging = StagingLayerConfiguration(None, ("stg",), "t_", "_s", "delta")
+        (ns_a, name_a), (ns_b, name_b) = _colliding_targets("sales")
+        a = Address(None, (ns_a,), name_a, "delta")
+        b = Address(None, (ns_b,), name_b, "delta")
+        assert a.table_identifier != b.table_identifier
+        id_a = staging.get_table_identifier(a.namespace_str, a.name)
+        id_b = staging.get_table_identifier(b.namespace_str, b.name)
+        record_evidence(
+            "staging_collision_names",
+            {
+                "target_a": a.table_identifier,
+                "target_b": b.table_identifier,
+                "staging_a": id_a,
+                "staging_b": id_b,
+            },
+        )
+&gt;       assert id_a != id_b, f"{a.table_identifier} and {b.table_identifier} both stage in {id_a}"
+E       AssertionError: `sales`.`x_e687b93b__b` and `sales_1cb3dfbf__x`.`b` both stage in `stg`.`t_sales_1cb3dfbf__x_e687b93b__b_s`
+E       assert '`stg`.`t_sales_1cb3dfbf__x_e687b93b__b_s`' != '`stg`.`t_sales_1cb3dfbf__x_e687b93b__b_s`'
+
+tests/qa/concurrency/test_qa_concurrency_dispatch.py:309: AssertionError</failure></testcase><testcase classname="tests.qa.concurrency.test_qa_concurrency_dispatch" name="test_colliding_staging_names_do_not_load_one_feeds_rows_into_another_target" time="17.217"><failure message="AssertionError: X target rows differ on columns ['id', 'name', 'amount']:&#10;  expected 5 rows, got 4&#10;  missing from actual (5): [((3, 'x3', 3), 1), ((4, 'x4', 4), 1), ((5, 'x5', 5), 1), ((1, 'x1', 1), 1), ((2, 'x2', 2), 1)]&#10;  unexpected in actual (4): [((100, 'y100', 1000), 1), ((101, 'y101', 1010), 1), ((102, 'y102', 1020), 1), ((103, 'y103', 1030), 1)]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7ff93d2f6270&gt;, tag='b6cd61150a', logger=&lt;Logger HFQAb6cd61150a (WARNING)&gt;)
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-442/test_colliding_staging_names_d0')
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7ff93655fac0&gt;
+
+    def test_colliding_staging_names_do_not_load_one_feeds_rows_into_another_target(
+        world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -&gt; None:
+        """QA-DEFECT C56 (data impact).
+    
+        Same documents as above, plus docs/load-types.md "FULL_LOAD": "An exact copy of the
+        source" and "6. Load the target from staging, and only from staging".
+    
+        Feeds X and Y (FULL_LOAD, same schema, different sources and different targets whose
+        staging names collide, see above) pass validation and run in one parallel wave.
+        Interleaving (Events in LoadStrategy._write_staging): X writes its staging table;
+        Y drops and rewrites "its" staging table - the same one - and waits; X loads its
+        target from staging. Correct behaviour: the run succeeds and X's target equals X's
+        source, Y's target equals Y's source.
+        """
+    
+        spark = world.spark
+        (ns_x, name_x), (ns_y, name_y) = _colliding_targets(world.target_db)
+        world.create_source(SCHEMA, [(i, f"x{i}", i) for i in range(1, 6)], name="sx")
+        world.create_source(SCHEMA, [(i, f"y{i}", i * 10) for i in range(100, 104)], name="sy")
+        project = Project(tmp_path / "c56", staging_db=world.staging_db)
+        project.add_feed("x.yml", feed_yaml("X", "FULL_LOAD", (world.source_db, "sx"), (ns_x, name_x)))
+        project.add_feed("y.yml", feed_yaml("Y", "FULL_LOAD", (world.source_db, "sy"), (ns_y, name_y)))
+        x_staged, y_staged, x_done = threading.Event(), threading.Event(), threading.Event()
+        original_write = LoadStrategy._write_staging
+    
+        def write_staging(self, frame):  # noqa: ANN001, ANN202 - strategy method
+            if feed_of(self) == "X":
+                staged = original_write(self, frame)
+                x_staged.set()
+                wait(y_staged, "Y's staging write")
+                return staged
+            wait(x_staged, "X's staging write")
+            staged = original_write(self, frame)
+            y_staged.set()
+            wait(x_done, "X's load")
+            return staged
+    
+        def x_finished(feed: str, _strategy: object, _result: object) -&gt; None:
+            if feed == "X":
+                x_done.set()
+    
+        monkeypatch.setattr(LoadStrategy, "_write_staging", write_staging)
+        wrap_method(monkeypatch, FullLoadStrategy, "execute", after=x_finished)
+        target_x, target_y = f"{ns_x}.{name_x}", f"{ns_y}.{name_y}"
+        try:
+            outcome = run_project(spark, project)
+            x_done.set()
+            staging_tables = [
+                r["tableName"] for r in spark.sql(f"SHOW TABLES IN {world.staging_db}").collect()
+            ]
+            x_rows = table_rows(spark, target_x) if table_exists(spark, target_x) else []
+            record_evidence(
+                "staging_collision_data",
+                {
+                    "targets": [target_x, target_y],
+                    "staging_tables": staging_tables,
+                    "outcome": {"success": outcome.success, "error": repr(outcome.error)},
+                    "x_target_names": sorted({r["name"] for r in x_rows}),
+                    "x_target_source_version": table_property(
+                        spark, target_x, "handuflow.sourceVersion"
+                    )
+                    if x_rows
+                    else None,
+                },
+            )
+            assert outcome.success, repr(outcome.error)
+&gt;           assert_same_rows(snapshot(spark, world.src("sx")), x_rows, COLUMNS, label="X target")
+
+tests/qa/concurrency/test_qa_concurrency_dispatch.py:379: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+expected = [{'id': 3, 'name': 'x3', 'amount': 3}, {'id': 4, 'name': 'x4', 'amount': 4}, {'id': 5, 'name': 'x5', 'amount': 5}, {'id': 1, 'name': 'x1', 'amount': 1}, {'id': 2, 'name': 'x2', 'amount': 2}]
+actual = [{'id': 100, 'name': 'y100', 'amount': 1000, '__x_run_id': 'd3339d9c-f326-4361-bb9f-5010a37fbba5', ...}, {'id': 101, '...37fbba5', ...}, {'id': 103, 'name': 'y103', 'amount': 1030, '__x_run_id': 'd3339d9c-f326-4361-bb9f-5010a37fbba5', ...}]
+columns = ('id', 'name', 'amount'), label = 'X target'
+
+    def assert_same_rows(
+        expected: Iterable[dict[str, Any]],
+        actual: Iterable[dict[str, Any]],
+        columns: Sequence[str],
+        *,
+        label: str = "",
+    ) -&gt; None:
+        """Multiset equality of rows on ``columns``, with a readable diff on failure."""
+        expected_counter = Counter(row_key(row, columns) for row in expected)
+        actual_counter = Counter(row_key(row, columns) for row in actual)
+        if expected_counter == actual_counter:
+            return
+        missing = expected_counter - actual_counter
+        unexpected = actual_counter - expected_counter
+&gt;       raise AssertionError(
+            f"{label} rows differ on columns {list(columns)}:\n"
+            f"  expected {sum(expected_counter.values())} rows, got {sum(actual_counter.values())}\n"
+            f"  missing from actual ({sum(missing.values())}): {list(missing.items())[:10]}\n"
+            f"  unexpected in actual ({sum(unexpected.values())}): {list(unexpected.items())[:10]}"
+        )
+E       AssertionError: X target rows differ on columns ['id', 'name', 'amount']:
+E         expected 5 rows, got 4
+E         missing from actual (5): [((3, 'x3', 3), 1), ((4, 'x4', 4), 1), ((5, 'x5', 5), 1), ((1, 'x1', 1), 1), ((2, 'x2', 2), 1)]
+E         unexpected in actual (4): [((100, 'y100', 1000), 1), ((101, 'y101', 1010), 1), ((102, 'y102', 1020), 1), ((103, 'y103', 1030), 1)]
+
+tests/qa/hf_qa_helpers.py:88: AssertionError</failure></testcase><testcase classname="tests.qa.concurrency.test_qa_concurrency_dispatch" name="test_per_feed_load_results_are_reachable_only_through_the_lower_level_api" time="12.704" /><testcase classname="tests.qa.concurrency.test_qa_concurrency_dispatch" name="test_post_load_checks_run_after_all_waves_so_a_dependent_feed_copies_bad_rows" time="12.576" /><testcase classname="tests.qa.concurrency.test_qa_concurrency_dispatch" name="test_load_execution_error_is_the_documented_dataflow_error" time="0.004" /><testcase classname="tests.qa.concurrency.test_qa_concurrency_logging" name="test_two_concurrent_runs_with_one_system_name_keep_their_own_run_logs" time="11.540"><failure message="AssertionError: run A's feed result is missing from run A's log&#10;assert 'Feed succeeded: fa' in '2026-12-23 13:06:58,672 - HFQAshared1053984686 - INFO - Welcome to handu-flow [v1.0.1]: Framework for Lakehouse Workf...atching wave 0 with 1 feed(s)...\n2026-12-23 13:06:58,703 - HFQAshared1053984686 - INFO - [Wave 0] Starting feed: fa\n'">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7ff93d2f6270&gt;, tag='c1ff705cab', logger=&lt;Logger HFQAc1ff705cab (WARNING)&gt;)
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-442/test_two_concurrent_runs_with_0')
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7ff9363b0490&gt;
+
+    def test_two_concurrent_runs_with_one_system_name_keep_their_own_run_logs(
+        world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -&gt; None:
+        """QA-DEFECT C11.
+    
+        Documented: "standard (one file per run)"; "Each run logs to ...&lt;log_file_name&gt;_
+        &lt;run_id&gt;.log". Two projects that happen to share a system_name (copies of one
+        template, the example project's HanduFLOW) run at the same time in one driver, for
+        example from a notebook thread pool over projects.
+    
+        Interleaving: run A is inside its feed's load when run B configures (B's
+        SystemConfigurator replaces the handlers of the process-wide logger named after the
+        shared system_name). Correct behaviour: A's remaining lines (its feed result, its
+        post-load checks, its closing line) are in A's run log, and B's run log has no line
+        of A's feed. Both loads themselves stay correct (checked against the oracle).
+        """
+    
+        spark = world.spark
+        rng = random.Random(11)
+        a_source = Source(world, "sa", rng).create()
+        b_source = Source(world, "sb", rng).create()
+        shared = f"HFQAshared{unique_tag()}"
+        project_a = _project(world, tmp_path / "a", "fa", "sa", shared)
+        project_b = _project(world, tmp_path / "b", "fb", "sb", shared)
+        project_a.write()
+        project_b.write()
+    
+        a_loading = threading.Event()
+        b_configured = threading.Event()
+    
+        def hold_a(feed: str, _strategy: object, _args: tuple) -&gt; None:
+            if feed == "fa":
+                a_loading.set()
+                wait(b_configured, "run B's configure")
+    
+        def configured(_self: object, *args: object, **kwargs: object) -&gt; object:
+            result = original_configure(_self, *args, **kwargs)
+            if threading.current_thread().name == "RB":
+                b_configured.set()
+            return result
+    
+        original_configure = SystemConfigurator.configure
+        wrap_method(monkeypatch, FullLoadStrategy, "execute", before=hold_a)
+        monkeypatch.setattr(SystemConfigurator, "configure", configured)
+    
+        def run_b():
+            wait(a_loading, "run A's load")
+            return run_project(spark, project_b, close=False, write=False)
+    
+        outcomes = run_in_threads(
+            [("RA", lambda: run_project(spark, project_a, close=False, write=False)), ("RB", run_b)]
+        )
+        close_logger(shared)
+        assert outcomes["RA"].success and outcomes["RB"].success, outcomes
+        check_copy_target(
+            spark, world.tgt("t_fa"), a_source.table, a_source.version(), COLUMNS, "FULL_LOAD"
+        )
+        check_copy_target(
+            spark, world.tgt("t_fb"), b_source.table, b_source.version(), COLUMNS, "FULL_LOAD"
+        )
+    
+        log_a = _run_log(project_a, outcomes["RA"].result.run_id)
+        log_b = _run_log(project_b, outcomes["RB"].result.run_id)
+        a_lines_in_b = [line for line in log_b.splitlines() if "fa" in re.split(r"[\s:\[\]]+", line)]
+        a_lines_in_b += [line for line in log_b.splitlines() if "fa_post_rows" in line]
+        record_evidence(
+            "logging_shared_system_name",
+            {
+                "run_a_log_lines": len(log_a.splitlines()),
+                "run_a_log_last_line": log_a.splitlines()[-1] if log_a else None,
+                "run_a_lines_found_in_run_b_log": a_lines_in_b,
+            },
+        )
+&gt;       assert "Feed succeeded: fa" in log_a, "run A's feed result is missing from run A's log"
+E       AssertionError: run A's feed result is missing from run A's log
+E       assert 'Feed succeeded: fa' in '2026-12-23 13:06:58,672 - HFQAshared1053984686 - INFO - Welcome to handu-flow [v1.0.1]: Framework for Lakehouse Workf...atching wave 0 with 1 feed(s)...\n2026-12-23 13:06:58,703 - HFQAshared1053984686 - INFO - [Wave 0] Starting feed: fa\n'
+
+tests/qa/concurrency/test_qa_concurrency_logging.py:135: AssertionError</failure></testcase><testcase classname="tests.qa.concurrency.test_qa_concurrency_logging" name="test_system_name_root_does_not_take_over_the_host_applications_root_logger" time="0.019"><failure message="AssertionError: the host's root handler was removed: ['StorageFileHandler', 'StreamHandler']&#10;assert &lt;Sentinel (NOTSET)&gt; in [&lt;StorageFileHandler (NOTSET)&gt;, &lt;StreamHandler &lt;_io.FileIO name=6 mode='rb+' closefd=True&gt; (NOTSET)&gt;]&#10; +  where [&lt;StorageFileHandler (NOTSET)&gt;, &lt;StreamHandler &lt;_io.FileIO name=6 mode='rb+' closefd=True&gt; (NOTSET)&gt;] = &lt;RootLogger root (INFO)&gt;.handlers">tmp_path = PosixPath('/tmp/pytest-of-root/pytest-442/test_system_name_root_does_not0')
+
+    def test_system_name_root_does_not_take_over_the_host_applications_root_logger(
+        tmp_path: Path,
+    ) -&gt; None:
+        """QA-DEFECT C11.
+    
+        docs/CONFIGURATION.md: system_name is "Letters and digits only (^[A-Za-z0-9]+$). Also
+        the logger name." "root" matches the rule, and logging.getLogger("root") is the root
+        logger. Invariant, not stated in docs: configuring handu-flow only configures its own
+        logger. The host application's root handlers stay in place, and records of other
+        libraries (which propagate to the root logger) do not go into the handu-flow run log.
+        """
+    
+        project = Project(tmp_path / "rootproj", staging_db="qa_unused", system_name="root")
+        project.write()
+        seen: list[str] = []
+    
+        class Sentinel(logging.Handler):
+            def emit(self, record: logging.LogRecord) -&gt; None:
+                seen.append(record.getMessage())
+    
+        sentinel = Sentinel()
+        root = logging.getLogger()
+        root.addHandler(sentinel)
+        configurator = SystemConfigurator(str(project.root), None)  # type: ignore[arg-type]
+        configurator.configure()
+        logging.getLogger("hfqa.host.library").warning("host application line")
+        handlers_after = [type(h).__name__ for h in root.handlers]
+        run_log = "\n".join(read_text(p) for p in log_files(project))
+        record_evidence(
+            "logging_root_system_name",
+            {
+                "root_handlers_after_configure": handlers_after,
+                "sentinel_saw_host_line": "host application line" in seen,
+                "host_line_in_run_log": "host application line" in run_log,
+            },
+        )
+&gt;       assert sentinel in root.handlers, f"the host's root handler was removed: {handlers_after}"
+E       AssertionError: the host's root handler was removed: ['StorageFileHandler', 'StreamHandler']
+E       assert &lt;Sentinel (NOTSET)&gt; in [&lt;StorageFileHandler (NOTSET)&gt;, &lt;StreamHandler &lt;_io.FileIO name=6 mode='rb+' closefd=True&gt; (NOTSET)&gt;]
+E        +  where [&lt;StorageFileHandler (NOTSET)&gt;, &lt;StreamHandler &lt;_io.FileIO name=6 mode='rb+' closefd=True&gt; (NOTSET)&gt;] = &lt;RootLogger root (INFO)&gt;.handlers
+
+tests/qa/concurrency/test_qa_concurrency_logging.py:176: AssertionError</failure></testcase><testcase classname="tests.qa.concurrency.test_qa_concurrency_logging" name="test_ten_repeated_runs_leak_no_handlers_descriptors_or_threads" time="30.181" /><testcase classname="tests.qa.concurrency.test_qa_concurrency_logging" name="test_log_handler_io_grows_linearly_with_the_number_of_records[standard]" time="0.911"><failure message="AssertionError: standard: logging 200 records wrote 2030100 bytes for a 20200-byte file (100.5x): {200: {'bytes_written': 2030100, 'bytes_read': 2009900, 'final_size': 20200, 'written_per_final_byte': 100.5, 'microseconds_per_record': 777.2}, 800: {'bytes_written': 32360400, 'bytes_read': 32279600, 'final_size': 80800, 'written_per_final_byte': 400.5, 'microseconds_per_record': 941.2}}&#10;assert 100.5 &lt;= 3">tmp_path = PosixPath('/tmp/pytest-of-root/pytest-442/test_log_handler_io_grows_line0')
+handler_type = 'standard'
+
+    @pytest.mark.parametrize("handler_type", ["standard", "rotating"])
+    def test_log_handler_io_grows_linearly_with_the_number_of_records(
+        tmp_path: Path, handler_type: str
+    ) -&gt; None:
+        """QA-DEFECT C58.
+    
+        Invariant, not stated in docs: the I/O a log handler causes is proportional to what
+        it logs. Writing n records of ~100 bytes must cost O(n) bytes, i.e. total bytes
+        written / final file size stays a small constant. Measured exactly with a counting
+        storage provider (no timing assertion); the wall time per record is recorded as
+        evidence. Today every record re-reads and rewrites the whole file, so the ratio is
+        about n/2: a run's last records cost as much I/O as the whole log so far, while
+        every feed thread waits on the handler's lock.
+        """
+    
+        provider = CountingProvider()
+        results = {}
+        for n in (200, 800):
+            directory = StoragePath(str(tmp_path / f"logs_{n}"))
+            if handler_type == "standard":
+                handler: logging.Handler = StorageFileHandler(directory, "cost", f"run{n}", provider)
+            else:
+                handler = StorageRotatingFileHandler(
+                    StoragePath(f"{directory.uri}/cost.log"), provider, 1048576, 5
+                )
+            handler.setFormatter(logging.Formatter("%(message)s"))
+            provider.reset()
+            started = time.perf_counter()
+            for i in range(n):
+                handler.emit(record(f"{i:06d} " + "x" * 93))
+            seconds = time.perf_counter() - started
+            size = sum(p.stat().st_size for p in Path(directory.uri).rglob("*") if p.is_file())
+            assert size == n * 101
+            results[n] = {
+                "bytes_written": provider.written,
+                "bytes_read": provider.read_bytes,
+                "final_size": size,
+                "written_per_final_byte": round(provider.written / size, 1),
+                "microseconds_per_record": round(seconds / n * 1e6, 1),
+            }
+            handler.close()
+        record_evidence("logging_io_growth", {"handler": handler_type, "results": results})
+        for n, result in results.items():
+&gt;           assert result["written_per_final_byte"] &lt;= 3, (
+                f"{handler_type}: logging {n} records wrote {result['bytes_written']} bytes for a "
+                f"{result['final_size']}-byte file ({result['written_per_final_byte']}x): {results}"
+            )
+E           AssertionError: standard: logging 200 records wrote 2030100 bytes for a 20200-byte file (100.5x): {200: {'bytes_written': 2030100, 'bytes_read': 2009900, 'final_size': 20200, 'written_per_final_byte': 100.5, 'microseconds_per_record': 777.2}, 800: {'bytes_written': 32360400, 'bytes_read': 32279600, 'final_size': 80800, 'written_per_final_byte': 400.5, 'microseconds_per_record': 941.2}}
+E           assert 100.5 &lt;= 3
+
+tests/qa/concurrency/test_qa_concurrency_logging.py:287: AssertionError</failure></testcase><testcase classname="tests.qa.concurrency.test_qa_concurrency_logging" name="test_log_handler_io_grows_linearly_with_the_number_of_records[rotating]" time="0.488"><failure message="AssertionError: rotating: logging 200 records wrote 2030100 bytes for a 20200-byte file (100.5x): {200: {'bytes_written': 2030100, 'bytes_read': 2009900, 'final_size': 20200, 'written_per_final_byte': 100.5, 'microseconds_per_record': 529.4}, 800: {'bytes_written': 32360400, 'bytes_read': 32279600, 'final_size': 80800, 'written_per_final_byte': 400.5, 'microseconds_per_record': 474.5}}&#10;assert 100.5 &lt;= 3">tmp_path = PosixPath('/tmp/pytest-of-root/pytest-442/test_log_handler_io_grows_line1')
+handler_type = 'rotating'
+
+    @pytest.mark.parametrize("handler_type", ["standard", "rotating"])
+    def test_log_handler_io_grows_linearly_with_the_number_of_records(
+        tmp_path: Path, handler_type: str
+    ) -&gt; None:
+        """QA-DEFECT C58.
+    
+        Invariant, not stated in docs: the I/O a log handler causes is proportional to what
+        it logs. Writing n records of ~100 bytes must cost O(n) bytes, i.e. total bytes
+        written / final file size stays a small constant. Measured exactly with a counting
+        storage provider (no timing assertion); the wall time per record is recorded as
+        evidence. Today every record re-reads and rewrites the whole file, so the ratio is
+        about n/2: a run's last records cost as much I/O as the whole log so far, while
+        every feed thread waits on the handler's lock.
+        """
+    
+        provider = CountingProvider()
+        results = {}
+        for n in (200, 800):
+            directory = StoragePath(str(tmp_path / f"logs_{n}"))
+            if handler_type == "standard":
+                handler: logging.Handler = StorageFileHandler(directory, "cost", f"run{n}", provider)
+            else:
+                handler = StorageRotatingFileHandler(
+                    StoragePath(f"{directory.uri}/cost.log"), provider, 1048576, 5
+                )
+            handler.setFormatter(logging.Formatter("%(message)s"))
+            provider.reset()
+            started = time.perf_counter()
+            for i in range(n):
+                handler.emit(record(f"{i:06d} " + "x" * 93))
+            seconds = time.perf_counter() - started
+            size = sum(p.stat().st_size for p in Path(directory.uri).rglob("*") if p.is_file())
+            assert size == n * 101
+            results[n] = {
+                "bytes_written": provider.written,
+                "bytes_read": provider.read_bytes,
+                "final_size": size,
+                "written_per_final_byte": round(provider.written / size, 1),
+                "microseconds_per_record": round(seconds / n * 1e6, 1),
+            }
+            handler.close()
+        record_evidence("logging_io_growth", {"handler": handler_type, "results": results})
+        for n, result in results.items():
+&gt;           assert result["written_per_final_byte"] &lt;= 3, (
+                f"{handler_type}: logging {n} records wrote {result['bytes_written']} bytes for a "
+                f"{result['final_size']}-byte file ({result['written_per_final_byte']}x): {results}"
+            )
+E           AssertionError: rotating: logging 200 records wrote 2030100 bytes for a 20200-byte file (100.5x): {200: {'bytes_written': 2030100, 'bytes_read': 2009900, 'final_size': 20200, 'written_per_final_byte': 100.5, 'microseconds_per_record': 529.4}, 800: {'bytes_written': 32360400, 'bytes_read': 32279600, 'final_size': 80800, 'written_per_final_byte': 400.5, 'microseconds_per_record': 474.5}}
+E           assert 100.5 &lt;= 3
+
+tests/qa/concurrency/test_qa_concurrency_logging.py:287: AssertionError</failure></testcase><testcase classname="tests.qa.concurrency.test_qa_concurrency_logging" name="test_many_threads_logging_through_one_handler_lose_and_mangle_no_line[standard]" time="0.619" /><testcase classname="tests.qa.concurrency.test_qa_concurrency_logging" name="test_many_threads_logging_through_one_handler_lose_and_mangle_no_line[rotating]" time="0.423" /><testcase classname="tests.qa.concurrency.test_qa_concurrency_logging" name="test_two_processes_sharing_a_rotating_log_do_not_lose_a_line" time="0.574"><failure message="AssertionError: ['line written before both runs', 'line from process slow']&#10;assert ['line from p...re both runs'] == ['line from p...re both runs']&#10;  &#10;  At index 0 diff: 'line from process slow' != 'line from process fast'&#10;  Right contains one more item: 'line written before both runs'&#10;  Use -v to get more diff">tmp_path = PosixPath('/tmp/pytest-of-root/pytest-442/test_two_processes_sharing_a_r0')
+
+    def test_two_processes_sharing_a_rotating_log_do_not_lose_a_line(tmp_path: Path) -&gt; None:
+        """QA-DEFECT C58 (cross-process).
+    
+        docs/CONFIGURATION.md: type "rotating (size-based rotation)" writes one fixed file,
+        &lt;log_directory_name&gt;/&lt;log_file_name&gt;.log, for every run of the project (the run id
+        is only in standard log names). Two runs of the same project in two driver
+        processes (an overlapping scheduled run, C30) therefore write the same file.
+        Invariant, not stated in docs: no log record is lost.
+    
+        Exact interleaving with multiprocessing Events: process "slow" has read the file
+        inside its emit when process "fast" appends its line; "slow" then writes what it
+        read plus its own line. The handler's lock is per process, and each emit is a
+        read-modify-write of the whole file, so "fast"'s line is overwritten.
+        """
+    
+        path = tmp_path / "logs" / "shared.log"
+        path.parent.mkdir()
+        path.write_text("line written before both runs\n", encoding="utf-8")
+        context = multiprocessing.get_context("spawn")
+        read_done, other_written = context.Event(), context.Event()
+        processes = [
+            context.Process(target=rotating_writer, args=(str(path), role, read_done, other_written))
+            for role in ("slow", "fast")
+        ]
+        for process in processes:
+            process.start()
+        try:
+            for process in processes:
+                process.join(120)
+            codes = [process.exitcode for process in processes]
+        finally:
+            for process in processes:
+                if process.is_alive():
+                    process.kill()
+                    process.join()
+        lines = read_text(path).splitlines()
+        record_evidence("logging_rotating_two_processes", {"exit_codes": codes, "lines": lines})
+        assert codes == [0, 0], codes
+&gt;       assert sorted(lines) == sorted(
+            ["line written before both runs", "line from process slow", "line from process fast"]
+        ), lines
+E       AssertionError: ['line written before both runs', 'line from process slow']
+E       assert ['line from p...re both runs'] == ['line from p...re both runs']
+E         
+E         At index 0 diff: 'line from process slow' != 'line from process fast'
+E         Right contains one more item: 'line written before both runs'
+E         Use -v to get more diff
+
+tests/qa/concurrency/test_qa_concurrency_logging.py:384: AssertionError</failure></testcase><testcase classname="tests.qa.concurrency.test_qa_concurrency_overlap" name="test_overlapping_append_load_runs_do_not_append_a_range_twice" time="107.038"><failure message="AssertionError: 5 of 5 overlapping APPEND_LOAD trials appended a range twice (or lost rows) while both runs reported success: [{'trial': 0, 'roles': {'R1': 'second', 'R2': 'first'}, 'both_runs_reported_success': True, 'errors': {}, 'source_gained': 10, 'target_added': 20, 'duplicated': 10, 'missing': 0, 'recorded_source_version': '2', 'v': 2}, {'trial': 1, 'roles': {'R2': 'second', 'R1': 'first'}, 'both_runs_reported_success': True, 'errors': {}, 'source_gained': 10, 'target_added': 20, 'duplica...&#10;[+1 more line; full report in element text]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7ff93d2f6270&gt;, tag='390245e145', logger=&lt;Logger HFQA390245e145 (WARNING)&gt;)
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-442/test_overlapping_append_load_r0')
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7ff9363dd850&gt;
+
+    def test_overlapping_append_load_runs_do_not_append_a_range_twice(
+        world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -&gt; None:
+        """QA-DEFECT C30.
+    
+        docs/load-types.md "APPEND_LOAD": the target holds "Every row ever added to the
+        source"; "Before appending, the load checks whether the target already holds rows
+        with __x_source_version greater than L. If it does, an earlier attempt already
+        appended this range, so the load only records handuflow.sourceVersion and appends
+        nothing." "Re-runs": "none of the load types duplicates or loses data".
+    
+        Invariant, not stated in docs for overlapping runs: on an append-only source the
+        rows a trial adds to the target equal, as a multiset, the rows the source gained in
+        that trial (snapshot at the new V minus snapshot at the previous V, by time
+        travel): every inserted row exactly once. A run that cannot guarantee it must fail
+        instead of reporting success.
+    
+        Interleaving, repeated in 5 trials: both runs pin the same V and pass the
+        __x_source_version check (a Barrier right after AppendLoadStrategy._start_version)
+        before either appends; the second then waits until the first run's load has
+        finished and continues. Every trial's result is recorded; the assertion is made
+        once over all trials.
+        """
+    
+        spark = world.spark
+        source = Source(world, "s", random.Random(30), append_only=True).create(rows=8)
+        project = _one_feed_project(world, tmp_path, "APPEND_LOAD")
+        first = run_project(spark, project)
+        assert first.success, (first.result, repr(first.error))
+    
+        sync: dict = {}
+        original_start = AppendLoadStrategy._start_version
+        original_execute = IncrementalLoadStrategy.execute
+    
+        def start_version(self, context):  # noqa: ANN001, ANN202 - strategy method
+            start = original_start(self, context)
+            role = "first" if wait(sync["barrier"], "both re-run checks") == 0 else "second"
+            sync["roles"][threading.current_thread().name] = role
+            if role == "second":
+                wait(sync["first_done"], "the first run's append")
+            return start
+    
+        def execute(self):  # noqa: ANN001, ANN202 - strategy method
+            try:
+                return original_execute(self)
+            finally:
+                if sync["roles"].get(threading.current_thread().name) == "first":
+                    sync["first_done"].set()
+    
+        monkeypatch.setattr(AppendLoadStrategy, "_start_version", start_version)
+        monkeypatch.setattr(IncrementalLoadStrategy, "execute", execute)
+        project.write()
+    
+        trials = []
+        for trial in range(TRIALS):
+            previous = source.version()
+            source.insert(10)
+            v = source.version()
+            sync.update(barrier=threading.Barrier(2), first_done=threading.Event(), roles={})
+            outcomes = run_in_threads(
+                [
+                    (name, lambda: run_project(spark, project, close=False, write=False))
+                    for name in ("R1", "R2")
+                ]
+            )
+            close_logger(project.system_name)
+            gained = Counter(row_key(r, COLUMNS) for r in snapshot(spark, source.table, v)) - Counter(
+                row_key(r, COLUMNS) for r in snapshot(spark, source.table, previous)
+            )
+            added = Counter(
+                row_key(r, COLUMNS)
+                for r in table_rows(spark, world.tgt("t"), where=f"__x_source_version &gt; {previous}")
+            )
+            trials.append(
+                {
+                    "trial": trial,
+                    "roles": dict(sync["roles"]),
+                    "both_runs_reported_success": all(o.success for o in outcomes.values()),
+                    "errors": {n: repr(o.error) for n, o in outcomes.items() if o.error},
+                    "source_gained": sum(gained.values()),
+                    "target_added": sum(added.values()),
+                    "duplicated": sum((added - gained).values()),
+                    "missing": sum((gained - added).values()),
+                    "recorded_source_version": table_property(
+                        spark, world.tgt("t"), "handuflow.sourceVersion"
+                    ),
+                    "v": v,
+                }
+            )
+            assert sorted(sync["roles"].values()) == ["first", "second"], sync["roles"]
+        monkeypatch.undo()
+        record_evidence(
+            "overlap_append",
+            {"trials": trials, "target_history": history_operations(spark, world.tgt("t"))},
+        )
+        wrong = [t for t in trials if t["duplicated"] or t["missing"]]
+&gt;       assert not wrong, (
+            f"{len(wrong)} of {TRIALS} overlapping APPEND_LOAD trials appended a range twice "
+            f"(or lost rows) while both runs reported success: {wrong}"
+        )
+E       AssertionError: 5 of 5 overlapping APPEND_LOAD trials appended a range twice (or lost rows) while both runs reported success: [{'trial': 0, 'roles': {'R1': 'second', 'R2': 'first'}, 'both_runs_reported_success': True, 'errors': {}, 'source_gained': 10, 'target_added': 20, 'duplicated': 10, 'missing': 0, 'recorded_source_version': '2', 'v': 2}, {'trial': 1, 'roles': {'R2': 'second', 'R1': 'first'}, 'both_runs_reported_success': True, 'errors': {}, 'source_gained': 10, 'target_added': 20, 'duplicated': 10, 'missing': 0, 'recorded_source_version': '3', 'v': 3}, {'trial': 2, 'roles': {'R2': 'second', 'R1': 'first'}, 'both_runs_reported_success': True, 'errors': {}, 'source_gained': 10, 'target_added': 20, 'duplicated': 10, 'missing': 0, 'recorded_source_version': '4', 'v': 4}, {'trial': 3, 'roles': {'R2': 'second', 'R1': 'first'}, 'both_runs_reported_success': True, 'errors': {}, 'source_gained': 10, 'target_added': 20, 'duplicated': 10, 'missing': 0, 'recorded_source_version': '5', 'v': 5}, {'trial': 4, 'roles': {'R2': 'second', 'R1': 'first'}, 'both_runs_reported_success': True, 'errors': {}, 'source_gained': 10, 'target_added': 20, 'duplicated': 10, 'missing': 0, 'recorded_source_version': '6', 'v': 6}]
+E       assert not [{'trial': 0, 'roles': {'R1': 'second', 'R2': 'first'}, 'both_runs_reported_success': True, 'errors': {}, ...}, {'tria...}, ...}, {'trial': 4, 'roles': {'R2': 'second', 'R1': 'first'}, 'both_runs_reported_success': True, 'errors': {}, ...}]
+
+tests/qa/concurrency/test_qa_concurrency_overlap.py:156: AssertionError</failure></testcase><testcase classname="tests.qa.concurrency.test_qa_concurrency_overlap" name="test_overlapping_cdc_runs_sharing_the_staging_table_do_not_lose_a_change" time="30.986"><failure message="AssertionError: target after the overlapping runs vs source@recorded version 3 rows differ on columns ['id', 'name', 'amount']:&#10;  expected 6 rows, got 6&#10;  missing from actual (1): [((2, 's_2', 2222), 1)]&#10;  unexpected in actual (1): [((2, 's_2', 480), 1)]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7ff93d2f6270&gt;, tag='609c5c041e', logger=&lt;Logger HFQA609c5c041e (WARNING)&gt;)
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-442/test_overlapping_cdc_runs_shar0')
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7ff9365abc50&gt;
+
+    def test_overlapping_cdc_runs_sharing_the_staging_table_do_not_lose_a_change(
+        world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -&gt; None:
+        """QA-DEFECT C30.
+    
+        docs/load-types.md "The standard load sequence": "5. Write the staging table. The
+        staging table (one per target, named by the staging layer settings) is dropped and
+        rewritten with this load's change set"; "6. Load the target from staging, and only
+        from staging"; "7. Record progress"; "INCREMENTAL_CDC": "After every load, the
+        target's business columns hold exactly the source snapshot at V"; step 4: "L == V:
+        the source is unchanged. Nothing is written".
+    
+        Interleaving (Events placed in LoadStrategy._write_staging):
+        1. run R1 pins V1 (source change c1 = UPDATE id 1) and stops just before writing
+           staging;
+        2. the source gets change c2 (UPDATE id 2, version V2); run R2 starts, pins V2,
+           writes its change set {c1, c2} to the shared staging table and stops before
+           loading the target;
+        3. R1 drops the staging table, rewrites it with {c1}, merges it, records V1;
+        4. R2 continues: it loads the target "from staging" - which now holds R1's {c1} -
+           and records handuflow.sourceVersion = V2.
+    
+        Correct behaviour: after every successful run, the target equals the source at its
+        recorded handuflow.sourceVersion, and a further run with no source change keeps it
+        so. Today c2 is lost for good: the target claims V2 but holds id 2's old value, and
+        the next run returns UNCHANGED.
+        """
+    
+        spark = world.spark
+        source = Source(world, "s", random.Random(31)).create(rows=6)
+        project = _one_feed_project(world, tmp_path, "INCREMENTAL_CDC")
+        first = run_project(spark, project)
+        assert first.success, (first.result, repr(first.error))
+        world.sql(f"UPDATE {source.table} SET amount = 1111 WHERE id = 1")  # c1 -&gt; V1
+        v1 = source.version()
+    
+        r1_at_staging = threading.Event()
+        r2_staged = threading.Event()
+        r1_done = threading.Event()
+        original_write = LoadStrategy._write_staging
+        original_execute = IncrementalLoadStrategy.execute
+    
+        def write_staging(self, frame):  # noqa: ANN001, ANN202 - strategy method
+            name = threading.current_thread().name
+            if name == "R1":
+                r1_at_staging.set()
+                wait(r2_staged, "R2's staging write")
+                return original_write(self, frame)
+            staged = original_write(self, frame)
+            r2_staged.set()
+            wait(r1_done, "R1's load")
+            return staged
+    
+        def execute(self):  # noqa: ANN001, ANN202 - strategy method
+            try:
+                return original_execute(self)
+            finally:
+                if threading.current_thread().name == "R1":
+                    r1_done.set()
+    
+        monkeypatch.setattr(LoadStrategy, "_write_staging", write_staging)
+        monkeypatch.setattr(IncrementalLoadStrategy, "execute", execute)
+    
+        def r2_job():
+            wait(r1_at_staging, "R1 pinning V1")
+            world.sql(f"UPDATE {source.table} SET amount = 2222 WHERE id = 2")  # c2 -&gt; V2
+            return run_project(spark, project, close=False, write=False)
+    
+        project.write()
+        outcomes = run_in_threads(
+            [("R1", lambda: run_project(spark, project, close=False, write=False)), ("R2", r2_job)]
+        )
+        close_logger(project.system_name)
+        monkeypatch.undo()
+        v2 = source.version()
+        assert v2 == v1 + 1
+    
+        recorded = int(table_property(spark, world.tgt("t"), "handuflow.sourceVersion"))
+        after_overlap = table_rows(spark, world.tgt("t"))
+        third = run_project(spark, project)
+        after_third = table_rows(spark, world.tgt("t"))
+        by_id = {r["id"]: r["amount"] for r in after_third}
+        record_evidence(
+            "overlap_cdc_staging",
+            {
+                "v1": v1,
+                "v2": v2,
+                "outcomes": {
+                    n: {"success": o.success, "error": repr(o.error)} for n, o in outcomes.items()
+                },
+                "recorded_source_version_after_overlap": recorded,
+                "third_run": {"success": third.success, "error": repr(third.error)},
+                "recorded_source_version_after_third_run": table_property(
+                    spark, world.tgt("t"), "handuflow.sourceVersion"
+                ),
+                "amount_id1_id2_after_third_run": [by_id.get(1), by_id.get(2)],
+                "target_history": history_operations(spark, world.tgt("t")),
+            },
+        )
+        assert third.success, (third.result, repr(third.error))
+&gt;       assert_same_rows(
+            snapshot(spark, source.table, recorded),
+            after_overlap,
+            COLUMNS,
+            label=f"target after the overlapping runs vs source@recorded version {recorded}",
+        )
+
+tests/qa/concurrency/test_qa_concurrency_overlap.py:262: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+expected = [{'id': 1, 'name': 's_1', 'amount': 1111}, {'id': 2, 'name': 's_2', 'amount': 2222}, {'id': 3, 'name': 's_3', 'amount'...d': 4, 'name': 's_4', 'amount': 782}, {'id': 5, 'name': 's_5', 'amount': 402}, {'id': 6, 'name': 's_6', 'amount': 144}]
+actual = [{'id': 4, 'name': 's_4', 'amount': 782, '__x_run_id': '293ebb3a-2c70-4f1c-86f5-b44ed3a89734', ...}, {'id': 5, 'name':...44ed3a89734', ...}, {'id': 3, 'name': 's_3', 'amount': 115, '__x_run_id': '293ebb3a-2c70-4f1c-86f5-b44ed3a89734', ...}]
+columns = ('id', 'name', 'amount')
+label = 'target after the overlapping runs vs source@recorded version 3'
+
+    def assert_same_rows(
+        expected: Iterable[dict[str, Any]],
+        actual: Iterable[dict[str, Any]],
+        columns: Sequence[str],
+        *,
+        label: str = "",
+    ) -&gt; None:
+        """Multiset equality of rows on ``columns``, with a readable diff on failure."""
+        expected_counter = Counter(row_key(row, columns) for row in expected)
+        actual_counter = Counter(row_key(row, columns) for row in actual)
+        if expected_counter == actual_counter:
+            return
+        missing = expected_counter - actual_counter
+        unexpected = actual_counter - expected_counter
+&gt;       raise AssertionError(
+            f"{label} rows differ on columns {list(columns)}:\n"
+            f"  expected {sum(expected_counter.values())} rows, got {sum(actual_counter.values())}\n"
+            f"  missing from actual ({sum(missing.values())}): {list(missing.items())[:10]}\n"
+            f"  unexpected in actual ({sum(unexpected.values())}): {list(unexpected.items())[:10]}"
+        )
+E       AssertionError: target after the overlapping runs vs source@recorded version 3 rows differ on columns ['id', 'name', 'amount']:
+E         expected 6 rows, got 6
+E         missing from actual (1): [((2, 's_2', 2222), 1)]
+E         unexpected in actual (1): [((2, 's_2', 480), 1)]
+
+tests/qa/hf_qa_helpers.py:88: AssertionError</failure></testcase><testcase classname="tests.qa.concurrency.test_qa_concurrency_wave_failure" name="test_the_wave_failure_tells_the_caller_which_feeds_committed" time="10.584"><failure message="AssertionError: the wave failure reports only ['Y', 'Z']; the committed feeds A and U are not reported: {'code': 'HF-DISPATCH-002', 'message': 'One or more feeds of a load wave failed; later waves were not started.', 'recoverable': False, 'context': {'wave': 0, 'feeds': ['Y', 'Z']}, 'cause': &quot;DataFlowError('The source has no Delta Change Data Feed (delta.enableChangeDataFeed is not true). Enable it with ALTER TABLE &lt;source&gt; SET TBLPROPERTIES (delta.enableChangeDataFeed = true).')&quot;}&#10;[+5 more lines; full report in element text]">world = World(spark=&lt;pyspark.sql.session.SparkSession object at 0x7ff93d2f6270&gt;, tag='e38f48120e', logger=&lt;Logger HFQAe38f48120e (WARNING)&gt;)
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-442/test_the_wave_failure_tells_th0')
+
+    def test_the_wave_failure_tells_the_caller_which_feeds_committed(
+        world: World, tmp_path: Path
+    ) -&gt; None:
+        """QA-DEFECT C52.
+    
+        docs/ARCHITECTURE.md "Concurrency and consistency": "There is **no** atomicity across
+        tables: if a wave fails, feeds that already committed stay committed." docs/
+        API_REFERENCE.md: "A load failure is logged and raised as DataFlowError
+        (HF-DISPATCH-002)"; Orchestrator.run() returns no RunResult in that case, so the
+        raised error is the caller's only programmatic record of the run.
+    
+        Invariant, not stated in docs: because committed feeds stay committed, the error
+        raised for a failed wave must identify the feeds that committed in this run (here A
+        and U in wave 0), so the caller can tell which targets the failed run changed.
+        LoadExecutionError carries only ``failed_results`` and ``context = {wave, feeds}``
+        with the FAILED ids; the successful results (A, U) are dropped with the PlanResult.
+        """
+    
+        _sources(world, seed=99)
+        outcome = run_project(world.spark, _project(world, tmp_path))
+        error = outcome.error
+        assert isinstance(error, LoadExecutionError), repr(error)
+        reported = error.to_dict()
+        exposed: set[str] = set()
+        for value in (
+            *reported["context"].values(),
+            *(getattr(error, name, None) for name in ("results", "plan_result", "succeeded")),
+        ):
+            if isinstance(value, (list, tuple, set)):
+                exposed.update(str(getattr(v, "unique_identifier", v)) for v in value)
+            elif value is not None and hasattr(value, "results"):
+                exposed.update(r.unique_identifier for r in value.results if r.success)
+        record_evidence(
+            "wave_failure_report",
+            {
+                "to_dict": reported,
+                "public_attributes": [n for n in dir(error) if not n.startswith("_")],
+            },
+        )
+&gt;       assert {"A", "U"} &lt;= exposed, (
+            f"the wave failure reports only {sorted(exposed)}; the committed feeds A and U are "
+            f"not reported: {reported}"
+        )
+E       AssertionError: the wave failure reports only ['Y', 'Z']; the committed feeds A and U are not reported: {'code': 'HF-DISPATCH-002', 'message': 'One or more feeds of a load wave failed; later waves were not started.', 'recoverable': False, 'context': {'wave': 0, 'feeds': ['Y', 'Z']}, 'cause': "DataFlowError('The source has no Delta Change Data Feed (delta.enableChangeDataFeed is not true). Enable it with ALTER TABLE &lt;source&gt; SET TBLPROPERTIES (delta.enableChangeDataFeed = true).')"}
+E       assert {'A', 'U'} &lt;= {'Y', 'Z'}
+E         
+E         Extra items in the left set:
+E         'U'
+E         'A'
+
+tests/qa/concurrency/test_qa_concurrency_wave_failure.py:274: AssertionError</failure></testcase></testsuite></testsuites>

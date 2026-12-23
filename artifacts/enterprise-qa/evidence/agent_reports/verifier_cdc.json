@@ -1,0 +1,83 @@
+{
+ "area": "INCREMENTAL_CDC (tests/qa/cdc) on handu-flow dev; product code src/handuflow/data_flow_manager/load_strategy/incremental.py and incremental_cdc.py; contract docs/load-types.md",
+ "rerun_counts": {
+  "passed": 45,
+  "failed": 9,
+  "skipped": 0,
+  "errors": 0
+ },
+ "unexpected_failures": "None. The 9 failures are exactly the 9 claimed-defect tests (C24 x1, C25 x3, C31 x2, C32 x1, C35 x1, NEW-cdc-1 x1). The C28 test passes, as its refutation intends. One deviation from the requested procedure: the folder takes about 29 min here (each load is slower than in the tester's run). That does not fit in one foreground call (600 s cap), and background runs were forbidden. So I ran the whole folder once as 4 consecutive foreground pytest processes, one at a time, covering all 12 files: restore+basics+orchestrator 2F/10P in 412 s; property+sequences 0F/9P in 432 s; change_feed+process_death+keys 1F/12P in 389 s; schema+faults_progress+faults_merge+key_defects 6F/14P in 509 s. Total 54 tests: 45 passed, 9 failed. JUnit files are in my scratchpad (/tmp/claude-0/s/646022601528/scratchpad/reports/junit_verify_b1..b4.xml), not in artifacts/enterprise-qa/evidence/cdc/junit_verify.xml. I made no changes to the repo or git.",
+ "verdicts": [
+  {
+   "id": "C24",
+   "verdict": "CONFIRMED",
+   "severity": "P1",
+   "reproduced_twice": true,
+   "reasoning": "Failed the same way in both runs. Steps: the interrupted run commits the MERGE (target becomes {1:X,3:n3,9:new}), the source is restored to L, and the re-run takes the SNAPSHOT_COMPARISON path. The re-run leaves the target at {1:X,3,9} while source@V is {1:n1,2:n2,3:n3}, reports success, and records progress. LoadResult reports inserted=1, updated=1, deleted=1 although the re-run changed nothing. The reason: _load_target reads the metrics of the target's last commit (_last_commit), and after an empty-staging MERGE that commit is still the interrupted run's MERGE. Code: _snapshot_change_set diffs only source@L against source@V and never looks at the target. The test is sound. The fault injection (monkeypatching _record_progress) simulates exactly the documented 'stops between steps 6 and 7' case, and the expected result comes from Delta time travel plus Python, not from handu-flow. The docs promise both that such a stop is safe to re-run and that target == source@V after every load. The documented snapshot-comparison algorithm silently assumes target == source@L, so the docs contradict themselves. Silent, persistent divergence with progress advanced is P1, not P0: it needs an interrupted run followed by a source RESTORE, and dropping the target and reloading recovers it."
+  },
+  {
+   "id": "C25",
+   "verdict": "CONFIRMED",
+   "severity": "P2",
+   "reproduced_twice": true,
+   "reasoning": "All 3 tests failed the same way in both runs. (b) and (c): source@L == source@V with unique keys, yet the load deletes live key 2 (records_deleted=1, staging __x_change='delete'). This follows from the code and from the documented reduction itself: DUPLICATE_KEY is grouped by key plus _commit_version, and the window keeps the highest commit. So a delete of one of two rows for a key, or a key moved back, in the last commit wins. The test oracle is independent (time-travel snapshots compared as multisets). The failure violates the explicit invariant 'target business columns hold exactly the source snapshot at V', so it is a real defect, and again the docs contradict themselves: following the reduction rule literally causes it. (a) is weaker. The source at V really holds key 2 twice, and the docs only promise DUPLICATE_KEY for an initial snapshot or within one commit. The test demands an error, which is a reasonable but undocumented expectation. The target ends up with one row for the key, so the invariant cannot hold. Why P2 and not P1: every case needs the source to violate business-key uniqueness, at least transiently (Delta does not enforce keys), and dropping the target recovers without loss. Still, (b) and (c) silently lose a live row and advance progress, so P1 would be arguable."
+  },
+  {
+   "id": "C35",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "Failed the same way in both runs. With spark.sql.files.ignoreMissingFiles=true and the UPDATE's _change_data files deleted, the load succeeds with records_read=0. The 4 updates are lost and sourceVersion moves to V. Code: _probe_change_feed relies only on the read raising an exception to detect CHANGE_FEED_UNAVAILABLE, and the session setting suppresses that exception. The test deletes the files by hand instead of running VACUUM, which is equivalent for this check. The same flow without the setting passes in test_vacuumed_change_data_is_unavailable (CHANGE_FEED_UNAVAILABLE), which isolates the cause to the setting. This contradicts the documented precondition. I lower the severity to P3: it needs a non-default session setting whose documented meaning is 'silently skip missing files', and that setting already makes plain Delta snapshot reads lossy. It is an environment opt-in, not a default-path defect. Still worth hardening, for example by checking the change-data files listed in the Delta log for L+1..V, or by forcing the setting off for the CDF read."
+  },
+  {
+   "id": "NEW-cdc-1",
+   "verdict": "CONFIRMED",
+   "severity": "P2",
+   "reproduced_twice": true,
+   "reasoning": "Failed the same way in both runs. After a column-mapping RENAME COLUMN from name to title, the 9 untouched rows have title=NULL in the target, while the source has n2..n10. The load succeeds with no warning. The test uses only standard Delta features (columnMapping.mode=name, reader 2, writer 5) and no unsafe CDF settings; the cdc conftest only lowers listing parallelism. It also accepts SCHEMA_CHANGE_INCOMPATIBLE as a valid outcome, so the expectation is fair. The docs cover only added and removed columns. A rename seen as 'drop name' plus 'add title' gives exactly this result, which contradicts the explicit INCREMENTAL_CDC invariant: a gap or contradiction in the docs plus a real silent data defect. P2: a supported, ordinary source operation silently corrupts a column for every untouched row, but it is detectable and fixed by dropping the target and reloading."
+  },
+  {
+   "id": "C31",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "Both tests failed the same way in both runs. (a) _change_feed_change_set runs withColumn('__hf_rank', row_number) and withColumn(_IS_UPSERT, ...), which overwrite source columns with those names. The target gets '1'/'true' in place of 'r1-new'/'u1-new', and the row hashes cover the wrong values. (b) _snapshot_change_set runs .drop(_COMPARE_HASH) on the upserts, which also removes the business column __hf_compare_hash, while the deletes keep it. The union then fails with NUM_COLUMNS_MISMATCH. The docs reserve only __x_* and the 3 change-feed names (RESERVED_COLUMN), so these are valid business columns. It is a real defect but needs unusual column names, hence P3. Case (a) does corrupt data silently, so the fix should also reserve the __hf_ names or use collision-free working names."
+  },
+  {
+   "id": "C32",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "Failed the same way in both runs with AMBIGUOUS_REFERENCE during the initial load. The cause is groupBy(key).count() followed by F.col('count') in _check_snapshot_keys, and the same pattern exists in the change-feed DUPLICATE_KEY check. `count` is not a reserved name in the docs. The load fails loudly and no data is corrupted; renaming the column works around it. P3. The same pattern exists in data_quality/checks/duplicate_check.py, which is outside this area."
+  },
+  {
+   "id": "C28",
+   "verdict": "REFUTATION_CONFIRMED",
+   "severity": "none",
+   "reproduced_twice": false,
+   "reasoning": "The QA-REFUTES test passed in both runs. Code: the NULL_KEY probe covers the whole range L+1..V, and DUPLICATE_KEY is grouped per commit. The docs define both errors over the change set and within one source commit, so persistent failure after the source is fixed is the documented contract. The test checks that the error persists (with the target unchanged, through expect_error), that the source is really fixed, and that DROP TABLE of the target recovers through an initial load checked by the full oracle. It would catch a regression in either direction. The docs (ERROR_CODES.md) give no recovery advice for HF-LOAD-017/018, a minor documentation gap, not a defect. I did not run this test a second time on purpose; it passed in the -k run and in the full-folder run."
+  }
+ ],
+ "weak_tests": [
+  {
+   "test_id": "tests/qa/cdc/test_qa_cdc_property.py::test_random_change_sequences_keep_target_equal_to_source[0-4]",
+   "problem": "Strong oracle, but the generator keeps keys unique at every version by construction (rekey only to free keys, swap in one commit). The space it explores therefore excludes transient duplicates and cross-commit key collisions, which is the C25 defect class. It would pass on the defective code. With 5 seeds of 4-6 commits, the RESTORE, rename and fault paths are not sampled either."
+  },
+  {
+   "test_id": "tests/qa/cdc/test_qa_cdc_basics.py::test_same_value_update_changes_nothing_and_counts_zero",
+   "problem": "The counts (0,0,0,0) pass partly by coincidence. The product reads metrics from the target's last commit, and here that commit is a VACUUM or properties commit with no MERGE metrics. The test would not catch the stale-count bug seen in C24 (an earlier MERGE's metrics reported again). Data checks through the oracle are fine."
+  },
+  {
+   "test_id": "tests/qa/cdc/hf_qa_cdc_oracle.py (CdcChecker.verify count derivation, used by every load test)",
+   "problem": "Expected inserted and updated counts skip keys missing from the target ('already reported by the multiset comparison'), and expected deleted counts are prev-target keys not in source@V. In C24 the expected records_deleted=1 matched the stale reported value by coincidence. The counts check is not an independent check of what the commit actually did. It relies on the multiset comparison to catch problems."
+  },
+  {
+   "test_id": "tests/qa/cdc/test_qa_cdc_process_death.py::test_hard_death_after_the_merge_commit_then_rerun_in_a_new_process",
+   "problem": "The assertions check a report dict that the child helper (hf_qa_cdc_child.py) produces: target_before == source_at_v, rerun counts [0,0,0]. They do not use the full CdcChecker oracle in the parent, so metadata, staging and history are not checked after the re-run. It also never covers a re-run whose staging set is empty, where a stale MERGE count would show."
+  },
+  {
+   "test_id": "tests/qa/cdc/test_qa_cdc_change_feed.py::test_change_feed_not_enabled",
+   "problem": "Adequate, but the second case only asserts the error code and that the target is unchanged. It does not check that staging was untouched or that handuflow.sourceVersion did not move (expect_error checks the target snapshot only)."
+  }
+ ]
+}

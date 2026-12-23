@@ -1,0 +1,21 @@
+Version: 1.0.1.dev12+gaacdef717
+Requires-Python: >=3.13
+Provides-Extra: ['spark', 'test', 'dev', 'docs']
+Requires-Dist: PyYAML<7,>=6
+Requires-Dist: pyspark<5,>=4.1; extra == "spark"
+Requires-Dist: delta-spark<5,>=4.5; extra == "spark"
+Requires-Dist: handu-flow[spark]; extra == "test"
+Requires-Dist: pytest>=8; extra == "test"
+Requires-Dist: openpyxl>=3.1; extra == "test"
+Requires-Dist: handu-flow[test]; extra == "dev"
+Requires-Dist: ruff>=0.15; extra == "dev"
+Requires-Dist: mypy>=1.15; extra == "dev"
+Requires-Dist: types-PyYAML; extra == "dev"
+Requires-Dist: build>=1.2; extra == "dev"
+Requires-Dist: twine>=6; extra == "dev"
+Requires-Dist: bandit>=1.8; extra == "dev"
+Requires-Dist: pip-audit>=2.9; extra == "dev"
+Requires-Dist: mkdocs>=1.6; extra == "docs"
+Requires-Dist: mkdocs-material>=9; extra == "docs"
+License-Expression: MIT
+files: 102

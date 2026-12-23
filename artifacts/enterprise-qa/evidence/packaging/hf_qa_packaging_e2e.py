@@ -32,10 +32,10 @@ def check(condition: bool, message: str) -> None:
         failures.append(message)
 
 
-import handuflow  # noqa: E402
 from delta import configure_spark_with_delta_pip  # noqa: E402
 from pyspark.sql import SparkSession  # noqa: E402
 
+import handuflow  # noqa: E402
 from handuflow import Orchestrator  # noqa: E402
 
 info["handuflow_file"] = handuflow.__file__

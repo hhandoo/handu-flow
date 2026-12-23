@@ -1,0 +1,243 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="11" skipped="0" tests="22" time="3.331" timestamp="2026-12-23T12:39:59.725626+00:00" hostname="vm"><testcase classname="tests.qa.packaging.test_qa_packaging_dists" name="test_wheel_has_no_repository_leakage" time="0.002" /><testcase classname="tests.qa.packaging.test_qa_packaging_dists" name="test_wheel_contains_every_tracked_source_module" time="0.004" /><testcase classname="tests.qa.packaging.test_qa_packaging_dists" name="test_wheel_metadata_requirements_and_extras" time="0.002" /><testcase classname="tests.qa.packaging.test_qa_packaging_dists" name="test_wheel_version_matches_dist_info" time="0.001" /><testcase classname="tests.qa.packaging.test_qa_packaging_dists" name="test_wheel_pyspark_range_is_installable_with_delta_spark" time="0.011"><failure message="AssertionError: handu-flow allows pyspark&lt;5,&gt;=4.1 but delta-spark 4.5.0 requires pyspark&lt;=4.3.0,&gt;=4.1.0&#10;assert ['4.3.1', '4.4.0', '4.9.0'] == []&#10;  &#10;  Left contains 3 more items, first extra item: '4.3.1'&#10;  Use -v to get more diff">def test_wheel_pyspark_range_is_installable_with_delta_spark() -&gt; None:
+        """QA-DEFECT C67. README.md "Supported platforms": "Spark | PySpark 4.1 - 4.x"; the wheel
+        requires ``pyspark&gt;=4.1,&lt;5`` and ``delta-spark&gt;=4.5,&lt;5``. Every PySpark version the
+        wheel accepts must also be accepted by the delta-spark it requires. delta-spark 4.5.0
+        (installed here) declares ``pyspark&lt;=4.3.0,&gt;=4.1.0``, so PySpark 4.4+ (allowed by the
+        wheel and promised by the README) cannot be installed with it."""
+        requires = [
+            Requirement(line.split(": ", 1)[1])
+            for line in wheel_metadata().splitlines()
+            if line.startswith("Requires-Dist: ")
+        ]
+        ours = next(r for r in requires if r.name == "pyspark").specifier
+        try:
+            delta_requires = importlib.metadata.requires("delta-spark") or []
+        except importlib.metadata.PackageNotFoundError:
+            pytest.skip("delta-spark is not installed in the test environment")
+        delta_pyspark = next(Requirement(r) for r in delta_requires if r.startswith("pyspark"))
+        candidates = [Version(v) for v in ("4.1.0", "4.2.1", "4.3.0", "4.3.1", "4.4.0", "4.9.0")]
+        unsatisfiable = [str(v) for v in candidates if v in ours and v not in delta_pyspark.specifier]
+&gt;       assert unsatisfiable == [], (
+            f"handu-flow allows pyspark{ours} but delta-spark "
+            f"{importlib.metadata.version('delta-spark')} requires {delta_pyspark}"
+        )
+E       AssertionError: handu-flow allows pyspark&lt;5,&gt;=4.1 but delta-spark 4.5.0 requires pyspark&lt;=4.3.0,&gt;=4.1.0
+E       assert ['4.3.1', '4.4.0', '4.9.0'] == []
+E         
+E         Left contains 3 more items, first extra item: '4.3.1'
+E         Use -v to get more diff
+
+tests/qa/packaging/test_qa_packaging_dists.py:142: AssertionError</failure></testcase><testcase classname="tests.qa.packaging.test_qa_packaging_dists" name="test_sdist_top_level_is_an_allow_list" time="0.020" /><testcase classname="tests.qa.packaging.test_qa_packaging_dists" name="test_sdist_tests_do_not_need_pruned_directories" time="0.028"><failure message="AssertionError: assert ['tests/integ...-&gt; examples/'] == []&#10;  &#10;  Left contains one more item: 'tests/integration/platform/validation/rules/test_validation_load_and_addresses.py -&gt; examples/'&#10;  Use -v to get more diff">def test_sdist_tests_do_not_need_pruned_directories() -&gt; None:
+        """QA-DEFECT C68. MANIFEST.in: "The source distribution ships the library, its tests and
+        docs" while it prunes examples/. A shipped test must therefore not need a directory the
+        sdist does not contain. tests/integration/platform/validation/rules/
+        test_validation_load_and_addresses.py::test_sandbox_feeds_pass copies
+        ``examples/handuflow_dir`` and fails with FileNotFoundError when run from the extracted
+        sdist (evidence: artifacts/enterprise-qa/evidence/packaging/sdist_suite_run.log)."""
+        import tarfile
+    
+        sdist = one_dist("*.tar.gz")
+        with tarfile.open(sdist) as archive:
+            members = archive.getmembers()
+            rel = {m.name.split("/", 1)[1] for m in members if "/" in m.name}
+            tops = {n.split("/")[0] for n in rel}
+            offenders = []
+            for member in members:
+                name = member.name.split("/", 1)[-1]
+                if not (name.startswith("tests/") and name.endswith(".py")):
+                    continue
+                text = archive.extractfile(member).read().decode("utf-8")  # type: ignore[union-attr]
+                for pruned in ("examples", ".github"):
+                    if pruned in tops:
+                        continue
+                    if re.search(
+                        rf"[\"']{re.escape(pruned)}[\"']\s*/|/\s*[\"']{re.escape(pruned)}[\"']", text
+                    ):
+                        offenders.append(f"{name} -&gt; {pruned}/")
+&gt;       assert offenders == []
+E       AssertionError: assert ['tests/integ...-&gt; examples/'] == []
+E         
+E         Left contains one more item: 'tests/integration/platform/validation/rules/test_validation_load_and_addresses.py -&gt; examples/'
+E         Use -v to get more diff
+
+tests/qa/packaging/test_qa_packaging_dists.py:220: AssertionError</failure></testcase><testcase classname="tests.qa.packaging.test_qa_packaging_dists" name="test_import_without_pyspark_names_the_spark_extra" time="0.035" /><testcase classname="tests.qa.packaging.test_qa_packaging_dists" name="test_import_without_delta_names_the_spark_extra" time="0.351"><failure message="AssertionError: manager/load_strategy/__init__.py&quot;, line 5, in &lt;module&gt;&#10;      from .append_load import AppendLoadStrategy&#10;    File &quot;/tmp/pytest-of-root/pytest-426/test_import_without_delta_name0/isolated_site/handuflow/data_flow_manager/load_strategy/append_load.py&quot;, line 11, in &lt;module&gt;&#10;      from .base import MODE_INCREMENTAL, MODE_SNAPSHOT_COMPARISON, SOURCE_VERSION_COLUMN&#10;[+6 more lines; full report in element text]">tmp_path = PosixPath('/tmp/pytest-of-root/pytest-426/test_import_without_delta_name0')
+
+    def test_import_without_delta_names_the_spark_extra(tmp_path: Path) -&gt; None:
+        """QA-DEFECT C70. src/handuflow/__init__.py's guard says "handu-flow needs PySpark and
+        Delta Lake ... install them with: pip install "handu-flow[spark]"", and
+        docs/INSTALLATION.md tells managed-runtime users to ``pip install handu-flow`` without
+        the extra. With PySpark present but delta-spark absent (a plain Spark runtime), the
+        import must give the same install hint (invariant, not stated in docs for the
+        delta-only case). Actual: a bare ``No module named 'delta'`` from load_strategy/base.py."""
+        path = isolated_path(tmp_path, ["yaml", "pyspark", "py4j"])
+        probe = run_isolated(path, "import pyspark, py4j; print('ok')")
+        assert probe.returncode == 0, probe.stderr
+        result = run_isolated(path, "import handuflow")
+        assert result.returncode != 0
+&gt;       assert INSTALL_HINT in result.stderr, result.stderr[-600:]
+E       AssertionError: manager/load_strategy/__init__.py", line 5, in &lt;module&gt;
+E             from .append_load import AppendLoadStrategy
+E           File "/tmp/pytest-of-root/pytest-426/test_import_without_delta_name0/isolated_site/handuflow/data_flow_manager/load_strategy/append_load.py", line 11, in &lt;module&gt;
+E             from .base import MODE_INCREMENTAL, MODE_SNAPSHOT_COMPARISON, SOURCE_VERSION_COLUMN
+E           File "/tmp/pytest-of-root/pytest-426/test_import_without_delta_name0/isolated_site/handuflow/data_flow_manager/load_strategy/base.py", line 18, in &lt;module&gt;
+E             from delta.tables import DeltaTable
+E         ModuleNotFoundError: No module named 'delta'
+E         
+E       assert 'pip install "handu-flow[spark]"' in 'Traceback (most recent call last):\n  File "&lt;string&gt;", line 2, in &lt;module&gt;\n    import handuflow\n  File "/tmp/pytest...e.py", line 18, in &lt;module&gt;\n    from delta.tables import DeltaTable\nModuleNotFoundError: No module named \'delta\'\n'
+E        +  where 'Traceback (most recent call last):\n  File "&lt;string&gt;", line 2, in &lt;module&gt;\n    import handuflow\n  File "/tmp/pytest...e.py", line 18, in &lt;module&gt;\n    from delta.tables import DeltaTable\nModuleNotFoundError: No module named \'delta\'\n' = CompletedProcess(args=['/tmp/claude-0/s/646022601528/scratchpad/venv/bin/python', '-I', '-S', '-c', "import sys; sys.p....py", line 18, in &lt;module&gt;\n    from delta.tables import DeltaTable\nModuleNotFoundError: No module named \'delta\'\n').stderr
+
+tests/qa/packaging/test_qa_packaging_dists.py:248: AssertionError</failure></testcase><testcase classname="tests.qa.packaging.test_qa_packaging_dists" name="test_documented_public_api_is_exported" time="0.360"><failure message="AssertionError: assert ['ValidationError'] == []&#10;  &#10;  Left contains one more item: 'ValidationError'&#10;  Use -v to get more diff">tmp_path = PosixPath('/tmp/pytest-of-root/pytest-426/test_documented_public_api_is_0')
+
+    def test_documented_public_api_is_exported(tmp_path: Path) -&gt; None:
+        """QA-DEFECT C71. docs/API_REFERENCE.md: "Everything listed under **Public API** is
+        exported from the top level (`from handuflow import ...`)". The Errors table lists
+        ``ValidationError`` (and the catalogs it names); every documented name must be in the
+        built wheel's ``handuflow.__all__``."""
+        documented = _api_reference_public_names()
+        assert {"Orchestrator", "RunResult", "ValidationRunner", "HanduflowError"} &lt;= documented
+        exported = set(_installed_all(tmp_path))
+&gt;       assert sorted(documented - exported) == []
+E       AssertionError: assert ['ValidationError'] == []
+E         
+E         Left contains one more item: 'ValidationError'
+E         Use -v to get more diff
+
+tests/qa/packaging/test_qa_packaging_dists.py:280: AssertionError</failure></testcase><testcase classname="tests.qa.packaging.test_qa_packaging_dists" name="test_validation_error_importable_from_top_level" time="0.328"><failure message="AssertionError: Traceback (most recent call last):&#10;    File &quot;&lt;string&gt;&quot;, line 2, in &lt;module&gt;&#10;      from handuflow import ValidationError, HanduflowError&#10;  ImportError: cannot import name 'ValidationError' from 'handuflow' (/tmp/pytest-of-root/pytest-426/test_validation_error_importab0/isolated_site/handuflow/__init__.py). Did you mean: 'ValidationRunner'?&#10;  &#10;assert 1 == 0&#10;[+1 more line; full report in element text]">tmp_path = PosixPath('/tmp/pytest-of-root/pytest-426/test_validation_error_importab0')
+
+    def test_validation_error_importable_from_top_level(tmp_path: Path) -&gt; None:
+        """QA-DEFECT C71. docs/API_REFERENCE.md "ValidationRunner": "With `raise_on_failure=True`
+        the first failure is raised as `ValidationError`", listed under Public API, which is
+        "exported from the top level". ``from handuflow import ValidationError`` must work and
+        be the class ValidationRunner raises."""
+        path = isolated_path(tmp_path, ["yaml", "pyspark", "py4j", "delta"])
+        result = run_isolated(
+            path,
+            "from handuflow import ValidationError, HanduflowError\n"
+            "from handuflow.platform.exceptions.domains.validation import ValidationError as V\n"
+            "assert ValidationError is V and issubclass(V, HanduflowError)\n"
+            "print('ok')",
+        )
+&gt;       assert result.returncode == 0, result.stderr[-600:]
+E       AssertionError: Traceback (most recent call last):
+E           File "&lt;string&gt;", line 2, in &lt;module&gt;
+E             from handuflow import ValidationError, HanduflowError
+E         ImportError: cannot import name 'ValidationError' from 'handuflow' (/tmp/pytest-of-root/pytest-426/test_validation_error_importab0/isolated_site/handuflow/__init__.py). Did you mean: 'ValidationRunner'?
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/tmp/claude-0/s/646022601528/scratchpad/venv/bin/python', '-I', '-S', '-c', "import sys; sys.p...ytest-426/test_validation_error_importab0/isolated_site/handuflow/__init__.py). Did you mean: \'ValidationRunner\'?\n').returncode
+
+tests/qa/packaging/test_qa_packaging_dists.py:296: AssertionError</failure></testcase><testcase classname="tests.qa.packaging.test_qa_packaging_dists" name="test_all_exported_names_resolve_in_built_wheel" time="0.239" /><testcase classname="tests.qa.packaging.test_qa_packaging_workflows" name="test_ci_dev_runs_what_release_process_documents" time="0.003" /><testcase classname="tests.qa.packaging.test_qa_packaging_workflows" name="test_every_dev_push_runs_full_integration_and_packaging_checks" time="0.003"><failure message="AssertionError: ci-dev pytest targets: ['tests/integration/orchestrator/end_to_end', 'tests/unit']&#10;assert False">def test_every_dev_push_runs_full_integration_and_packaging_checks() -&gt; None:
+        """QA-DEFECT C64. docs/DEVELOPMENT.md "Development to release": "Feature branch -&gt; PR into
+        `dev` (`ci-dev.yml` must pass)" - ci-dev is the only gate on the integration branch.
+        Invariant, not stated in docs: every change that lands on dev is checked by the whole
+        integration suite (APPEND/CDC/SCD2, DQ, validation, planning, dispatch) and the packaging
+        checks, and a push run is not cancelled by a later push (so every dev commit has a
+        finished result). Actual: ci-dev runs tests/unit plus one FULL_LOAD end-to-end test,
+        never tests/packaging, with cancel-in-progress: true on push events."""
+        workflow = _workflow("ci-dev.yml")
+        targets = _pytest_targets([c for job in workflow["jobs"].values() for c in _runs(job)])
+        covered = "tests" in targets or "tests/integration" in targets
+&gt;       assert covered, f"ci-dev pytest targets: {sorted(targets)}"
+E       AssertionError: ci-dev pytest targets: ['tests/integration/orchestrator/end_to_end', 'tests/unit']
+E       assert False
+
+tests/qa/packaging/test_qa_packaging_workflows.py:169: AssertionError</failure></testcase><testcase classname="tests.qa.packaging.test_qa_packaging_workflows" name="test_release_tests_the_commit_it_publishes" time="0.006"><failure message="AssertionError: ['tests/packaging']&#10;assert ('tests' in {'tests/packaging'} or {'tests/integ... 'tests/unit'} &lt;= {'tests/packaging'}&#10;  &#10;  Extra items in the left set:&#10;  'tests/integration'&#10;  'tests/unit')">def test_release_tests_the_commit_it_publishes() -&gt; None:
+        """QA-DEFECT C65. docs/RELEASE_PROCESS.md: "PyPI files cannot be replaced" and the
+        release "build" job is the last check before the irreversible publish. Invariant, not
+        stated in docs: the exact commit that release.yml publishes ($GITHUB_SHA on main, which
+        may be a merge never tested by pr-validation, e.g. after the CHANGELOG-rename PR of
+        "Cutting a release" step 2) passes the unit and integration suites inside the release
+        workflow. Actual: only tests/packaging and a FULL_LOAD example smoke run."""
+        workflow = _workflow("release.yml")
+        release_needs: set[str] = set()
+        pending = ["release"]
+        while pending:
+            needs = workflow["jobs"][pending.pop()].get("needs", [])
+            for name in [needs] if isinstance(needs, str) else needs:
+                if name not in release_needs:
+                    release_needs.add(name)
+                    pending.append(name)
+        commands = [c for name in release_needs for c in _runs(workflow["jobs"][name])]
+        targets = _pytest_targets(commands)
+        assert "tests/packaging" in targets  # what is there today
+&gt;       assert "tests" in targets or {"tests/unit", "tests/integration"} &lt;= targets, sorted(targets)
+E       AssertionError: ['tests/packaging']
+E       assert ('tests' in {'tests/packaging'} or {'tests/integ... 'tests/unit'} &lt;= {'tests/packaging'}
+E         
+E         Extra items in the left set:
+E         'tests/integration'
+E         'tests/unit')
+
+tests/qa/packaging/test_qa_packaging_workflows.py:197: AssertionError</failure></testcase><testcase classname="tests.qa.packaging.test_qa_packaging_workflows" name="test_pypi_upload_can_be_rerun_after_partial_upload" time="0.006"><failure message="AssertionError: {}&#10;assert 'false' == 'true'&#10;  &#10;  - true&#10;  + false">def test_pypi_upload_can_be_rerun_after_partial_upload() -&gt; None:
+        """QA-DEFECT C66. docs/RELEASE_PROCESS.md "If something fails": "Tag and GitHub Release
+        created, PyPI upload failed: ... re-run the failed jobs; the existing tag and release are
+        kept and the same files are uploaded." If the wheel was accepted before the failure, a
+        re-run uploads it again; PyPI answers 400 "File already exists" unless the publisher
+        skips existing files. The publish step must set ``skip-existing: true``."""
+        job = _workflow("release.yml")["jobs"]["release"]
+        publish = next(s for s in job["steps"] if "gh-action-pypi-publish" in str(s.get("uses", "")))
+        options = publish.get("with") or {}
+&gt;       assert str(options.get("skip-existing", "false")).lower() == "true", options
+E       AssertionError: {}
+E       assert 'false' == 'true'
+E         
+E         - true
+E         + false
+
+tests/qa/packaging/test_qa_packaging_workflows.py:209: AssertionError</failure></testcase><testcase classname="tests.qa.packaging.test_qa_packaging_workflows" name="test_pypi_precheck_fails_closed_when_pypi_is_unreachable" time="0.515"><failure message="AssertionError: ('503', 0, '')&#10;assert (0 == 0) == False&#10; +  where 0 = CompletedProcess(args=['bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c', 'status=$(curl -s -o /dev/null -w &quot;%{... then\n  echo &quot;::error::handu-flow $VERSION is already on PyPI.&quot;\n  exit 1\nfi\n'], returncode=0, stdout='', stderr='').returncode">tmp_path = PosixPath('/tmp/pytest-of-root/pytest-426/test_pypi_precheck_fails_close0')
+
+    def test_pypi_precheck_fails_closed_when_pypi_is_unreachable(tmp_path: Path) -&gt; None:
+        """QA-DEFECT C66 (second part). docs/RELEASE_PROCESS.md "Lifecycle": "validate: ... tag
+        and PyPI version unused". Only a 404 proves the version is unused; when the lookup
+        fails the check must stop. The fake curl behaves like real ``curl -s -w %{http_code}``:
+        a network error prints 000 and exits 7 (bash -e then stops the step: fails closed,
+        correct); an HTTP 503 or 429 prints the code and exits 0, and the step treats it as
+        "not on PyPI" (fails open: defect). No network."""
+        step = _step(_workflow("release.yml")["jobs"]["validate"], "Version is not on PyPI yet")
+        for status, should_pass in (("404", True), ("200", False), ("000", False), ("503", False)):
+            sandbox = _release_sandbox(tmp_path / status, CHANGELOG.format(v="1.0.2"), [], status)
+            result = _run_step(step["run"], sandbox, "1.0.2")
+&gt;           assert (result.returncode == 0) == should_pass, (status, result.returncode, result.stdout)
+E           AssertionError: ('503', 0, '')
+E           assert (0 == 0) == False
+E            +  where 0 = CompletedProcess(args=['bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c', 'status=$(curl -s -o /dev/null -w "%{... then\n  echo "::error::handu-flow $VERSION is already on PyPI."\n  exit 1\nfi\n'], returncode=0, stdout='', stderr='').returncode
+
+tests/qa/packaging/test_qa_packaging_workflows.py:223: AssertionError</failure></testcase><testcase classname="tests.qa.packaging.test_qa_packaging_workflows" name="test_release_validate_rejects_malformed_and_existing_versions" time="0.993" /><testcase classname="tests.qa.packaging.test_qa_packaging_workflows" name="test_release_refuses_a_version_below_the_latest_tag" time="0.198"><failure message="AssertionError: ['Version is MAJOR.MINOR.PATCH: rc=0  ', 'Tag does not exist yet: rc=0  ', 'Version is not on PyPI yet: rc=0  ', 'Changelog has a section for this version: rc=0  ']&#10;assert not True">tmp_path = PosixPath('/tmp/pytest-of-root/pytest-426/test_release_refuses_a_version0')
+
+    def test_release_refuses_a_version_below_the_latest_tag(tmp_path: Path) -&gt; None:
+        """QA-DEFECT C72. docs/RELEASE_PROCESS.md: "handu-flow follows Semantic Versioning"; a
+        PATCH/MINOR/MAJOR release moves the version forward ("release `X.Y.(Z+1)`"). Invariant,
+        not stated in docs: validate refuses a version not greater than the highest existing
+        ``v*`` tag. Actual: after v1.0.0 and v1.0.1, version 0.9.0 with a CHANGELOG section passes
+        every validate step (and gh release create would mark it Latest)."""
+        sandbox = _release_sandbox(
+            tmp_path / "low", CHANGELOG.format(v="0.9.0"), ["v1.0.0", "v1.0.1"], "404"
+        )
+        passed, log = _validate_job_passes(sandbox, "0.9.0")
+&gt;       assert not passed, log
+E       AssertionError: ['Version is MAJOR.MINOR.PATCH: rc=0  ', 'Tag does not exist yet: rc=0  ', 'Version is not on PyPI yet: rc=0  ', 'Changelog has a section for this version: rc=0  ']
+E       assert not True
+
+tests/qa/packaging/test_qa_packaging_workflows.py:263: AssertionError</failure></testcase><testcase classname="tests.qa.packaging.test_qa_packaging_workflows" name="test_actions_are_pinned_to_commit_shas" time="0.042"><failure message="AssertionError: ['release.yml:release: actions/download-artifact@v8', 'release.yml:release: actions/download-artifact@v8', 'release.yml:release: pypa/gh-action-pypi-publish@release/v1']&#10;assert ['release.yml...h@release/v1'] == []&#10;  &#10;  Left contains 3 more items, first extra item: 'release.yml:release: actions/download-artifact@v8'&#10;  Use -v to get more diff">def test_actions_are_pinned_to_commit_shas() -&gt; None:
+        """QA-DEFECT C73. SECURITY.md: "Releases are published from GitHub Actions with PyPI
+        Trusted Publishing, without long-lived API tokens." The publishing job holds
+        ``id-token: write`` and ``contents: write``; a movable tag/branch ref (``@release/v1``,
+        ``@v7``) lets whoever moves it run code with those rights. Invariant, not stated in
+        docs: every third-party ``uses:`` is pinned to a full 40-character commit SHA (at least
+        in the job that publishes)."""
+        unpinned: list[str] = []
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            for job_name, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items():
+                for step in job.get("steps", []):
+                    uses = step.get("uses")
+                    if uses and not uses.startswith("./") and not SHA.match(uses):
+                        unpinned.append(f"{path.name}:{job_name}: {uses}")
+        publish = [u for u in unpinned if u.startswith("release.yml:release:")]
+&gt;       assert publish == [], publish
+E       AssertionError: ['release.yml:release: actions/download-artifact@v8', 'release.yml:release: actions/download-artifact@v8', 'release.yml:release: pypa/gh-action-pypi-publish@release/v1']
+E       assert ['release.yml...h@release/v1'] == []
+E         
+E         Left contains 3 more items, first extra item: 'release.yml:release: actions/download-artifact@v8'
+E         Use -v to get more diff
+
+tests/qa/packaging/test_qa_packaging_workflows.py:287: AssertionError</failure></testcase><testcase classname="tests.qa.packaging.test_qa_packaging_workflows" name="test_release_publish_job_permissions_are_scoped" time="0.012" /><testcase classname="tests.qa.packaging.test_qa_packaging_workflows" name="test_workflows_pass_actionlint" time="0.011" /></testsuite></testsuites>

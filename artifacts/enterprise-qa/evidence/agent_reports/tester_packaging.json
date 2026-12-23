@@ -1,0 +1,427 @@
+{
+ "area": "packaging",
+ "summary": "I built the wheel and sdist from a clean copy of the current tree (HEAD aacdef7, branch dev). setuptools-scm computed the version 1.0.1.dev12+gaacdef717. I copied both files to /home/user/handuflow/dist/, which git ignores.\n\nThe wheel is clean: 99 files, all under handuflow/ plus the dist-info, and every git-tracked module is present. The sdist has 394 entries: the source, docs, scripts, tests/{unit,integration,fixtures,packaging,qa harness}, the 20 fixture config.ini files and setup.cfg. It contains no artifacts/, examples/, .github/, logs, uat_test/, build/ or .claude/.\n\nThe 4 existing packaging tests pass against these dists (junit_existing_packaging.xml).\n\nClean-venv installs, each with its own warehouse and Derby metastore and one JVM at a time:\n- (a) Wheel with no extras: `import handuflow` gives the documented hint naming the spark extra.\n- (a2) pyspark 4.3.0 installed but no delta-spark: the import fails with a bare `No module named 'delta'` (C70).\n- (b) Wheel[spark] on pyspark 4.3.0: passes. The end-to-end script runs FULL_LOAD plus INCREMENTAL_CDC through Orchestrator three times (initial; after update/delete/insert; unchanged). After every run it checks against a time-travel oracle: complete row multisets, types, handuflow.sourceVersion and loadType, the metadata columns, the SHA-256 hash format, exactly one MERGE data commit, and no data commit when nothing changed. The harness smoke test also passes, importing the installed package.\n- (c) Sdist[spark] on pyspark 4.3.0: passes.\n- pyspark 4.1.4 + delta-spark 4.5.0: passes. The first attempt failed with a transient Ivy resolution error for delta-spark_4.1_2.13; the rerun passed and the smoke test passed (log kept).\n- pyspark 4.2.1 + delta-spark 4.5.0: passes.\n- Python 3.11 and 3.12: pip refuses the install because of Requires-Python >=3.13, which is correct.\n- Java 17 and Python 3.14: not present on this machine.\n\nRunning the sdist's own test file from the extracted sdist fails test_sandbox_feeds_pass with FileNotFoundError on examples/handuflow_dir (C68).\n\nC69 experiment: in a scratch clone (the repo itself was not changed), I committed uat_test/ (config.ini, SQL), .claude/settings.local.json and reports/pytest_report.xlsx. All of them shipped in the sdist, and the 4 existing packaging tests still passed.\n\nactionlint 1.7.12 reports no errors.\n\nI wrote 22 pytest tests in tests/qa/packaging. The dist tests skip cleanly when dist/ is empty (verified: 12 skipped) and no test needs network. Final run of the whole folder: 11 passed, 11 failed, 0 skipped, 0 errors. All 11 failures are intended defect reproductions with QA-DEFECT ids.\n\nCandidate statuses:\n- Reproduced: C65, C66 (the upload can't be safely re-run; the PyPI pre-check fails open on HTTP 5xx/429 but correctly fails closed on network errors), C68, C69, C70, C71, C72, C73.\n- Partially reproduced: C64 (the gap is real, but RELEASE_PROCESS documents the light ci-dev design) and C67 (the version-range contradiction is real; pyspark 4.1.4, 4.2.1 and 4.3.0 actually work; Java 17 could not be tested).\n\nMemory used: none bore on this task beyond the no-git-changes rule, which I followed. The clone experiment ran only in a scratchpad clone.",
+ "final_counts": {
+  "passed": 11,
+  "failed": 11,
+  "skipped": 0,
+  "errors": 0
+ },
+ "junit_path": "/home/user/handuflow/artifacts/enterprise-qa/evidence/packaging/junit.xml",
+ "tests": [
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_dists.py::test_wheel_has_no_repository_leakage",
+   "component": "wheel",
+   "scenario": "Wheel top-level entries and leakage patterns",
+   "expected": "only handuflow/ and dist-info; no tests/artifacts/uat_test/logs/.claude/reports/build/ini/log",
+   "actual": "clean",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_dists.py::test_wheel_contains_every_tracked_source_module",
+   "component": "wheel",
+   "scenario": "Wheel .py set vs git ls-files src/handuflow + _version.py",
+   "expected": "identical",
+   "actual": "identical (namespace dirs included)",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_dists.py::test_wheel_metadata_requirements_and_extras",
+   "component": "wheel metadata",
+   "scenario": "Requires-Python, hard deps, spark extra, extras list",
+   "expected": ">=3.13, PyYAML only, spark=pyspark+delta-spark, extras spark/test/dev/docs",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_dists.py::test_wheel_version_matches_dist_info",
+   "component": "wheel",
+   "scenario": "_version.py vs METADATA vs filename",
+   "expected": "same version",
+   "actual": "1.0.1.dev12+gaacdef717 everywhere",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_dists.py::test_wheel_pyspark_range_is_installable_with_delta_spark",
+   "component": "pyproject/README compatibility",
+   "scenario": "Every pyspark version the wheel accepts must be accepted by delta-spark 4.5.0",
+   "expected": "no unsatisfiable versions",
+   "actual": "4.3.1, 4.4.0, 4.9.0 allowed by pyspark<5,>=4.1 but delta-spark needs pyspark<=4.3.0",
+   "status": "failed",
+   "defect_ids": "C67"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_dists.py::test_sdist_top_level_is_an_allow_list",
+   "component": "sdist",
+   "scenario": "Allow-list of sdist top-level entries; no log/ipynb/xlsx/derby/reports/scale",
+   "expected": "only allowed entries",
+   "actual": "current sdist clean",
+   "status": "passed",
+   "defect_ids": "C69 (guard)"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_dists.py::test_sdist_tests_do_not_need_pruned_directories",
+   "component": "sdist/MANIFEST.in",
+   "scenario": "Shipped tests referencing pruned examples/ or .github/",
+   "expected": "none",
+   "actual": "test_validation_load_and_addresses.py -> examples/",
+   "status": "failed",
+   "defect_ids": "C68"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_dists.py::test_import_without_pyspark_names_the_spark_extra",
+   "component": "handuflow/__init__.py",
+   "scenario": "Import from the wheel with only PyYAML",
+   "expected": "ModuleNotFoundError with pip install \"handu-flow[spark]\"",
+   "actual": "as documented",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_dists.py::test_import_without_delta_names_the_spark_extra",
+   "component": "handuflow/__init__.py",
+   "scenario": "Import from the wheel with pyspark+py4j but no delta",
+   "expected": "install hint naming the spark extra",
+   "actual": "bare ModuleNotFoundError: No module named 'delta' from load_strategy/base.py:18",
+   "status": "failed",
+   "defect_ids": "C70"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_dists.py::test_documented_public_api_is_exported",
+   "component": "public API",
+   "scenario": "Names under API_REFERENCE 'Public API' vs built wheel __all__",
+   "expected": "all documented names exported",
+   "actual": "ValidationError missing",
+   "status": "failed",
+   "defect_ids": "C71"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_dists.py::test_validation_error_importable_from_top_level",
+   "component": "public API",
+   "scenario": "from handuflow import ValidationError",
+   "expected": "works and is the class ValidationRunner raises",
+   "actual": "ImportError: cannot import name 'ValidationError'",
+   "status": "failed",
+   "defect_ids": "C71"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_dists.py::test_all_exported_names_resolve_in_built_wheel",
+   "component": "public API",
+   "scenario": "__all__ names resolve and are unique; __version__ == metadata",
+   "expected": "yes",
+   "actual": "yes",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_workflows.py::test_ci_dev_runs_what_release_process_documents",
+   "component": "ci-dev.yml",
+   "scenario": "ci-dev runs the documented format/lint/mypy/import/unit/e2e on push and PR to dev",
+   "expected": "present",
+   "actual": "present",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_workflows.py::test_every_dev_push_runs_full_integration_and_packaging_checks",
+   "component": "ci-dev.yml",
+   "scenario": "Dev gate runs tests/integration and tests/packaging; push runs not cancelled",
+   "expected": "full integration + packaging, no cancel-in-progress on push",
+   "actual": "targets only tests/unit and tests/integration/orchestrator/end_to_end; cancel-in-progress: true",
+   "status": "failed",
+   "defect_ids": "C64"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_workflows.py::test_release_tests_the_commit_it_publishes",
+   "component": "release.yml",
+   "scenario": "Jobs before 'release' run unit and integration suites on GITHUB_SHA",
+   "expected": "tests/unit + tests/integration (or tests)",
+   "actual": "only tests/packaging (+ FULL_LOAD example smoke)",
+   "status": "failed",
+   "defect_ids": "C65"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_workflows.py::test_pypi_upload_can_be_rerun_after_partial_upload",
+   "component": "release.yml",
+   "scenario": "gh-action-pypi-publish step has skip-existing: true (RELEASE_PROCESS re-run promise)",
+   "expected": "skip-existing true",
+   "actual": "no 'with' options at all",
+   "status": "failed",
+   "defect_ids": "C66"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_workflows.py::test_pypi_precheck_fails_closed_when_pypi_is_unreachable",
+   "component": "release.yml",
+   "scenario": "Run the 'Version is not on PyPI yet' step with a fake curl: 404, 200, 000 (exit 7), 503",
+   "expected": "only 404 passes",
+   "actual": "404 passes, 200 fails, 000 fails (bash -e: correct), 503 passes (fails open)",
+   "status": "failed",
+   "defect_ids": "C66"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_workflows.py::test_release_validate_rejects_malformed_and_existing_versions",
+   "component": "release.yml",
+   "scenario": "Validate steps run for real in a temp git repo: good version, malformed versions, existing tag, missing CHANGELOG section",
+   "expected": "good accepted, bad rejected",
+   "actual": "as expected",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_workflows.py::test_release_refuses_a_version_below_the_latest_tag",
+   "component": "release.yml",
+   "scenario": "Tags v1.0.0 and v1.0.1, VERSION=0.9.0 with a CHANGELOG section",
+   "expected": "validate fails",
+   "actual": "all 4 validate steps exit 0",
+   "status": "failed",
+   "defect_ids": "C72"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_workflows.py::test_actions_are_pinned_to_commit_shas",
+   "component": ".github/workflows",
+   "scenario": "Every third-party uses: pinned to a 40-char SHA, at least in the publishing job",
+   "expected": "pinned",
+   "actual": "release job: download-artifact@v8 (x2) and pypa/gh-action-pypi-publish@release/v1; every workflow uses tags",
+   "status": "failed",
+   "defect_ids": "C73"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_workflows.py::test_release_publish_job_permissions_are_scoped",
+   "component": "release.yml",
+   "scenario": "Default read-only permissions; only the release job has write access, behind the pypi environment; main-only guard; no inputs interpolation in run",
+   "expected": "scoped",
+   "actual": "scoped",
+   "status": "passed"
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_workflows.py::test_workflows_pass_actionlint",
+   "component": ".github/workflows",
+   "scenario": "actionlint 1.7.12 on all workflows",
+   "expected": "rc 0",
+   "actual": "rc 0",
+   "status": "passed"
+  },
+  {
+   "test_id": "manual:existing tests/packaging against built dists",
+   "component": "tests/packaging",
+   "scenario": "pytest --confcutdir=tests/packaging tests/packaging with dist/ present",
+   "expected": "pass",
+   "actual": "4 passed (junit_existing_packaging.xml)",
+   "status": "passed"
+  },
+  {
+   "test_id": "manual:e2e wheel[spark] pyspark 4.3.0 (v_w43)",
+   "component": "install/compat",
+   "scenario": "hf_qa_packaging_e2e.py FULL_LOAD+INCREMENTAL_CDC x3 via Orchestrator, plus harness smoke, in a clean venv",
+   "expected": "pass",
+   "actual": "e2e failures [] ; smoke 2 passed",
+   "status": "passed"
+  },
+  {
+   "test_id": "manual:e2e sdist[spark] pyspark 4.3.0 (v_sd43)",
+   "component": "install/compat",
+   "scenario": "same, installed from the sdist",
+   "expected": "pass",
+   "actual": "e2e failures [] ; smoke 2 passed",
+   "status": "passed"
+  },
+  {
+   "test_id": "manual:e2e wheel pyspark 4.1.4 + delta-spark 4.5.0 (v_414)",
+   "component": "compat",
+   "scenario": "same",
+   "expected": "pass",
+   "actual": "attempt 1: Ivy could not resolve delta-spark_4.1_2.13 (transient); rerun e2e failures [] ; smoke 2 passed",
+   "status": "passed"
+  },
+  {
+   "test_id": "manual:e2e wheel pyspark 4.2.1 + delta-spark 4.5.0 (v_421)",
+   "component": "compat",
+   "scenario": "same",
+   "expected": "pass",
+   "actual": "e2e failures [] ; smoke 2 passed",
+   "status": "passed"
+  },
+  {
+   "test_id": "manual:install on python3.11/3.12",
+   "component": "metadata",
+   "scenario": "pip install --no-deps wheel",
+   "expected": "refused (Requires-Python >=3.13)",
+   "actual": "refused with 'requires a different Python'",
+   "status": "passed"
+  },
+  {
+   "test_id": "manual:sdist own test file from extracted sdist",
+   "component": "sdist",
+   "scenario": "pytest test_validation_load_and_addresses.py inside extracted sdist",
+   "expected": "all pass",
+   "actual": "28 passed, test_sandbox_feeds_pass FAILED (examples/handuflow_dir missing)",
+   "status": "failed",
+   "defect_ids": "C68"
+  },
+  {
+   "test_id": "manual:C69 leak experiment (scratch clone)",
+   "component": "tests/packaging",
+   "scenario": "commit uat_test/, .claude/settings.local.json, reports/*.xlsx in a scratch clone, build, run the existing packaging tests",
+   "expected": "packaging tests fail",
+   "actual": "all leaked into the sdist; existing tests 4 passed",
+   "status": "failed",
+   "defect_ids": "C69"
+  }
+ ],
+ "defects": [
+  {
+   "id": "C64",
+   "title": "Dev CI skips the integration and packaging suites; push runs cancelled by later pushes",
+   "status": "partially_reproduced",
+   "severity": "P3",
+   "component": ".github/workflows/ci-dev.yml",
+   "reproduction": "tests/qa/packaging/test_qa_packaging_workflows.py::test_every_dev_push_runs_full_integration_and_packaging_checks: ci-dev pytest targets are only tests/unit and tests/integration/orchestrator/end_to_end, and concurrency has cancel-in-progress: true",
+   "root_cause": "ci-dev.yml is a light gate by design (RELEASE_PROCESS Lifecycle documents it). The full integration and packaging suites run only on PRs into main. DEVELOPMENT.md 'ci-dev.yml must pass' is the only gate on dev.",
+   "data_integrity_impact": "Regressions in APPEND/CDC/SCD2, DQ, validation or packaging can sit on dev (and in UAT builds from it) until the release PR. No direct data impact on released code.",
+   "expected_per": "Invariant: every change to the integration branch runs the whole suite (docs describe the narrower design)",
+   "suggested_fix": "Run tests/integration and tests/packaging (or tests) in ci-dev; set cancel-in-progress only for pull_request events",
+   "test_ids": "test_every_dev_push_runs_full_integration_and_packaging_checks"
+  },
+  {
+   "id": "C65",
+   "title": "Release workflow publishes without running unit/integration tests on the released commit",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": ".github/workflows/release.yml",
+   "reproduction": "test_release_tests_the_commit_it_publishes: the jobs that 'release' needs (validate, build) run only tests/packaging and the FULL_LOAD example smoke",
+   "root_cause": "The workflow relies on manually configured branch protection and pr-validation of a different head (e.g. after the CHANGELOG-rename PR)",
+   "data_integrity_impact": "An untested commit can be published irreversibly to PyPI",
+   "expected_per": "Invariant, not stated in docs (RELEASE_PROCESS: PyPI files cannot be replaced)",
+   "suggested_fix": "Run pytest tests/unit tests/integration in the build job on GITHUB_SHA before upload",
+   "test_ids": "test_release_tests_the_commit_it_publishes"
+  },
+  {
+   "id": "C66",
+   "title": "Re-running the PyPI upload after a partial upload fails; the PyPI pre-check fails open on HTTP errors",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": ".github/workflows/release.yml",
+   "reproduction": "test_pypi_upload_can_be_rerun_after_partial_upload: the publish step has no skip-existing. test_pypi_precheck_fails_closed_when_pypi_is_unreachable: with a fake curl, 503 passes the 'not on PyPI' step. A network error (000, exit 7) correctly stops the step under bash -e, so that half of the recon claim is refuted.",
+   "root_cause": "No skip-existing: true on pypa/gh-action-pypi-publish; the status check treats any code other than 200 as 'not published'",
+   "data_integrity_impact": "A version can end up half-published (wheel only) with no documented recovery; on a PyPI 5xx/429 the existence check is bypassed (the upload would still be refused by PyPI for an existing file)",
+   "expected_per": "docs/RELEASE_PROCESS.md 'If something fails': re-run the failed jobs ... the same files are uploaded",
+   "suggested_fix": "Add with: skip-existing: true; require status == 404 to continue",
+   "test_ids": "test_pypi_upload_can_be_rerun_after_partial_upload, test_pypi_precheck_fails_closed_when_pypi_is_unreachable"
+  },
+  {
+   "id": "C67",
+   "title": "Compatibility claims: PySpark '4.1 - 4.x' / pyspark<5 contradicted by delta-spark 4.5.0's pyspark<=4.3.0",
+   "status": "partially_reproduced",
+   "severity": "P3",
+   "component": "pyproject.toml, README.md",
+   "reproduction": "test_wheel_pyspark_range_is_installable_with_delta_spark fails (4.3.1, 4.4.0, 4.9.0 are allowed by the wheel but not by delta-spark). Matrix: pyspark 4.1.4, 4.2.1 and 4.3.0 with delta-spark 4.5.0 all pass the end-to-end script and the harness smoke test, so the 4.1/4.2 claim holds. Java 17 is not installed here.",
+   "root_cause": "The upper bound in the spark extra (<5) and the README '4.x' ignore delta-spark's cap; no CI matrix covers 4.1/4.2 or Java 17",
+   "data_integrity_impact": "None directly; install-time downgrade or resolver conflict for users on newer pyspark",
+   "expected_per": "README.md Supported platforms",
+   "suggested_fix": "Cap pyspark<=4.3 (or <4.4) in the spark extra and README; add CI legs for pyspark 4.1/4.2 and Java 17",
+   "test_ids": "test_wheel_pyspark_range_is_installable_with_delta_spark; manual matrix (matrix_results.txt)"
+  },
+  {
+   "id": "C68",
+   "title": "sdist ships a test that needs the pruned examples/ directory",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": "MANIFEST.in / tests/integration/platform/validation/rules/test_validation_load_and_addresses.py",
+   "reproduction": "test_sdist_tests_do_not_need_pruned_directories fails. In the extracted sdist, pytest on that file: 28 passed, test_sandbox_feeds_pass FAILED with FileNotFoundError on .../examples/handuflow_dir (sdist_suite_run.log)",
+   "root_cause": "'prune examples' in MANIFEST.in while a shipped test copies examples/handuflow_dir; scripts/smoke_installed.py also silently skips its end-to-end part for the same reason",
+   "data_integrity_impact": "None; downstream packagers cannot run the shipped suite green",
+   "expected_per": "MANIFEST.in: 'The source distribution ships the library, its tests and docs'",
+   "suggested_fix": "Ship examples/handuflow_dir (without logs) or move the sandbox fixture under tests/fixtures",
+   "test_ids": "test_sdist_tests_do_not_need_pruned_directories"
+  },
+  {
+   "id": "C69",
+   "title": "Packaging tests miss sdist leakage (uat_test/, .claude/, reports/, ...)",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": "tests/packaging/test_distributions.py",
+   "reproduction": "Scratch clone: committed uat_test/ (config.ini, q.sql), .claude/settings.local.json and reports/pytest_report.xlsx, ran python -m build; all of them appear in the sdist (c69_leak_sdist_entries.txt) and the existing 4 packaging tests pass (c69_existing_packaging_tests_on_leaky_sdist.txt). The current dev sdist is clean (test_sdist_top_level_is_an_allow_list passes). The wheel is complete (test_wheel_contains_every_tracked_source_module passes).",
+   "root_cause": "setuptools-scm ships every tracked file; the test only deny-lists examples/.github/tests/scale/.log/.ipynb/derby",
+   "data_integrity_impact": "Possible shipping of local config or secrets files (.claude/settings.local.json) in a public sdist",
+   "expected_per": "MANIFEST.in: repository tooling and local artefacts stay out",
+   "suggested_fix": "Adopt an allow-list check (as in test_sdist_top_level_is_an_allow_list) in tests/packaging; prune uat_test/.claude/reports in MANIFEST.in",
+   "test_ids": "test_sdist_top_level_is_an_allow_list (guard); manual leak experiment"
+  },
+  {
+   "id": "C70",
+   "title": "Importing with PySpark but without delta-spark gives a bare ModuleNotFoundError",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": "src/handuflow/__init__.py",
+   "reproduction": "test_import_without_delta_names_the_spark_extra. Also a clean venv with pyspark==4.3.0 + PyYAML + the wheel (--no-deps): 'ModuleNotFoundError: No module named delta' from load_strategy/base.py:18 (import_without_spark.log). The no-pyspark case gives the documented hint.",
+   "root_cause": "The guard checks only 'import pyspark'; delta is imported later, deep in the eager import chain",
+   "data_integrity_impact": "None; poor diagnostics on managed runtimes that lack delta-spark",
+   "expected_per": "The guard's own message ('needs PySpark and Delta Lake'); invariant for the delta-only case",
+   "suggested_fix": "Also try 'import delta' in the guard with the same message",
+   "test_ids": "test_import_without_delta_names_the_spark_extra"
+  },
+  {
+   "id": "C71",
+   "title": "ValidationError documented as public API but not exported",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": "src/handuflow/__init__.py / docs/API_REFERENCE.md",
+   "reproduction": "test_documented_public_api_is_exported (missing: ValidationError); test_validation_error_importable_from_top_level: ImportError: cannot import name 'ValidationError' from 'handuflow'",
+   "root_cause": "ValidationError (handuflow.platform.exceptions.domains.validation) is not re-exported in handuflow.__all__",
+   "data_integrity_impact": "None; callers must import from an internal namespace module",
+   "expected_per": "API_REFERENCE.md: Everything listed under Public API is exported from the top level",
+   "suggested_fix": "Export ValidationError (and its catalog) from handuflow and add a docs-vs-__all__ test",
+   "test_ids": "test_documented_public_api_is_exported, test_validation_error_importable_from_top_level"
+  },
+  {
+   "id": "C72",
+   "title": "Release accepts a version lower than the latest tag",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": ".github/workflows/release.yml",
+   "reproduction": "test_release_refuses_a_version_below_the_latest_tag: in a temp git repo with v1.0.0 and v1.0.1, VERSION=0.9.0 with a CHANGELOG section, all 4 validate steps exit 0 (curl faked to 404)",
+   "root_cause": "No monotonicity check against git tag -l 'v*' | sort -V | tail -1",
+   "data_integrity_impact": "A lower version can be published and marked Latest on GitHub",
+   "expected_per": "Invariant; RELEASE_PROCESS (SemVer, release X.Y.(Z+1))",
+   "suggested_fix": "Add a step requiring VERSION > highest v* tag (sort -V)",
+   "test_ids": "test_release_refuses_a_version_below_the_latest_tag"
+  },
+  {
+   "id": "C73",
+   "title": "Mutable action refs, including the PyPI publisher in the id-token job",
+   "status": "reproduced",
+   "severity": "P3",
+   "component": ".github/workflows/*.yml",
+   "reproduction": "test_actions_are_pinned_to_commit_shas: release job uses actions/download-artifact@v8 (x2) and pypa/gh-action-pypi-publish@release/v1; every workflow uses tag refs (workflow_uses.txt)",
+   "root_cause": "Actions referenced by tag or branch, not commit SHA",
+   "data_integrity_impact": "Supply-chain risk: a moved ref runs with id-token: write and contents: write",
+   "expected_per": "Invariant; SECURITY.md Trusted Publishing statement",
+   "suggested_fix": "Pin to full SHAs (with version comments); add zizmor or CodeQL 'actions' scanning",
+   "test_ids": "test_actions_are_pinned_to_commit_shas"
+  }
+ ],
+ "untestable": [
+  {
+   "scenario": "Run the end-to-end script under Java 17",
+   "reason": "Only OpenJDK 21 is installed (/usr/lib/jvm: java-21-openjdk-amd64, openjdk-21); installing a JDK is outside the allowed network/package scope",
+   "alternative": "On a machine with Temurin 17: JAVA_HOME=<jdk17> /tmp/.../pkg/v_w43/bin/python -I artifacts/enterprise-qa/evidence/packaging/hf_qa_packaging_e2e.py <tmpdir> (or add java-version: 17 to a CI matrix leg)"
+  },
+  {
+   "scenario": "Python 3.14 compatibility",
+   "reason": "Only python3.11, 3.12 and 3.13 exist in /usr/bin; 3.11 and 3.12 were tested and are refused by Requires-Python",
+   "alternative": "python3.14 -m venv v && v/bin/pip install 'dist/*.whl[spark]' && run hf_qa_packaging_e2e.py"
+  },
+  {
+   "scenario": "PySpark > 4.3 (the README '4.x' claim)",
+   "reason": "No pyspark release above 4.3.0 exists on PyPI (latest 4.3.0); the conflict is shown statically against delta-spark's Requires-Dist",
+   "alternative": "Once pyspark 4.4 is released: pip install pyspark==4.4.* 'handu-flow[spark]' and watch the resolver downgrade or conflict"
+  },
+  {
+   "scenario": "Real PyPI partial-upload and re-run (C66) and a real release dispatch (C65/C72)",
+   "reason": "Needs GitHub Actions and a (Test)PyPI project with trusted publishing; not available offline",
+   "alternative": "On a fork with TestPyPI: twine upload only the wheel, then re-run the release job and watch the 400 File already exists; dispatch release.yml with version=0.9.0"
+  },
+  {
+   "scenario": "macOS support claim",
+   "reason": "Linux only",
+   "alternative": "CI leg runs-on: macos-latest running the e2e script"
+  }
+ ],
+ "harness_problems": "No defects in the shared harness. Notes:\n(1) tests/qa/conftest.py and tests/conftest.py import pyspark, delta and openpyxl at import time, so the harness smoke test can only run in venvs that have pytest and openpyxl as well as [spark]. I installed both in each matrix venv.\n(2) pyproject sets pythonpath=[\"src\"], so running the harness inside the repo imports the source tree rather than the installed package. run_matrix.sh copies tests/conftest.py, tests/qa/conftest.py, hf_qa_helpers.py and test_qa_harness_smoke.py into a scratch dir with its own pytest.ini, so the installed package is what gets tested.\n(3) configure_spark_with_delta_pip downloads the delta jar for each Spark minor version (delta-spark_4.1_2.13, 4.2, 4.3) from Maven Central at session start. A transient Ivy resolution failure made the first pyspark 4.1.4 attempt fail; the rerun passed.\n(4) Repo HEAD moved from aacdef7 by 2 commits while I worked (someone else's commit, which includes my matrix_results.txt). The dists in dist/ were built from aacdef7.\nEvidence is in /home/user/handuflow/artifacts/enterprise-qa/evidence/packaging/: build.log, wheel_contents.txt, sdist_contents.txt, metadata.txt, install_*.log, import_without_spark.log, e2e_v_*.log, smoke_v_*.log, junit_smoke_v_*.xml, matrix_results.txt, sdist_suite_run.log, c69_*.txt, actionlint.txt, workflow_uses.txt, skip_without_dist.log, junit_existing_packaging.xml, junit.xml, final_run.log, hf_qa_packaging_e2e.py, run_matrix.sh."
+}

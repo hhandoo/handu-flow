@@ -1,0 +1,117 @@
+{
+ "area": "packaging",
+ "rerun_counts": {
+  "passed": 11,
+  "failed": 11,
+  "skipped": 0,
+  "errors": 0
+ },
+ "unexpected_failures": "None. All 11 failures map to claimed defects: C64 (1), C65 (1), C66 (2), C67 (1), C68 (1), C70 (1), C71 (2), C72 (1), C73 (1). The C69 guard test passes. I ran the claimed-defect tests twice with -k and got the same 11 failed / 1 passed both times. Note: HEAD is now 14bca10 while dist/ was built from aacdef7. git diff aacdef7..HEAD shows no changes to src, MANIFEST.in, pyproject.toml, .github, tests/integration, docs or README, so the dists still match the product code.",
+ "verdicts": [
+  {
+   "id": "C64",
+   "verdict": "NOT_A_DEFECT",
+   "severity": "none",
+   "reproduced_twice": true,
+   "reasoning": "The test fails deterministically: ci-dev.yml runs only pytest tests/unit and tests/integration/orchestrator/end_to_end, with cancel-in-progress: true. But both files document this as the design. The ci-dev.yml header says 'Lightweight checks for every push to dev'. docs/RELEASE_PROCESS.md Lifecycle says 'ci-dev.yml: format, lint, mypy, imports, unit tests, e2e smoke', and 'pr-validation.yml: ... full tests, build' on dev->main. pr-validation.yml really does run tests/unit, tests/integration and tests/packaging. Cancelling superseded push runs per ref is a normal, deliberate choice. The test's invariant is the tester's own and contradicts the documented design. This is a process preference, not a product defect."
+  },
+  {
+   "id": "C65",
+   "verdict": "NOT_A_DEFECT",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "Reproduced: the jobs that release needs (validate, build) run only tests/packaging and smoke_installed.py. RELEASE_PROCESS Lifecycle documents exactly this ('build: wheel + sdist ..., twine check, packaging tests, clean-venv smoke test'). It relies on branch protection, which requires pr-validation checks (full unit + integration) before merging to main, as documented in One-time setup step 1. One residual gap remains: the CHANGELOG-rename PR's merge commit is tested only if branch protection requires up-to-date branches, which is not mandated. That is defence-in-depth hardening (P3 at most), not a product defect. The test's oracle is a reasonable but undocumented invariant."
+  },
+  {
+   "id": "C66",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "Part 1: in release.yml the 'Publish to PyPI' step (pypa/gh-action-pypi-publish@release/v1) has no with: block, so no skip-existing. RELEASE_PROCESS 'If something fails' says re-run the failed jobs and 'the same files are uploaded'. If one file was accepted before the failure, the re-run gets 400 File already exists. That is a real doc/behaviour gap, though rare. Part 2: the pre-check fails 'if [ \"$status\" = \"200\" ]' only, so any other code passes. The fake curl matches real 'curl -s -o /dev/null -w %{http_code}': HTTP 503 prints 503 and exits 0, and a network error prints 000 and exits non-zero. The test's failure tuple is ('503', 0, ''), confirming fail-open on 503, and the 000 case correctly fails closed. Impact is small: PyPI itself refuses a duplicate upload later, but only after the tag and GitHub Release exist. Both parts are real, operational, and have a workaround (delete the release or tag, or upload manually)."
+  },
+  {
+   "id": "C67",
+   "verdict": "TEST_BUG",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "The test fails deterministically, but its oracle is wrong. It requires every pyspark version the wheel allows (<5) to be accepted by the delta-spark version installed here (4.5.0, pyspark<=4.3.0). The wheel allows delta-spark>=4.5,<5, so a later delta-spark 4.x can legitimately cover pyspark 4.4+. pip will always resolve a compatible pair; nothing in handu-flow's metadata is unsatisfiable. Loose major-version upper bounds are standard practice. What remains is a documentation overstatement: README says 'PySpark 4.1 \u2013 4.x' and 'delta-spark 4.5 \u2013 4.x', which no released delta-spark yet backs beyond 4.3. README also says only 4.3.0 is tested in CI, and the tester's manual matrix shows 4.1.4/4.2.1/4.3.0 work. At most a P3 doc nit; the test should be rewritten to check the README claim, not the metadata."
+  },
+  {
+   "id": "C68",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "MANIFEST.in says 'prune examples' while stating 'The source distribution ships the library, its tests and docs'. The sdist has 0 entries matching 'examples' but does contain tests/integration/platform/validation/rules/test_validation_load_and_addresses.py. Its line 29, SANDBOX_DIR = Path(__file__).parents[5] / 'examples' / 'handuflow_dir', is used by test_sandbox_feeds_pass via shutil.copytree with no skip guard, so it raises FileNotFoundError when run from the sdist. The test's static regex detects that line correctly. Minor: it affects only downstream packagers running the sdist's tests."
+  },
+  {
+   "id": "C69",
+   "verdict": "NOT_A_DEFECT",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "There is no product defect. The current sdist is clean, and the guard test_sdist_top_level_is_an_allow_list passes. The claim is that the repo's own tests/packaging/test_distributions.py::test_sdist_excludes_local_artefacts only deny-lists /examples/, /.github/, /tests/scale/ (and logs etc.). That is accurate, so it would miss leaks of other committed files. Leakage requires someone to commit those files: uat_test/ and reports/ do not exist, and nothing tracked leaks. .gitignore does not cover uat_test/, .claude/settings.local.json or reports/, which makes an accidental commit plausible. This is a test-coverage and hardening gap (P3), not a defect in shipped artefacts."
+  },
+  {
+   "id": "C70",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "src/handuflow/__init__.py guards only 'import pyspark', yet its message says 'handu-flow needs PySpark and Delta Lake ... pip install \"handu-flow[spark]\"'. With an isolated path holding the wheel, yaml, pyspark and py4j (the probe import succeeds), 'import handuflow' fails with a bare 'ModuleNotFoundError: No module named delta' from data_flow_manager/load_strategy/base.py:18, with no hint. The isolation via -I -S and symlinks is sound. docs/INSTALLATION.md documents only the no-PySpark hint and assumes managed runtimes provide both packages, so this is a UX inconsistency. The error still names the missing module. P3."
+  },
+  {
+   "id": "C71",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "docs/API_REFERENCE.md line 3-4: 'Everything listed under Public API is exported from the top level ... Modules not re-exported there are internal'. The Errors table under Public API lists ValidationError, and the ValidationRunner section says failures are raised as ValidationError. src/handuflow/__init__.py does not import or export ValidationError (it exports ConfigurationError, StorageError, DataQualityError, DataFlowError, ...). 'from handuflow import ValidationError' fails with ImportError. The doc row names the internal module path, so the authors knew where it lives, but that contradicts the doc's own 'internal' rule. The oracle is the docs, which is independent. Workaround: catch HanduflowError. P3."
+  },
+  {
+   "id": "C72",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "I ran the real validate steps in a temp git repo with tags v1.0.0 and v1.0.1, a fake curl returning 404, and VERSION=0.9.0 with a CHANGELOG section. All 4 steps exit 0. The validate job has no monotonicity check. This is an undocumented invariant, mitigated by the required human approval of the pypi environment. Publishing 0.9.0 is irreversible on PyPI, but pip's highest-version resolution still picks 1.0.1, so impact is small. P3."
+  },
+  {
+   "id": "C73",
+   "verdict": "CONFIRMED",
+   "severity": "P3",
+   "reproduced_twice": true,
+   "reasoning": "In release.yml the release job, which holds contents: write and id-token: write, uses actions/download-artifact@v8 twice and pypa/gh-action-pypi-publish@release/v1, all mutable refs. Every other workflow uses tag refs. This is a supply-chain hardening finding (GitHub's hardening guidance recommends SHA pinning), not a documented requirement. The actions come from GitHub and PyPA themselves, and pypa documents @release/v1 as its recommended ref. Exploiting it requires compromise of those upstream repos. P3."
+  }
+ ],
+ "weak_tests": [
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_dists.py::test_wheel_metadata_requirements_and_extras",
+   "problem": "Checks dependency names and extra names only, never version specifiers. It would pass with wrong bounds such as pyspark>=3 or delta-spark<4.5, or with a wrong Requires-Python form that still contains the literal line."
+  },
+  {
+   "id": "tests/qa/packaging/test_qa_packaging_dists.py::test_sdist_top_level_is_an_allow_list",
+   "test_id": "tests/qa/packaging/test_qa_packaging_dists.py::test_sdist_top_level_is_an_allow_list",
+   "problem": "The allow-list applies only to top-level names. Leaked local files nested under allowed directories (tests/uat_test/config.ini, scripts/secrets.ini, docs/*.ini, .claude inside tests/) pass unless they hit the small extension or path deny-list. .ini and .sql are not denied."
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_workflows.py::test_ci_dev_runs_what_release_process_documents",
+   "problem": "Uses substring checks over joined run text ('mypy', 'ruff check', 'import handuflow'). A comment or echo containing these words would satisfy it. It does not check that the steps actually fail the job, for example that they are not continue-on-error."
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_workflows.py::test_release_validate_rejects_malformed_and_existing_versions",
+   "problem": "Each bad case asserts only that some step failed, not which one. For example, it would still pass if '1.0.1' (existing tag) were rejected by the changelog step instead of the tag step. It does not assert the error message."
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_dists.py::test_all_exported_names_resolve_in_built_wheel",
+   "problem": "Uses hasattr only. It would pass if __all__ were missing documented names or if names resolved to the wrong objects. Uniqueness and version equality are its only real checks. Reasonable as a smoke test, weak as an API contract."
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_workflows.py::test_workflows_pass_actionlint",
+   "problem": "It silently becomes a skip when actionlint is absent, so in CI without actionlint it asserts nothing. It passes here only because actionlint is installed next to the venv python."
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_dists.py::test_wheel_has_no_repository_leakage",
+   "problem": "Sound. Minor issue: LEAK_PARTS substring matching ('build/', 'tests/', 'reports/') could false-positive on a legitimate module path such as handuflow/reports/. That over-strictness does not weaken it."
+  },
+  {
+   "test_id": "tests/qa/packaging/test_qa_packaging_workflows.py::test_release_publish_job_permissions_are_scoped",
+   "problem": "Good overall. The script-injection check only looks for the literal '${{ inputs.' in run blocks, so other untrusted contexts (github.event.*, github.head_ref) would not be caught. The main-only check relies on steps[0] order."
+  }
+ ]
+}
