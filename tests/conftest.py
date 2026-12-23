@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections import defaultdict
 from collections.abc import Generator, Iterator
 from dataclasses import dataclass
@@ -28,7 +29,10 @@ from handuflow.platform.configurator.dataclasses.context import ConfigurationCon
 
 TEST_ROOT: Path = Path(__file__).resolve().parent
 REPORT_DIRECTORY: Path = TEST_ROOT / "reports"
-REPORT_FILE: Path = REPORT_DIRECTORY / "pytest_report.xlsx"
+# HF_PYTEST_REPORT_FILE lets concurrent pytest processes write separate reports.
+REPORT_FILE: Path = Path(
+    os.environ.get("HF_PYTEST_REPORT_FILE") or REPORT_DIRECTORY / "pytest_report.xlsx"
+)
 
 
 @pytest.fixture(scope="session")
@@ -153,7 +157,7 @@ def pytest_sessionfinish(
     Generate the Excel report after pytest finishes.
     """
 
-    REPORT_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    REPORT_FILE.parent.mkdir(parents=True, exist_ok=True)
 
     workbook = Workbook()
 

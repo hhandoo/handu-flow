@@ -1,8 +1,9 @@
 # The source distribution ships the library, its tests and docs; repository tooling
-# and local artefacts stay out.
+# and local artefacts (including QA evidence under artifacts/) stay out.
 prune .github
 prune examples
 prune tests/scale
 prune tests/reports
+prune artifacts
 global-exclude *.py[cod] __pycache__ *.log derby.log
 recursive-exclude * metastore_db spark-warehouse logs
