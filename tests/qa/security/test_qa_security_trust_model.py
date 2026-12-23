@@ -6,7 +6,7 @@ files are trusted input; custom_selection and custom_check "run the SQL they con
 
 Each entry below is a capability that tests in tests/qa/security demonstrated against
 the current code. A trust model that operators can rely on has to name each of them
-(QA-DEFECT C63: invariant, not stated in docs; the policy must describe what a
+(Regression for QA defect C63, fixed; invariant, not stated in docs: the policy must describe what a
 configuration author can actually do). The check is a case-insensitive search for any
 of the listed phrases.
 """
@@ -58,7 +58,7 @@ CAPABILITIES = {
 
 @pytest.mark.parametrize("capability", sorted(CAPABILITIES))
 def test_security_md_names_demonstrated_capability(capability: str) -> None:
-    """QA-DEFECT C63. SECURITY.md must name this demonstrated capability."""
+    """Regression for QA defect C63 (fixed). SECURITY.md must name this demonstrated capability."""
     text = SECURITY_MD.read_text(encoding="utf-8")
     patterns = CAPABILITIES[capability]
     assert any(re.search(p, text, re.IGNORECASE) for p in patterns), (

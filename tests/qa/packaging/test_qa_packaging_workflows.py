@@ -198,7 +198,7 @@ def test_release_tests_the_commit_it_publishes() -> None:
 
 
 def test_pypi_upload_can_be_rerun_after_partial_upload() -> None:
-    """QA-DEFECT C66. docs/RELEASE_PROCESS.md "If something fails": "Tag and GitHub Release
+    """Regression for QA defect C66 (fixed). docs/RELEASE_PROCESS.md "If something fails": "Tag and GitHub Release
     created, PyPI upload failed: ... re-run the failed jobs; the existing tag and release are
     kept and the same files are uploaded." If the wheel was accepted before the failure, a
     re-run uploads it again; PyPI answers 400 "File already exists" unless the publisher
@@ -210,7 +210,7 @@ def test_pypi_upload_can_be_rerun_after_partial_upload() -> None:
 
 
 def test_pypi_precheck_fails_closed_when_pypi_is_unreachable(tmp_path: Path) -> None:
-    """QA-DEFECT C66 (second part). docs/RELEASE_PROCESS.md "Lifecycle": "validate: ... tag
+    """Regression for QA defect C66 (fixed) (second part). docs/RELEASE_PROCESS.md "Lifecycle": "validate: ... tag
     and PyPI version unused". Only a 404 proves the version is unused; when the lookup
     fails the check must stop. The fake curl behaves like real ``curl -s -w %{http_code}``:
     a network error prints 000 and exits 7 (bash -e then stops the step: fails closed,
@@ -251,7 +251,7 @@ def test_release_validate_rejects_malformed_and_existing_versions(tmp_path: Path
 
 
 def test_release_refuses_a_version_below_the_latest_tag(tmp_path: Path) -> None:
-    """QA-DEFECT C72. docs/RELEASE_PROCESS.md: "handu-flow follows Semantic Versioning"; a
+    """Regression for QA defect C72 (fixed). docs/RELEASE_PROCESS.md: "handu-flow follows Semantic Versioning"; a
     PATCH/MINOR/MAJOR release moves the version forward ("release `X.Y.(Z+1)`"). Invariant,
     not stated in docs: validate refuses a version not greater than the highest existing
     ``v*`` tag. Actual: after v1.0.0 and v1.0.1, version 0.9.0 with a CHANGELOG section passes
@@ -270,7 +270,7 @@ SHA = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 
 
 def test_actions_are_pinned_to_commit_shas() -> None:
-    """QA-DEFECT C73. SECURITY.md: "Releases are published from GitHub Actions with PyPI
+    """Regression for QA defect C73 (fixed). SECURITY.md: "Releases are published from GitHub Actions with PyPI
     Trusted Publishing, without long-lived API tokens." The publishing job holds
     ``id-token: write`` and ``contents: write``; a movable tag/branch ref (``@release/v1``,
     ``@v7``) lets whoever moves it run code with those rights. Invariant, not stated in

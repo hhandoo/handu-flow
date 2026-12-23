@@ -2,12 +2,13 @@
 
 The source/target shape these tests treat as correct is the one the loader
 reads (load_manager.py builds Address(catalog, tuple(namespace), name, format))
-and the shipped sandbox uses: namespace is a list, catalog may be empty.
+and the example sandbox uses: namespace is a list, catalog may be empty. The check
+that the examples/handuflow_dir feeds themselves pass is in
+test_validation_examples_sandbox.py, which stays out of the sdist with examples/.
 """
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,6 @@ from handuflow.platform.validation.validations.enforce_source_and_target import 
 )
 
 LOAD_RULE = EnforceLoadDetails()
-SANDBOX_DIR = Path(__file__).parents[5] / "examples" / "handuflow_dir"
 ADDRESS_RULE = EnforceSourceAndTarget()
 
 
@@ -128,31 +128,6 @@ def test_source_without_catalog_passes(
     hf_dir = feed_dir({"source.catalog": catalog, "target.catalog": catalog})
 
     assert validate(ADDRESS_RULE, hf_dir).passed
-
-
-def test_sandbox_feeds_pass(
-    tmp_path: Path,
-    configure: Callable[..., Any],
-) -> None:
-    """
-    The feeds shipped in examples/handuflow_dir should pass the source/target rule.
-    """
-    from handuflow.platform.exceptions.domains.validation import ValidationError
-
-    sandbox_copy = tmp_path / "sandbox"
-    shutil.copytree(SANDBOX_DIR, sandbox_copy, ignore=shutil.ignore_patterns("logs"))
-    config = sandbox_copy / "config.ini"
-    config.write_text(
-        config.read_text(encoding="utf-8").replace(
-            "system_name=HanduFLOW", "system_name=HFValSandbox"
-        ),
-        encoding="utf-8",
-    )
-
-    try:
-        ADDRESS_RULE.validate(configure(sandbox_copy))
-    except ValidationError as exc:
-        pytest.fail(f"sandbox feeds fail validation: {exc.code} '{exc.message}'")
 
 
 @pytest.mark.parametrize("section", ["source", "target"])

@@ -5,5 +5,10 @@ prune examples
 prune tests/scale
 prune tests/reports
 prune artifacts
+# Tests that need a pruned directory stay out with it, so the shipped suite runs from
+# the extracted sdist: the example-sandbox check needs examples/, and the packaging QA
+# checks read .github/workflows and the repository's dist/.
+exclude tests/integration/platform/validation/rules/test_validation_examples_sandbox.py
+prune tests/qa/packaging
 global-exclude *.py[cod] __pycache__ *.log derby.log
 recursive-exclude * metastore_db spark-warehouse logs

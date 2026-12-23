@@ -19,7 +19,8 @@ feature branch ──PR──▶ dev        ci-dev.yml: format, lint, mypy, impo
 dev ──PR──▶ main                  pr-validation.yml: quality, bandit, full tests, build,
                                   twine check, wheel + sdist installed in clean venvs
 main ──Run workflow──▶ release.yml
-     validate   version format, tag and PyPI version unused, CHANGELOG section present
+     validate   version format, tag unused and version above the latest vX.Y.Z tag,
+                PyPI version unused (only a 404 counts), CHANGELOG section present
      build      wheel + sdist with the exact version, twine check, packaging tests,
                 clean-venv smoke test with the example project
      release    ⏸ waits for approval of the `pypi` environment, then:
@@ -81,8 +82,13 @@ These cannot be done from the repository and must be set up by a maintainer.
   again and re-run.
 - **Tag and GitHub Release created, PyPI upload failed:** fix the cause (usually the
   Trusted Publisher settings) and re-run the failed jobs; the existing tag and release
-  are kept and the same files are uploaded. To abandon the version instead, delete them:
-  `gh release delete vX.Y.Z --cleanup-tag`.
+  are kept and the same files are uploaded. Files PyPI already accepted before the failure
+  are skipped (`skip-existing`), so a partial upload can be completed by a re-run. To
+  abandon the version instead, delete them: `gh release delete vX.Y.Z --cleanup-tag`.
+- **validate stops with "Could not check PyPI":** PyPI answered something other than
+  200 or 404 (an outage or rate limit). Nothing was tagged or published; re-run later.
+- **validate stops with "not above the latest release tag":** versions only move
+  forward. Pick a version greater than the highest `vX.Y.Z` tag.
 - **Published with a defect:** PyPI files cannot be replaced. Yank the version on PyPI
   and release `X.Y.(Z+1)`.
 
@@ -95,3 +101,11 @@ pytest tests/packaging
 python -m venv /tmp/try && /tmp/try/bin/pip install "$(ls dist/*.whl)[spark]"
 (cd /tmp && /tmp/try/bin/python "$OLDPWD/scripts/smoke_installed.py")
 ```
+
+## Workflow actions
+
+Every third-party action in `.github/workflows` is pinned to a full commit SHA, with the
+release it came from in a comment (`uses: actions/checkout@<sha> # v7.0.1`). To update
+one, look up the commit of the new release tag (`git ls-remote
+https://github.com/<owner>/<repo> refs/tags/<tag>^{}`, or the tag itself when it is
+not annotated), replace both the SHA and the comment, and run `actionlint`.

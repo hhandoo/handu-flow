@@ -14,6 +14,17 @@ except ModuleNotFoundError as error:  # pragma: no cover - depends on the enviro
         'pip install "handu-flow[spark]"'
     ) from error
 
+try:
+    import delta  # noqa: F401
+except ModuleNotFoundError as error:  # pragma: no cover - depends on the environment
+    raise ModuleNotFoundError(
+        "handu-flow needs Delta Lake (the delta-spark package) as well as PySpark, and "
+        f"delta-spark is not installed ({error}). On a managed Spark platform use a "
+        "runtime that provides Delta Lake; elsewhere install it with: "
+        'pip install "handu-flow[spark]"',
+        name=error.name,
+    ) from error
+
 try:  # written by setuptools-scm at build/install time
     from handuflow._version import __version__
 except ModuleNotFoundError:  # pragma: no cover - source checkout that was never installed
@@ -41,6 +52,8 @@ from .platform.exceptions import (
     StorageError,
     StorageErrors,
 )
+from .platform.exceptions.domains.validation import ValidationError
+from .platform.exceptions.errors.validation import ValidationErrors
 from .platform.logging import StorageFileHandler, StorageRotatingFileHandler
 from .platform.storage import StorageManager, StoragePath, StorageProvider
 from .platform.validation import Validation, ValidationResult, ValidationRunner
@@ -73,4 +86,6 @@ __all__ = [
     "LoadErrors",
     "ManifestErrors",
     "PlanningErrors",
+    "ValidationError",
+    "ValidationErrors",
 ]
