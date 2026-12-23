@@ -125,7 +125,7 @@ def test_range_check_decimal_column_with_decimal_bounds(world: World, project: D
 def test_range_check_high_precision_decimal_is_not_compared_as_double(
     world: World, project: DQProject
 ) -> None:
-    """QA-DEFECT NEW-dq-4. README: range_check fails a row when the value is outside
+    """Regression for QA defect NEW-dq-4 (fixed). README: range_check fails a row when the value is outside
     [from_inc, to_exc).
 
     DECIMAL(38,18) 0.099999999999999999 is below from_inc 0.1 (whether 0.1 is read as the
@@ -167,7 +167,7 @@ def test_range_check_high_precision_decimal_is_not_compared_as_double(
 def test_range_check_numeric_bounds_on_text_values_report_failing_rows(
     world: World, project: DQProject
 ) -> None:
-    """QA-DEFECT NEW-dq-1. README: range_check fails a row when "the value is outside
+    """Regression for QA defect NEW-dq-1 (fixed). README: range_check fails a row when "the value is outside
     [from_inc, to_exc)"; API_REFERENCE: "Validation and data quality failures are returned
     as RunResult(success=False, ...)", DataQualityError covers check problems.
 
@@ -288,7 +288,7 @@ def _parse_literal(text: str) -> dt.date | dt.datetime:
 def test_range_check_native_timestamp_column_with_date_format(
     world: World, project: DQProject
 ) -> None:
-    """QA-DEFECT C20. CONFIGURATION.md: range_check takes "from_inc, to_exc and, for
+    """Regression for QA defect C20 (fixed). CONFIGURATION.md: range_check takes "from_inc, to_exc and, for
     timestamps, spark_timestamp_format"; README: fails rows outside [from_inc, to_exc).
 
     A TIMESTAMP column with bounds '2026-01-01' / '2027-01-01' and format 'yyyy-MM-dd'
@@ -312,7 +312,7 @@ def test_range_check_native_timestamp_column_with_date_format(
 def test_range_check_native_timestamp_ntz_column_with_date_format(
     world: World, project: DQProject
 ) -> None:
-    """QA-DEFECT C20. Same contract as the TIMESTAMP case, for TIMESTAMP_NTZ (a documented
+    """Regression for QA defect C20 (fixed). Same contract as the TIMESTAMP case, for TIMESTAMP_NTZ (a documented
     enforce_schema type, CONFIGURATION.md feed_specs)."""
     _native_rows(world, "TIMESTAMP_NTZ", _TS_VALUES)
     project.add_feed(
@@ -329,7 +329,7 @@ def test_range_check_native_timestamp_ntz_column_with_date_format(
 def test_range_check_native_timestamp_fractional_seconds_with_datetime_format(
     world: World, project: DQProject
 ) -> None:
-    """QA-DEFECT C20. README: outside [from_inc, to_exc) fails; nothing else does.
+    """Regression for QA defect C20 (fixed). README: outside [from_inc, to_exc) fails; nothing else does.
 
     TIMESTAMP values with fractional seconds, bounds '2026-01-01 00:00:00' /
     '2027-01-01 00:00:00', format 'yyyy-MM-dd HH:mm:ss': every value is inside the year,
@@ -370,7 +370,7 @@ def test_range_check_native_date_column_with_date_format(world: World, project: 
 def test_range_check_native_date_column_with_datetime_format(
     world: World, project: DQProject
 ) -> None:
-    """QA-DEFECT C20. README: only values outside [from_inc, to_exc) fail.
+    """Regression for QA defect C20 (fixed). README: only values outside [from_inc, to_exc) fail.
 
     DATE values 2026-01-01 and 2026-05-03 are inside ['2026-01-01 00:00:00',
     '2027-01-01 00:00:00') (a date is its midnight); with format 'yyyy-MM-dd HH:mm:ss'

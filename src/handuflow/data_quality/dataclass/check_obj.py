@@ -17,6 +17,9 @@ class CheckObj:
     dependency_datasets: list[str]
     column: str
     checks: list[CheckDC]
+    # Fully qualified namespace of the checked table (catalog included when the
+    # feed sets one), as the load manager addresses it; "" when unknown.
+    full_namespace_path: str = ""
 
     def __str__(self) -> str:
 
@@ -33,6 +36,7 @@ class CheckObj:
             f"full_file_path            = {self.full_file_path}\n"
             f"feed_identifier           = {self.feed_identifier}\n"
             f"full_table_path           = {self.full_table_path}\n"
+            f"full_namespace_path       = {self.full_namespace_path}\n"
             f"table_path                = {self.table_path}\n"
             f"run_type                  = {self.run_type}\n"
             f"column                    = {self.column}\n"

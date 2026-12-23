@@ -15,6 +15,16 @@ from ..platform.exceptions.errors.data_quality import DataQualityErrors
 from .dataclass import CheckObj
 from .dataclass.result import CheckResult
 
+# Spark error conditions meaning "this identifier names no table": the table, its
+# namespace or its catalog does not exist, or the namespace has more parts than the
+# catalog supports (so it cannot exist there).
+_TABLE_NOT_FOUND_CONDITIONS = (
+    "TABLE_OR_VIEW_NOT_FOUND",
+    "SCHEMA_NOT_FOUND",
+    "CATALOG_NOT_FOUND",
+    "REQUIRES_SINGLE_PART_NAMESPACE",
+)
+
 
 class BaseDataQualityCheck(ABC):
     """Shared behavior for data quality check implementations."""
@@ -56,97 +66,104 @@ class BaseDataQualityCheck(ABC):
             self.check_obj.table_path,
         )
 
-        return self._validate()
+        try:
+            return self._validate()
+        except HanduflowError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - re-raised as a DataQualityError
+            # A Spark error while the check runs (for example an ANSI cast that
+            # fails on a value) must reach the caller as a handu-flow error with
+            # the Spark error attached, never as a raw Spark exception.
+            self._raise_data_quality_error(
+                self._logger,
+                DataQualityErrors.CHECK_EXECUTION_FAILED,
+                cause=exc,
+                check_name=self.current_check_name,
+                check_group_identifier=self.check_obj.check_group_identifier,
+                table_name=self.check_obj.full_table_path,
+            )
 
     @abstractmethod
     def _validate(self) -> CheckResult:
         """Run the check and return a structured result."""
 
-    @staticmethod
-    def _parse_table_identifiers(table_reference: str) -> list[str]:
-        reference = table_reference.strip()
-        if not reference:
-            return []
-
-        if "`" in reference:
-            return [
-                part.strip().strip("`") for part in reference.split(".") if part.strip().strip("`")
-            ]
-
-        return [part.strip() for part in reference.split(".") if part.strip()]
-
-    @staticmethod
-    def _format_table_reference(parts: list[str], *, quoted: bool) -> str:
-        if quoted:
-            return ".".join(f"`{part}`" for part in parts)
-        return ".".join(parts)
-
-    def _resolve_table_names(self) -> list[str]:
-        environment = self.context.default.environment.strip().lower()
-        candidates: list[str] = []
-        seen: set[str] = set()
-
-        def add(name: str) -> None:
-            if name and name not in seen:
-                seen.add(name)
-                candidates.append(name)
-
-        full_parts = self._parse_table_identifiers(self.check_obj.full_table_path)
-        table_parts = self._parse_table_identifiers(self.check_obj.table_path)
-        schema_table_parts = table_parts[-2:] if len(table_parts) >= 2 else []
-        catalog_schema_table_parts = full_parts if len(full_parts) == 3 else []
-
-        if environment == "local":
-            if schema_table_parts:
-                add(self._format_table_reference(schema_table_parts, quoted=False))
-                add(self._format_table_reference(schema_table_parts, quoted=True))
-            if catalog_schema_table_parts:
-                add(self._format_table_reference(catalog_schema_table_parts[-2:], quoted=False))
-                add(self._format_table_reference(catalog_schema_table_parts[-2:], quoted=True))
-            if catalog_schema_table_parts:
-                add(self._format_table_reference(catalog_schema_table_parts, quoted=False))
-                add(self._format_table_reference(catalog_schema_table_parts, quoted=True))
-        else:
-            if catalog_schema_table_parts:
-                add(self._format_table_reference(catalog_schema_table_parts, quoted=True))
-                add(self._format_table_reference(catalog_schema_table_parts, quoted=False))
-            if schema_table_parts:
-                add(self._format_table_reference(schema_table_parts, quoted=True))
-                add(self._format_table_reference(schema_table_parts, quoted=False))
-
-        add(self.check_obj.full_table_path)
-        add(self.check_obj.table_path)
-
-        return candidates
-
     def _generate_test_table_df(self) -> DataFrame:
-        table_names = self._resolve_table_names()
+        """Return the table the check runs on: exactly the feed's source or target.
 
-        for table_name in table_names:
-            try:
-                if self._spark.catalog.tableExists(table_name):
-                    self._logger.debug(
-                        "Resolved table '%s' for check '%s' in '%s' environment.",
-                        table_name,
-                        self.check_obj.check_group_identifier,
-                        self.context.default.environment,
-                    )
-                    return self._spark.table(table_name)
+        The table is read by ``check_obj.full_table_path``, the fully qualified
+        identifier (catalog when configured, every namespace part and the name)
+        that the load manager reads and writes. No other name is tried, so a check
+        never reads a same-named table of another catalog or namespace, whatever
+        the ``environment`` setting.
 
-            except AnalysisException:
-                self._logger.debug(
-                    "Skipping unsupported table identifier '%s'.",
-                    table_name,
-                )
-                continue
+        Raises TABLE_NOT_FOUND when the catalog reports that the table does not
+        exist (or that its namespace or catalog does not), and CHECK_EXECUTION_FAILED
+        when the catalog cannot answer or an existing table cannot be read. The
+        Spark error, when there is one, is attached as the cause.
+        """
+        table_name = self.check_obj.full_table_path
+        group = self.check_obj.check_group_identifier
 
-        self._raise_data_quality_error(
-            self._logger,
-            DataQualityErrors.TABLE_NOT_FOUND,
-            table_names=table_names,
-            check_group_identifier=self.check_obj.check_group_identifier,
-            environment=self.context.default.environment,
+        try:
+            exists = bool(self._spark.catalog.tableExists(table_name))
+        except Exception as exc:  # noqa: BLE001 - re-raised as a DataQualityError
+            condition = (exc.getCondition() or "") if isinstance(exc, AnalysisException) else ""
+            not_found = condition.startswith(_TABLE_NOT_FOUND_CONDITIONS) or (
+                self._namespace_is_missing()
+            )
+            self._raise_data_quality_error(
+                self._logger,
+                DataQualityErrors.TABLE_NOT_FOUND
+                if not_found
+                else DataQualityErrors.CHECK_EXECUTION_FAILED,
+                cause=exc,
+                table_name=table_name,
+                check_group_identifier=group,
+            )
+
+        if not exists:
+            self._raise_data_quality_error(
+                self._logger,
+                DataQualityErrors.TABLE_NOT_FOUND,
+                table_name=table_name,
+                check_group_identifier=group,
+            )
+
+        try:
+            dataframe = self._spark.table(table_name)
+        except Exception as exc:  # noqa: BLE001 - re-raised as a DataQualityError
+            self._raise_data_quality_error(
+                self._logger,
+                DataQualityErrors.CHECK_EXECUTION_FAILED,
+                cause=exc,
+                table_name=table_name,
+                check_group_identifier=group,
+            )
+
+        self._logger.debug(
+            "Resolved table '%s' for check group '%s'.",
+            table_name,
+            self.check_obj.check_group_identifier,
         )
+        return dataframe
+
+    def _namespace_is_missing(self) -> bool:
+        """Return True when the catalog says the table's namespace does not exist.
+
+        Some catalogs (for example Spark's JDBC catalog) cannot answer tableExists
+        for an identifier their engine does not support and raise instead; their
+        namespaceExists still answers. False when the namespace exists, is not
+        known, or the catalog cannot answer either: the caller then reports the
+        original error as CHECK_EXECUTION_FAILED.
+        """
+        namespace = self.check_obj.full_namespace_path
+        if not namespace:
+            return False
+        try:
+            return not self._spark.catalog.databaseExists(namespace)
+        except Exception as exc:  # noqa: BLE001 - only decides how the caller reports
+            self._logger.debug("Cannot tell whether namespace '%s' exists: %s", namespace, exc)
+            return False
 
     def _generate_positive_test_table_df_by_query(self) -> DataFrame:
 
@@ -186,10 +203,49 @@ class BaseDataQualityCheck(ABC):
                 check_group_identifier=self.check_obj.check_group_identifier,
             )
 
+    def _count_query_rows(self, dataframe: DataFrame) -> int:
+        """Count the rows of a custom_check query, mapping a failure to SQL_QUERY_ERROR.
+
+        ``spark.sql`` only analyses a query; it runs when its rows are counted, so
+        an error raised while it runs (for example an ANSI cast of a bad value) is
+        reported like an analysis error, with the Spark error as the cause.
+        """
+        try:
+            return dataframe.count()
+        except Exception as exc:  # noqa: BLE001 - re-raised as a DataQualityError
+            self._raise_data_quality_error(
+                self._logger,
+                DataQualityErrors.SQL_QUERY_ERROR,
+                cause=exc,
+                check_group_identifier=self.check_obj.check_group_identifier,
+            )
+
     def _build_result(self, *, total_rows: int, failed_rows: int) -> CheckResult:
-        passed_rows = total_rows - failed_rows
-        pass_pct = (passed_rows / total_rows) * 100 if total_rows else 0.0
-        fail_pct = (failed_rows / total_rows) * 100 if total_rows else 0.0
+        """Return the check's result for ``total_rows`` rows of which ``failed_rows`` fail.
+
+        The failing rows always count. Only custom_check can report more failing
+        rows than rows in total (its failing rows come from a second query that
+        is not a subset of the first); the counts are then bounded so that they
+        still describe rows: passed_rows is never negative and both percentages
+        stay within 0..100. A check with failing rows and an empty full dataset
+        has fail_pct 100.
+        """
+        if failed_rows > total_rows:
+            self._logger.warning(
+                "Check [%s] in group [%s]: [%d] failing row(s) but only [%d] row(s) in "
+                "the full dataset; the failing rows are not a subset of the full dataset.",
+                self.current_check_name,
+                self.check_obj.check_group_identifier,
+                failed_rows,
+                total_rows,
+            )
+        passed_rows = max(total_rows - failed_rows, 0)
+        if total_rows:
+            pass_pct = (passed_rows / total_rows) * 100
+            fail_pct = min((failed_rows / total_rows) * 100, 100.0)
+        else:
+            pass_pct = 0.0
+            fail_pct = 100.0 if failed_rows else 0.0
         threshold_pct = self.threshold * 100 if self.threshold is not None else 0.0
 
         is_passed = True

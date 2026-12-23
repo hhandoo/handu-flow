@@ -96,7 +96,7 @@ def test_validation_and_loads_read_through_the_provider(
 def test_data_quality_manager_reads_feeds_through_the_provider(
     names: Names, tmp_path: Path, val_spark: SparkSession
 ) -> None:
-    """QA-DEFECT C12: DataQualityManager reads feed YAML with builtin open().
+    """Regression for QA defect C12 (fixed): DataQualityManager reads feed YAML with builtin open().
 
     API_REFERENCE.md: StorageProvider gives "file access independent of the backing
     store"; DataQualityManager(context).run("PRE_LOAD") "Runs every check group of the

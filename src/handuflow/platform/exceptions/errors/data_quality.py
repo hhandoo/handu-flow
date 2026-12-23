@@ -92,6 +92,11 @@ class DataQualityErrors:
         ),
     )
 
+    INVALID_RUN_TYPE = ErrorDefinition(
+        code="HF-DATA-QUALITY-016",
+        message="Unsupported data quality run type; expected PRE_LOAD or POST_LOAD.",
+    )
+
     UNKNOWN = ErrorDefinition(
         code="HF-DATA-QUALITY-999",
         message="An unexpected error occurred while executing data quality checks.",
