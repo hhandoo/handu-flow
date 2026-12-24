@@ -125,15 +125,15 @@ def test_wheel_spark_ranges_match_the_documented_supported_platforms() -> None:
     (test bug: the old oracle required delta-spark 4.5.0 alone to cover every PySpark the
     wheel allows, although the wheel also allows later delta-spark 4.x releases).
 
-    README.md "Supported platforms": "PySpark 4.1 - 4.x", "delta-spark 4.5 - 4.x" and
-    "Tested in CI with ... PySpark 4.3.0, delta-spark 4.5.0". Oracle: those README lines.
+    README.md "Compatibility": the "Tested in CI" and "Accepted by the package" columns.
+    Oracle: those README lines.
     The wheel's Requires-Dist ranges must be exactly the documented ranges, and the CI
     pair must satisfy both the wheel and the installed delta-spark's own pyspark pin."""
     readme = (REPO / "README.md").read_text(encoding="utf-8")
-    spark = re.search(r"^\| Spark \| PySpark (\d+)\.(\d+) – (\d+)\.x \|", readme, re.M)
-    delta = re.search(r"^\| Delta Lake \| delta-spark (\d+)\.(\d+) – (\d+)\.x ", readme, re.M)
-    tested = re.search(r"PySpark (\d+\.\d+\.\d+), delta-spark (\d+\.\d+\.\d+)", readme)
-    assert spark and delta and tested, "README Supported platforms table changed"
+    row = r" \| (\d+\.\d+\.\d+) \| (\d+\.\d+) or newer, below (\d+) \|$"
+    spark = re.search(r"^\| Spark \(PySpark\)" + row, readme, re.M)
+    delta = re.search(r"^\| Delta Lake \(delta-spark\)" + row, readme, re.M)
+    assert spark and delta, "README Compatibility table changed"
 
     requires = {
         r.name: r.specifier
@@ -144,12 +144,12 @@ def test_wheel_spark_ranges_match_the_documented_supported_platforms() -> None:
         )
     }
     for name, match in (("pyspark", spark), ("delta-spark", delta)):
-        low, major = f"{match.group(1)}.{match.group(2)}", int(match.group(3))
-        assert {str(s) for s in requires[name]} == {f">={low}", f"<{major + 1}"}, (
+        low, below = match.group(2), match.group(3)
+        assert {str(s) for s in requires[name]} == {f">={low}", f"<{below}"}, (
             name,
             str(requires[name]),
         )
-    ci_pyspark, ci_delta = Version(tested.group(1)), Version(tested.group(2))
+    ci_pyspark, ci_delta = Version(spark.group(1)), Version(delta.group(1))
     assert ci_pyspark in requires["pyspark"]
     assert ci_delta in requires["delta-spark"]
     try:

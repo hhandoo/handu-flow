@@ -12,6 +12,20 @@ The version is not written in any file. `setuptools-scm` takes it from the Git t
 so the built files carry exactly the requested version. Builds off a tag get a
 development version (`0.1.devN+g<sha>`) that the release workflow refuses to publish.
 
+## Library versions of a release
+
+PyPI fixes the format of file names and version numbers, so `handu-flow` files cannot be
+called `handu-flow-1.1.0-spark-4.3.0`. The GitHub Release shows the versions instead.
+`scripts/release_label.py` reads them from the clean environment the wheel was
+smoke-tested in and produces:
+
+- the title, `handu-flow 1.1.0 (Spark 4.3.0, Delta 4.5.0, Java 21, Python 3.13)`;
+- a "Tested with" table above the release notes;
+- an attached pip constraints file,
+  `handu-flow-1.1.0-spark-4.3.0-delta-4.5.0-java-21-python-3.13.txt`.
+
+These are the versions tested. The versions pip accepts are in `pyproject.toml`.
+
 ## Lifecycle
 
 ```text
@@ -22,9 +36,9 @@ main ──Run workflow──▶ release.yml
      validate   version format, tag unused and version above the latest vX.Y.Z tag,
                 PyPI version unused (only a 404 counts), CHANGELOG section present
      build      wheel + sdist with the exact version, twine check, packaging tests,
-                clean-venv smoke test with the example project
+                clean-venv smoke test with the example project, library versions recorded
      release    ⏸ waits for approval of the `pypi` environment, then:
-                tag vX.Y.Z + GitHub Release (with the dist files), publish to PyPI (OIDC)
+                tag vX.Y.Z + GitHub Release (dist files, tested versions), publish to PyPI (OIDC)
      verify     pip install handu-flow==X.Y.Z from PyPI and import it
 ```
 

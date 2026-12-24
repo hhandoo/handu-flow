@@ -39,13 +39,11 @@ handu-flow does not sandbox its configuration. Anyone who can write a project's 
 YAML, `config.ini` or SQL files can do whatever the driver's `SparkSession` and operating
 system user can do, including:
 
-- **Run any query, and statements through `custom_check`.** A `custom_selection` SQL
-  file must hold exactly one read-only query: handu-flow parses it as a subquery, so a
+- **Run any query.** A `custom_selection` SQL file and each `custom_check` query must
+  hold exactly one read-only query: handu-flow parses it as a subquery, so a
   statement (`DROP TABLE`, `DELETE`, `INSERT`, `ALTER`, `CREATE VIEW`, `SET`, or a second
   statement after a `;`) is refused before anything runs. The query itself can still
-  read any table the session can reach, and call any function Spark offers. The SQL of
-  `custom_check` still goes to `spark.sql()` as written: a non-query statement there
-  (DDL or DML) can change or drop any table the session can reach.
+  read any table the session can reach, and call any function Spark offers.
 - **Read files.** `custom_selection.sql_file` is read with the driver's file
   permissions. Point it at a file that is not SQL and the parser error, which quotes the
   text, can reach the run's log and the raised error.

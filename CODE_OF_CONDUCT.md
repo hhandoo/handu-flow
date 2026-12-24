@@ -45,4 +45,8 @@ the Contributor Covenant's enforcement guidelines.
 ## Attribution
 
 Adapted from the [Contributor Covenant](https://www.contributor-covenant.org), version
-2.1.
+[2.1](https://www.contributor-covenant.org/version/2/1/code_of_conduct/), by the
+Contributor Covenant authors, used under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The text was shortened and
+reworded for this project. This file stays under CC BY 4.0; the project's MIT licence
+does not apply to it.

@@ -337,6 +337,39 @@ def test_release_publish_job_permissions_are_scoped() -> None:
             assert "${{ inputs." not in str(step.get("run", "")), step  # no script injection
 
 
+def test_github_release_shows_the_tested_library_versions(tmp_path: Path) -> None:
+    """docs/RELEASE_PROCESS.md "Library versions of a release": the title, the notes and an
+    attached constraints file name the versions. Runs the real step with a fake ``gh``; the
+    files for PyPI stay alone in dist/, because PyPI refuses any other file."""
+    sandbox = _release_sandbox(tmp_path, "notes", [], "404")
+    repo = Path(sandbox["cwd"])
+    (repo / "dist").mkdir()
+    (repo / "dist" / "handu_flow-1.1.0-py3-none-any.whl").write_text("wheel")
+    (repo / "release-notes.md").write_text("the notes\n")
+    label = repo / "release-label"
+    label.mkdir()
+    title = "handu-flow 1.1.0 (Spark 4.3.0, Delta 4.5.0, Java 21, Python 3.13)"
+    pins = "handu-flow-1.1.0-spark-4.3.0-delta-4.5.0-java-21-python-3.13.txt"
+    (label / "title.txt").write_text(title + "\n")
+    (label / "compatibility.md").write_text("the versions\n")
+    (label / pins).write_text("pyspark==4.3.0\n")
+    fake_gh = tmp_path / "bin" / "gh"
+    fake_gh.write_text('#!/bin/sh\n[ "$2" = view ] && exit 1\nprintf "%s\\n" "$@" > gh-args\n')
+    fake_gh.chmod(0o755)
+
+    job = _workflow("release.yml")["jobs"]["release"]
+    script = next(s["run"] for s in job["steps"] if "gh release create" in s.get("run", ""))
+    script = f"export GITHUB_REPOSITORY=o/r GITHUB_SHA=abc\n{script}"
+    result = _run_step(script, sandbox, "1.1.0")
+
+    assert result.returncode == 0, result.stderr
+    args = (repo / "gh-args").read_text().splitlines()
+    assert args[args.index("--title") + 1] == title
+    assert f"release-label/{pins}" in args
+    assert (repo / args[args.index("--notes-file") + 1]).read_text() == "the versions\nthe notes\n"
+    assert [p.name for p in (repo / "dist").iterdir()] == ["handu_flow-1.1.0-py3-none-any.whl"]
+
+
 def _actionlint() -> str | None:
     found = shutil.which("actionlint")
     sibling = Path(sys.executable).with_name("actionlint")
