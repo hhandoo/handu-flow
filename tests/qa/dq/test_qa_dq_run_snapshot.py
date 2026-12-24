@@ -75,9 +75,13 @@ def _state(world: World, table: str) -> Any:
     spark = world.spark
     if not table_exists(spark, table):
         return None
+    # Lease commits (acquire/release, userMetadata "handuflow:lease:...") change no row;
+    # every run writes them, also one that stops at PRE_LOAD. Every other commit counts.
     return {
         "history": [
-            (r["version"], r["operation"]) for r in spark.sql(f"DESCRIBE HISTORY {table}").collect()
+            (r["version"], r["operation"])
+            for r in spark.sql(f"DESCRIBE HISTORY {table}").collect()
+            if not str(r["userMetadata"] or "").startswith("handuflow:lease:")
         ],
         "rows": sorted(map(repr, table_rows(spark, table))),
         "properties": sorted(

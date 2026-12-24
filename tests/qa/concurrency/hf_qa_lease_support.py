@@ -55,6 +55,9 @@ from handuflow.data_flow_manager.load_strategy.base import LoadStrategy
 
 LEASE_PREFIX = "handuflow:lease:"
 CODE = re.compile(r"HF-[A-Z]+(?:-[A-Z]+)*-\d{3}")
+CREATE_OPERATIONS = frozenset(
+    {"CREATE TABLE AS SELECT", "CREATE OR REPLACE TABLE AS SELECT", "CREATE TABLE"}
+)
 LOAD_TYPES = ("APPEND_LOAD", "INCREMENTAL_CDC", "SCD_TYPE_2", "FULL_LOAD")
 
 
@@ -173,9 +176,16 @@ def lease_commits(spark: SparkSession, table: str) -> list[Commit]:
 
 def assert_lease_commits_change_nothing(spark: SparkSession, table: str) -> None:
     """Design guarantee 9: lease commits contain no row change and add/remove no file
-    (they are ``UPDATE ... WHERE false`` commits on a table that is not append-only)."""
+    (they are ``UPDATE ... WHERE false`` commits on a table that is not append-only).
+
+    The commit that creates a target carries the acquire record too (design 3.4: "the
+    creating commit is the acquire"); it is the first load's data commit, so it is not
+    a change-free lease commit and is skipped here.
+    """
 
     for commit in lease_commits(spark, table):
+        if commit.operation in CREATE_OPERATIONS:
+            continue
         metrics = commit.metrics
         for key in ("numAddedFiles", "numRemovedFiles", "numUpdatedRows", "numOutputRows"):
             assert metrics.get(key, "0") == "0", (table, commit)
