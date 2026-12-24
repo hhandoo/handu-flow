@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -190,12 +191,55 @@ def identifier_identity(
     return current_catalog.lower(), (first, *rest[:-1]), rest[-1]
 
 
+def strip_name_quotes(value: str) -> str:
+    """Return a name part without surrounding blanks and one pair of backticks.
+
+    CONFIGURATION.md: identifiers are normalised, backticks removed. ``"`tgt`"``
+    and ``"tgt"`` therefore name the same table. Validation (HF-VALIDATION-106
+    and -107) rejects any other backtick; one that is left anyway is escaped by
+    ``quote_identifier`` and can never end the quoted identifier early.
+
+    Unlike ``unquote_name`` (target identity), this keeps the case and never
+    raises: it is used where an address is built, and ``table_identifier``
+    stays parsable by ``split_table_identifier`` whatever is left.
+    """
+
+    text = value.strip()
+    if len(text) >= 2 and text[0] == "`" and text[-1] == "`":
+        text = text[1:-1]
+    return text
+
+
+def quote_identifier(part: str) -> str:
+    """Return one identifier part back-quoted, inner backticks doubled (Spark SQL rule)."""
+
+    return "`" + part.replace("`", "``") + "`"
+
+
+def _readable(part: str) -> str:
+    return "".join(
+        character if character.isascii() and character.isalnum() else "_"
+        for character in part.lower()
+    )
+
+
 @dataclass(slots=True)
 class Address:
     catalog: str | None
     namespace: tuple[str, ...]
     name: str
     format: str
+
+    def __post_init__(self) -> None:
+        # Normalise as documented (backticks removed) wherever an address is built,
+        # so the load, the checks and the staging name all use the same names.
+        if isinstance(self.catalog, str):
+            self.catalog = strip_name_quotes(self.catalog)
+        self.namespace = tuple(
+            strip_name_quotes(part) if isinstance(part, str) else part for part in self.namespace
+        )
+        if isinstance(self.name, str):
+            self.name = strip_name_quotes(self.name)
 
     @property
     def identifier_names(self) -> tuple[str, ...]:
@@ -213,25 +257,29 @@ class Address:
 
     @property
     def namespace_str(self) -> str:
-        """Return a short identifier-safe token naming the namespace.
+        """Return the identifier-safe token that names this target's staging table.
 
-        The token has a readable part (the namespace parts, lower-cased, with
-        every character that is not a letter or digit replaced by ``_`` and
-        the parts joined by ``_``) followed by a stable hash of the exact
-        catalog and namespace parts. The hash keeps the token unique, so
-        ``sales_eu`` and ``saleseu``, or ``(cur, eu)`` and ``cur_eu``, never
-        share a staging table. The token only contains ``[a-z0-9_]``.
+        The staging table is ``<table_prefix><token>__<name><table_suffix>``
+        (see ``StagingLayerConfiguration.get_table_identifier``). The token is
+        ``<readable>_<hash>``:
+
+        - ``readable``: the namespace parts, lower-cased, every character that is
+          not an ASCII letter or digit replaced by ``_``, joined by ``_``; runs of
+          ``_`` are collapsed and leading or trailing ``_`` removed, so it never
+          contains ``__`` (only a hint for people, it is not unique);
+        - ``hash``: 16 hex digits of the SHA-256 of the exact catalog, namespace
+          parts and table name.
+
+        The first ``__`` of ``<token>__<name>`` always ends the hash, so equal
+        staging names (compared case-insensitively, as the metastore does) mean
+        equal hashes, and so the same target: two different targets never share a
+        staging table (QA defect C56). The token only contains ``[a-z0-9_]``.
         """
 
-        readable = "_".join(
-            "".join(
-                character if character.isascii() and character.isalnum() else "_"
-                for character in part.lower()
-            )
-            for part in self.namespace
-        )
-        key = json.dumps([self.catalog, list(self.namespace)])
-        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:8]
+        readable = re.sub(r"_+", "_", "_".join(_readable(part) for part in self.namespace))
+        readable = readable.strip("_")
+        key = json.dumps([self.catalog, list(self.namespace), self.name])
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
         return f"{readable}_{digest}"
 
     @property
@@ -239,10 +287,10 @@ class Address:
         """Return the fully qualified namespace identifier, catalog included."""
 
         names: tuple[str, ...] = self.identifier_names[:-1]
-        return ".".join(f"`{part}`" for part in names)
+        return ".".join(quote_identifier(part) for part in names)
 
     @property
     def table_identifier(self) -> str:
         """Return the fully qualified table identifier."""
 
-        return ".".join(f"`{part}`" for part in self.identifier_names)
+        return ".".join(quote_identifier(part) for part in self.identifier_names)

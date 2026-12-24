@@ -6,7 +6,13 @@ from ..data_quality import DataQualityManager
 from ..data_quality.dataclass.result import CheckResult
 from ..platform.configurator import SystemConfigurator
 from ..platform.configurator.dataclasses.context import ConfigurationContext
-from ..platform.exceptions import DataFlowError, LoadErrors
+from ..platform.exceptions import (
+    DataFlowError,
+    DataQualityError,
+    DataQualityErrors,
+    HanduflowError,
+    LoadErrors,
+)
 from ..platform.validation import ValidationResult, ValidationRunner
 from .run_guard import RunGuard, open_run_guard
 from .run_result import RunResult, RunStage
@@ -33,6 +39,9 @@ class Orchestrator:
         target another run holds past the wait budget stops the run with stage
         LOAD_LEASE and error code HF-LOAD-023; nothing is loaded. The leases are
         released after POST_LOAD, on every exit path.
+
+        A check that cannot run raises a HanduflowError: an unexpected error is
+        raised as DataQualityError HF-DATA-QUALITY-013 with the error as its cause.
         """
         config_context = self.__get_configuration_context()
         logger = config_context.logging.logger
@@ -104,11 +113,7 @@ class Orchestrator:
 
         guard.record_targets(self.__load(guard.context))
 
-        failed_checks = self.__report_failed(
-            guard.context,
-            "POST_LOAD",
-            DataQualityManager(guard.context).run("POST_LOAD"),
-        )
+        failed_checks = self.__enforce_data_quality(guard.context, "POST_LOAD")
         if failed_checks:
             return self.__failed(
                 RunStage.POST_LOAD_CHECKS,
@@ -143,18 +148,41 @@ class Orchestrator:
         loads then use those new pins.
         """
         manager = DataQualityManager(guard.context)
-        results = manager.run("PRE_LOAD")
+        failed_checks = cls.__enforce_data_quality(guard.context, "PRE_LOAD", manager)
         guard.adopt_snapshot(manager.run_snapshot)
-        return cls.__report_failed(guard.context, "PRE_LOAD", results)
+        return failed_checks
 
     @staticmethod
-    def __report_failed(
+    def __enforce_data_quality(
         configuration_context: ConfigurationContext,
         run_type: str,
-        results: list[CheckResult],
+        manager: DataQualityManager | None = None,
     ) -> list[CheckResult]:
-        """Log each failed check of ``results`` at ERROR and return them."""
+        """Run the run_type checks; log each failed one at ERROR and return them.
+
+        ``manager`` is the DataQualityManager to run them with (a new one when
+        None); the PRE_LOAD caller passes its own to adopt its run snapshot.
+
+        A check that cannot run is not a failed check: its HanduflowError is
+        re-raised, and any other error (for example a Spark task failure) is raised
+        as DataQualityError CHECK_EXECUTION_FAILED with the error as its cause.
+        """
         logger = configuration_context.logging.logger
+        if manager is None:
+            manager = DataQualityManager(configuration_context)
+        try:
+            results = manager.run(run_type)
+        except HanduflowError:
+            raise
+        except Exception as error:
+            logger.exception(
+                "[%s] data quality checks could not run, terminating workflow: %s",
+                run_type,
+                error,
+            )
+            raise DataQualityError(
+                DataQualityErrors.CHECK_EXECUTION_FAILED, cause=error, run_type=run_type
+            ) from error
 
         failed_checks = [result for result in results if not result.is_passed]
         for result in failed_checks:

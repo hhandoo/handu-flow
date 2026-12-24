@@ -177,6 +177,32 @@ starting a release, rename `Unreleased` to the version and date.
   `SOURCE_CHANGED_DURING_CHECK` (`HF-DATA-QUALITY-017`); a source recreated, or a
   `custom_selection` that read another version than the checks, fails the load with
   `SOURCE_CHANGED_SINCE_CHECKS` (`HF-LOAD-026`). Nothing is written in either case.
+- Two different targets no longer share a staging table. The `<hash>` in the staging
+  name `<table_prefix><target namespace>_<hash>__<target name><table_suffix>` now covers
+  the catalog, the namespace parts and the table name (16 hex digits), and the readable
+  namespace part never contains `__`, so the first `__` always ends the hash. Before,
+  crafted names such as `sales.x_<h>__b` and `sales_<h>__x.b` staged in one table and
+  one feed's rows were loaded into the other feed's target (QA defect C56). Every
+  target gets a new staging table name; staging tables are rewritten on each load, so
+  the old ones are only left behind and can be dropped.
+- Catalog, namespace and table names are quoted with inner backticks doubled, and the
+  staging `table_prefix` and `table_suffix` are quoted as part of one identifier: a
+  backtick plus a comment can no longer end the identifier early and make
+  `DROP TABLE`, DDL or a `saveAsTable` hit another table. One pair of backticks around a
+  name is removed, as documented, so a target written `` `tgt` `` loads into `tgt`
+  (QA defect C10).
+- A load strategy whose `execute()` does not return a `LoadResult` is a failed feed: the
+  wave raises `HF-DISPATCH-002` (with a `TypeError` as cause) and later waves do not
+  start. Before, it was logged as a warning and counted as a successful load (QA defect
+  C53).
+- Feeds of a parallel wave run with the calling thread's Spark local properties
+  (scheduler pool, job group, job description) and session tags, like the feed of a
+  one-feed wave, so fair-scheduler pools apply and cancelling the job group also cancels
+  their Spark jobs (QA defect C54).
+- `Orchestrator.run()` raises any unexpected error while data quality checks run as
+  `DataQualityError` `HF-DATA-QUALITY-013` with the error as cause, never as a raw
+  exception; a `HanduflowError` raised by a check is re-raised unchanged (QA defect
+  NEW-failure-4).
 
 ### Security
 
