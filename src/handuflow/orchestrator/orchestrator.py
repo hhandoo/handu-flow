@@ -6,7 +6,9 @@ from ..data_quality import DataQualityManager
 from ..data_quality.dataclass.result import CheckResult
 from ..platform.configurator import SystemConfigurator
 from ..platform.configurator.dataclasses.context import ConfigurationContext
+from ..platform.exceptions import DataFlowError, LoadErrors
 from ..platform.validation import ValidationResult, ValidationRunner
+from .run_guard import RunGuard, open_run_guard
 from .run_result import RunResult, RunStage
 
 
@@ -23,6 +25,14 @@ class Orchestrator:
         reported in the returned RunResult; nothing is loaded after a failed
         validation or pre-load check, and loads are not undone after a failed
         post-load check. An error raised while loading is logged and re-raised.
+
+        After validation the run takes the lease on every target (C30; unless
+        [LOAD_LEASE] enabled=false) and pins every source once (C18): the
+        PRE_LOAD checks and the loads read the same source versions, and the
+        POST_LOAD checks read each target at the version its load committed. A
+        target another run holds past the wait budget stops the run with stage
+        LOAD_LEASE and error code HF-LOAD-023; nothing is loaded. The leases are
+        released after POST_LOAD, on every exit path.
         """
         config_context = self.__get_configuration_context()
         logger = config_context.logging.logger
@@ -57,9 +67,34 @@ class Orchestrator:
             return self.__failed(RunStage.VALIDATION, "System validation failed.")
         logger.info("System validation completed and no issues have been detected.")
 
-        failed_checks = self.__enforce_data_quality(
-            configuration_context=config_context, run_type="PRE_LOAD"
-        )
+        try:
+            guard = open_run_guard(
+                config_context,
+                DataQualityManager(config_context).feeds_with_checks("PRE_LOAD"),
+            )
+        except DataFlowError as error:
+            if error.code != LoadErrors.TARGET_LEASE_HELD.code:
+                raise
+            return RunResult(
+                run_id=self.run_id,
+                success=False,
+                stage=RunStage.LOAD_LEASE,
+                reason=f"{error}; nothing was loaded.",
+                error_code=error.code,
+            )
+        failure: BaseException | None = None
+        try:
+            return self.__run_guarded_stages(guard)
+        except BaseException as error:
+            failure = error
+            raise
+        finally:
+            # After POST_LOAD (or wherever the run stopped): stop the heartbeat and
+            # release every lease, whatever the outcome.
+            guard.close(failure)
+
+    def __run_guarded_stages(self, guard: RunGuard) -> RunResult:
+        failed_checks = self.__run_pre_load_checks(guard)
         if failed_checks:
             return self.__failed(
                 RunStage.PRE_LOAD_CHECKS,
@@ -67,10 +102,12 @@ class Orchestrator:
                 "nothing was loaded.",
             )
 
-        self.__load(config_context)
+        guard.record_targets(self.__load(guard.context))
 
-        failed_checks = self.__enforce_data_quality(
-            configuration_context=config_context, run_type="POST_LOAD"
+        failed_checks = self.__report_failed(
+            guard.context,
+            "POST_LOAD",
+            DataQualityManager(guard.context).run("POST_LOAD"),
         )
         if failed_checks:
             return self.__failed(
@@ -98,13 +135,26 @@ class Orchestrator:
         self.run_id = configuration.run_id
         return configuration.get_configuration_context()
 
+    @classmethod
+    def __run_pre_load_checks(cls, guard: RunGuard) -> list[CheckResult]:
+        """Run the PRE_LOAD checks on the pinned sources; return the failed ones.
+
+        The manager pins a source again when a custom_check found it moved; the
+        loads then use those new pins.
+        """
+        manager = DataQualityManager(guard.context)
+        results = manager.run("PRE_LOAD")
+        guard.adopt_snapshot(manager.run_snapshot)
+        return cls.__report_failed(guard.context, "PRE_LOAD", results)
+
     @staticmethod
-    def __enforce_data_quality(
-        configuration_context: ConfigurationContext, run_type: str
+    def __report_failed(
+        configuration_context: ConfigurationContext,
+        run_type: str,
+        results: list[CheckResult],
     ) -> list[CheckResult]:
-        """Run the run_type checks; log each failed one at ERROR and return them."""
+        """Log each failed check of ``results`` at ERROR and return them."""
         logger = configuration_context.logging.logger
-        results = DataQualityManager(configuration_context).run(run_type)
 
         failed_checks = [result for result in results if not result.is_passed]
         for result in failed_checks:
@@ -124,9 +174,9 @@ class Orchestrator:
         return failed_checks
 
     @staticmethod
-    def __load(configuration_context: ConfigurationContext) -> None:
+    def __load(configuration_context: ConfigurationContext) -> object:
         try:
-            LoadManager(config_context=configuration_context).dispatch_load()
+            return LoadManager(config_context=configuration_context).dispatch_load()
         except Exception as error:
             configuration_context.logging.logger.exception(
                 "Loading failed, terminating workflow: %s", error

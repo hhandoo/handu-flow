@@ -8,6 +8,7 @@ class RunStage(StrEnum):
     """The stage of a handu-flow run, as reported in its RunResult."""
 
     VALIDATION = "VALIDATION"
+    LOAD_LEASE = "LOAD_LEASE"
     PRE_LOAD_CHECKS = "PRE_LOAD_CHECKS"
     POST_LOAD_CHECKS = "POST_LOAD_CHECKS"
     COMPLETED = "COMPLETED"
@@ -19,10 +20,13 @@ class RunResult:
 
     success is True only when validation, the pre-load checks, the loads and
     the post-load checks all passed; stage is then COMPLETED. Otherwise stage is
-    where the run stopped and reason says why.
+    where the run stopped and reason says why; error_code is the handu-flow error
+    code when the stop was a handu-flow error (for example HF-LOAD-023 when another
+    run holds a target's lease: then nothing was loaded).
     """
 
     run_id: str | None
     success: bool
     stage: RunStage
     reason: str | None = None
+    error_code: str | None = None

@@ -2,7 +2,15 @@ from typing import Any, cast
 
 import yaml
 
-from ..dataclasses.address import Address, normalize_catalog, normalize_namespace
+from ..data_flow_manager.run_snapshot import (
+    TableKind,
+    address_identity,
+    observe_table,
+    pin_table,
+    session_catalogs,
+)
+from ..dataclasses.address import Address, TableIdentity, normalize_catalog, normalize_namespace
+from ..dataclasses.run_snapshot import PinnedTable, RunSnapshot, display_identity
 from ..platform.configurator.dataclasses.context import ConfigurationContext
 from ..platform.exceptions.definition import ErrorDefinition
 from ..platform.exceptions.domains.data_quality import DataQualityError
@@ -12,6 +20,8 @@ from .checks import CustomCheck, DuplicateCheck, NotBlankCheck, NullCheck, Range
 from .dataclass import CheckDC, CheckObj, CheckResult
 
 RUN_TYPES = ("PRE_LOAD", "POST_LOAD")
+# PRE_LOAD attempts when a custom_check finds its pinned table moved (C18).
+PRE_LOAD_ATTEMPTS = 3
 
 CHECK_REGISTRY: dict[str, type[BaseDataQualityCheck]] = {
     "custom_check": CustomCheck,
@@ -26,6 +36,9 @@ class DataQualityManager:
     def __init__(self, config_context: ConfigurationContext):
         self.config_context = config_context
         self.list_of_feed_ymls = config_context.list_of_feed_ymls
+        # The run snapshot the checks read (C18). PRE_LOAD replaces it when a pinned
+        # source moved and was pinned again; the caller's loads must then use it.
+        self.run_snapshot: RunSnapshot | None = config_context.run_snapshot
 
     def __load_checks(self) -> list[CheckObj]:
         logger = self.config_context.logging.logger
@@ -207,7 +220,7 @@ class DataQualityManager:
                     )
 
                 run_type = dq_check.get("run_type", "")
-                full_table_path, table_path, full_namespace_path = table_paths.get(
+                full_table_path, table_path, full_namespace_path, address = table_paths.get(
                     run_type.strip().upper() if isinstance(run_type, str) else "",
                     table_paths["PRE_LOAD"],
                 )
@@ -234,6 +247,7 @@ class DataQualityManager:
                         column=dq_check.get("column", ""),
                         checks=checklist,
                         full_namespace_path=full_namespace_path,
+                        table_address=address,
                     )
                 )
 
@@ -255,9 +269,9 @@ class DataQualityManager:
         section_name: str,
         error: ErrorDefinition,
         file_uri: str,
-    ) -> tuple[str, str, str]:
-        """Return (full table path, namespace.table path, full namespace path) of a feed's
-        source or target.
+    ) -> tuple[str, str, str, Address]:
+        """Return (full table path, namespace.table path, full namespace path, address) of a
+        feed's source or target.
 
         Reads the address the same way validation and the load manager do:
         optional catalog, namespace as a list of names.
@@ -294,7 +308,7 @@ class DataQualityManager:
         # Keep the unqualified namespace + table path for compatibility
         # with existing CheckObj consumers.
         table_path = ".".join(f"`{part}`" for part in (*address.namespace, address.name))
-        return address.table_identifier, table_path, address.namespace_identifier
+        return address.table_identifier, table_path, address.namespace_identifier, address
 
     @staticmethod
     def __normalize_run_type(run_type: object) -> str:
@@ -311,6 +325,262 @@ class DataQualityManager:
                 supported=", ".join(RUN_TYPES),
             )
         return normalized
+
+    def __groups_of(self, manifest: list[CheckObj], run_type: str) -> list[CheckObj]:
+        """Return the check groups of ``run_type``, each with the pin it reads (C18)."""
+        logger = self.config_context.logging.logger
+        groups: list[CheckObj] = []
+        for feed in manifest:
+            feed_run_type = feed.run_type.strip().upper() if isinstance(feed.run_type, str) else ""
+            if feed_run_type != run_type:
+                logger.debug(
+                    "Skipping check group [%s]. Run type [%s] does not match [%s].",
+                    feed.check_group_identifier,
+                    feed.run_type,
+                    run_type,
+                )
+                continue
+            feed.pin = self.__pin_of(feed, run_type)
+            groups.append(feed)
+        return groups
+
+    def __pin_of(self, feed: CheckObj, run_type: str) -> PinnedTable | None:
+        """Return the version of the checked table the group reads, or None for latest.
+
+        PRE_LOAD reads the source as the run snapshot pinned it (for a chained source,
+        as it was before the run). POST_LOAD reads the target at the version its load
+        committed. Without a run snapshot every check reads the latest version.
+        """
+        snapshot = self.run_snapshot
+        if snapshot is None:
+            return None
+        if run_type == "PRE_LOAD":
+            return snapshot.check_pin(feed.feed_identifier)
+        if feed.table_address is None:
+            return None
+        spark = self.config_context.spark_config.spark
+        identity = address_identity(feed.table_address, session_catalogs(spark))
+        version = snapshot.target_version(identity)
+        if version is None:
+            self.config_context.logging.logger.info(
+                "Check group [%s]: no committed version of target [%s] is known for this "
+                "run; its POST_LOAD checks read the latest version.",
+                feed.check_group_identifier,
+                feed.full_table_path,
+            )
+            return None
+        observed = observe_table(spark, feed.full_table_path)
+        if observed.kind is not TableKind.DELTA:
+            return None
+        return PinnedTable(identity, feed.full_table_path, version, table_id=observed.table_id)
+
+    def feeds_with_checks(self, run_type: str) -> set[str]:
+        """Return the identifiers of the feeds that have check groups of ``run_type``."""
+        run_type = self.__normalize_run_type(run_type)
+        return {
+            feed.feed_identifier
+            for feed in self.__load_checks()
+            if isinstance(feed.run_type, str) and feed.run_type.strip().upper() == run_type
+        }
+
+    def __run_pre_load(self, groups: list[CheckObj]) -> list[CheckResult]:
+        """Run the PRE_LOAD groups on the pinned sources, re-pinning tables that moved.
+
+        A custom_check whose pinned table moved (HF-DATA-QUALITY-017) does not stop
+        the other groups. The moved tables are pinned again at their latest
+        version and only the groups that read them run again, up to
+        PRE_LOAD_ATTEMPTS attempts in all; then the first such error is raised.
+        Groups that read a table already found moved in an attempt wait for the
+        next one. ``run_snapshot`` then holds the new pins, which the loads must use.
+        """
+        logger = self.config_context.logging.logger
+        by_index: dict[int, list[CheckResult]] = {}
+        pending = list(enumerate(groups))
+        for attempt in range(1, PRE_LOAD_ATTEMPTS + 1):
+            moved: set[TableIdentity] = set()
+            first_error: DataQualityError | None = None
+            for index, feed in pending:
+                identity = feed.pin.identity if feed.pin is not None else None
+                if identity is not None and identity in moved:
+                    logger.info(
+                        "Check group [%s] waits: [%s] moved and is pinned again first.",
+                        feed.check_group_identifier,
+                        feed.full_table_path,
+                    )
+                    continue
+                try:
+                    by_index[index] = self.__run_group(feed)
+                except DataQualityError as error:
+                    moved_now = error.context.get("moved_identities")
+                    if error.code != DataQualityErrors.SOURCE_CHANGED_DURING_CHECK.code or (
+                        not moved_now
+                    ):
+                        raise
+                    moved.update(cast(tuple[TableIdentity, ...], moved_now))
+                    first_error = first_error or error
+                    by_index.pop(index, None)
+            if first_error is None:
+                break
+            if attempt == PRE_LOAD_ATTEMPTS:
+                logger.error(
+                    "PRE_LOAD: %s kept moving during the checks after %d attempts.",
+                    sorted(display_identity(identity) for identity in moved),
+                    attempt,
+                )
+                raise first_error
+            pending = [
+                (index, feed)
+                for index, feed in enumerate(groups)
+                if feed.pin is not None and feed.pin.identity in moved
+            ]
+            self.__repin(moved, [feed for _, feed in pending])
+            for _, feed in pending:
+                feed.pin = self.__pin_of(feed, "PRE_LOAD")
+        return [result for index in sorted(by_index) for result in by_index[index]]
+
+    def __repin(self, moved: set[TableIdentity], groups: list[CheckObj]) -> None:
+        snapshot = self.run_snapshot
+        if snapshot is None:
+            return
+        spark = self.config_context.spark_config.spark
+        addresses = {
+            feed.pin.identity: feed.table_address
+            for feed in groups
+            if feed.pin is not None and feed.table_address is not None
+        }
+        pins: list[PinnedTable] = []
+        for identity in sorted(moved):
+            old = snapshot.table(identity)
+            address = addresses.get(identity)
+            if old is None or address is None:
+                continue
+            feeds = sorted(
+                {
+                    feed.feed_identifier
+                    for feed in groups
+                    if feed.pin is not None and feed.pin.identity == identity
+                }
+            )
+            pin = pin_table(spark, address, identity, feed_ids=feeds)
+            self.config_context.logging.logger.warning(
+                "Run %s pinned source %s again at version %s (was %s): it moved during the "
+                "PRE_LOAD checks; the check groups that read it run again.",
+                snapshot.run_id,
+                pin.display_name,
+                pin.version,
+                old.version,
+            )
+            pins.append(pin)
+        self.run_snapshot = snapshot.repinned(pins)
+
+    def __run_group(self, feed: CheckObj) -> list[CheckResult]:
+        logger = self.config_context.logging.logger
+        results: list[CheckResult] = []
+        logger.info(
+            "Processing check group [%s].",
+            feed.check_group_identifier,
+        )
+
+        logger.debug(
+            "Configuration:\n%s",
+            feed,
+        )
+
+        logger.info(
+            "Dependency datasets: %s",
+            feed.dependency_datasets,
+        )
+
+        missing_datasets = [
+            dataset
+            for dataset in feed.dependency_datasets
+            if not self.config_context.spark_config.spark.catalog.tableExists(dataset)
+        ]
+
+        if missing_datasets:
+            # The checks of this group cannot run: report it to the caller
+            # instead of silently returning no result for the group.
+            logger.error(
+                "Dependency dataset(s) %s of check group [%s] do not exist.",
+                missing_datasets,
+                feed.check_group_identifier,
+            )
+
+            raise DataQualityError(
+                DataQualityErrors.DEPENDENCY_DATASET_NOT_FOUND,
+                file_path=feed.full_file_path,
+                check_group=feed.check_group_identifier,
+                dependency_datasets=", ".join(missing_datasets),
+            )
+
+        for check in feed.checks:
+            logger.debug(
+                "Check Details:%s",
+                check,
+            )
+
+            check_cls = CHECK_REGISTRY.get(check.name)
+
+            if check_cls is None:
+                # Never skip an unknown check silently: the load would go
+                # ahead as if it had passed.
+                logger.error(
+                    "No validator registered for check [%s] in group [%s].",
+                    check.name,
+                    feed.check_group_identifier,
+                )
+                raise DataQualityError(
+                    DataQualityErrors.UNKNOWN_CHECK_TYPE,
+                    file_path=feed.full_file_path,
+                    check_group=feed.check_group_identifier,
+                    check_name=check.name,
+                )
+
+            try:
+                validator = check_cls(
+                    feed,
+                    check.name,
+                    check.check_range,
+                    check.spark_timestamp_format,
+                    check.sql_query_full_dataset,
+                    check.sql_query_fail_dataset,
+                    check.threshold,
+                    self.config_context,
+                )
+
+                result = validator.validate()
+                results.append(result)
+
+                if result.is_passed:
+                    logger.info(
+                        "Check [%s] in group [%s] on table [%s] passed.",
+                        check.name,
+                        feed.check_group_identifier,
+                        feed.full_table_path,
+                    )
+                else:
+                    logger.warning(
+                        "Check [%s] in group [%s] on table [%s] failed: "
+                        "[%d] of [%d] row(s) failed (%.2f%% failed, "
+                        "threshold %.2f%%).",
+                        check.name,
+                        feed.check_group_identifier,
+                        feed.full_table_path,
+                        result.failed_rows,
+                        result.total_rows,
+                        result.fail_pct,
+                        result.threshold_pct,
+                    )
+
+            except Exception:
+                logger.exception(
+                    "Check [%s] in group [%s] failed.",
+                    check.name,
+                    feed.check_group_identifier,
+                )
+                raise
+
+        return results
 
     def run(self, run_type: str = "PRE_LOAD") -> list[CheckResult]:
         """Run every check group of ``run_type`` (PRE_LOAD or POST_LOAD).
@@ -343,120 +613,12 @@ class DataQualityManager:
 
         results: list[CheckResult] = []
 
-        for feed in data_quality_manifest:
-            feed_run_type = feed.run_type.strip().upper() if isinstance(feed.run_type, str) else ""
-            if feed_run_type != run_type:
-                logger.debug(
-                    "Skipping check group [%s]. Run type [%s] does not match [%s].",
-                    feed.check_group_identifier,
-                    feed.run_type,
-                    run_type,
-                )
-                continue
-
-            logger.info(
-                "Processing check group [%s].",
-                feed.check_group_identifier,
-            )
-
-            logger.debug(
-                "Configuration:\n%s",
-                feed,
-            )
-
-            logger.info(
-                "Dependency datasets: %s",
-                feed.dependency_datasets,
-            )
-
-            missing_datasets = [
-                dataset
-                for dataset in feed.dependency_datasets
-                if not self.config_context.spark_config.spark.catalog.tableExists(dataset)
-            ]
-
-            if missing_datasets:
-                # The checks of this group cannot run: report it to the caller
-                # instead of silently returning no result for the group.
-                logger.error(
-                    "Dependency dataset(s) %s of check group [%s] do not exist.",
-                    missing_datasets,
-                    feed.check_group_identifier,
-                )
-
-                raise DataQualityError(
-                    DataQualityErrors.DEPENDENCY_DATASET_NOT_FOUND,
-                    file_path=feed.full_file_path,
-                    check_group=feed.check_group_identifier,
-                    dependency_datasets=", ".join(missing_datasets),
-                )
-
-            for check in feed.checks:
-                logger.debug(
-                    "Check Details:%s",
-                    check,
-                )
-
-                check_cls = CHECK_REGISTRY.get(check.name)
-
-                if check_cls is None:
-                    # Never skip an unknown check silently: the load would go
-                    # ahead as if it had passed.
-                    logger.error(
-                        "No validator registered for check [%s] in group [%s].",
-                        check.name,
-                        feed.check_group_identifier,
-                    )
-                    raise DataQualityError(
-                        DataQualityErrors.UNKNOWN_CHECK_TYPE,
-                        file_path=feed.full_file_path,
-                        check_group=feed.check_group_identifier,
-                        check_name=check.name,
-                    )
-
-                try:
-                    validator = check_cls(
-                        feed,
-                        check.name,
-                        check.check_range,
-                        check.spark_timestamp_format,
-                        check.sql_query_full_dataset,
-                        check.sql_query_fail_dataset,
-                        check.threshold,
-                        self.config_context,
-                    )
-
-                    result = validator.validate()
-                    results.append(result)
-
-                    if result.is_passed:
-                        logger.info(
-                            "Check [%s] in group [%s] on table [%s] passed.",
-                            check.name,
-                            feed.check_group_identifier,
-                            feed.full_table_path,
-                        )
-                    else:
-                        logger.warning(
-                            "Check [%s] in group [%s] on table [%s] failed: "
-                            "[%d] of [%d] row(s) failed (%.2f%% failed, "
-                            "threshold %.2f%%).",
-                            check.name,
-                            feed.check_group_identifier,
-                            feed.full_table_path,
-                            result.failed_rows,
-                            result.total_rows,
-                            result.fail_pct,
-                            result.threshold_pct,
-                        )
-
-                except Exception:
-                    logger.exception(
-                        "Check [%s] in group [%s] failed.",
-                        check.name,
-                        feed.check_group_identifier,
-                    )
-                    raise
+        groups = self.__groups_of(data_quality_manifest, run_type)
+        if run_type == "PRE_LOAD" and self.run_snapshot is not None:
+            results = self.__run_pre_load(groups)
+        else:
+            for feed in groups:
+                results.extend(self.__run_group(feed))
 
         logger.info(
             "[%s] Data quality execution completed. Generated [%d] results.",

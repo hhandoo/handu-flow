@@ -7,6 +7,8 @@ from typing import Any, NoReturn
 from pyspark.errors import AnalysisException
 from pyspark.sql import DataFrame, SparkSession
 
+from ..data_flow_manager.run_snapshot import TableKind, TableReplacedWhileRead, observe_table
+from ..dataclasses.run_snapshot import PinnedTable
 from ..platform.configurator.dataclasses.context import ConfigurationContext
 from ..platform.exceptions.base import HanduflowError
 from ..platform.exceptions.definition import ErrorDefinition
@@ -129,8 +131,18 @@ class BaseDataQualityCheck(ABC):
                 check_group_identifier=group,
             )
 
+        pin = self.check_obj.pin
         try:
-            dataframe = self._spark.table(table_name)
+            if pin is not None and pin.version is not None:
+                # A DataFrame over a Delta table reads the version that is latest when
+                # it executes, so the pinned version must be named explicitly (C18).
+                dataframe = (
+                    self._spark.read.format("delta")
+                    .option("versionAsOf", pin.version)
+                    .table(table_name)
+                )
+            else:
+                dataframe = self._spark.table(table_name)
         except Exception as exc:  # noqa: BLE001 - re-raised as a DataQualityError
             self._raise_data_quality_error(
                 self._logger,
@@ -139,6 +151,8 @@ class BaseDataQualityCheck(ABC):
                 table_name=table_name,
                 check_group_identifier=group,
             )
+        if pin is not None and pin.version is not None and pin.table_id is not None:
+            self._verify_pinned_table_id(pin)
 
         self._logger.debug(
             "Resolved table '%s' for check group '%s'.",
@@ -146,6 +160,32 @@ class BaseDataQualityCheck(ABC):
             self.check_obj.check_group_identifier,
         )
         return dataframe
+
+    def _verify_pinned_table_id(self, pin: PinnedTable) -> None:
+        """Raise HF-DATA-QUALITY-017 when the table is no longer the pinned table.
+
+        A table dropped and created again under the same name has another Delta
+        table id; its version ``pin.version`` is not the version the run pinned.
+        """
+        try:
+            observed = observe_table(self._spark, pin.table_identifier)
+            seen_id: str | None = observed.table_id if observed.kind is TableKind.DELTA else None
+        except TableReplacedWhileRead:
+            seen_id = None
+        if seen_id != pin.table_id:
+            self._raise_data_quality_error(
+                self._logger,
+                DataQualityErrors.SOURCE_CHANGED_DURING_CHECK,
+                feed_id=self.check_obj.feed_identifier,
+                check=self.current_check_name,
+                check_group_identifier=self.check_obj.check_group_identifier,
+                tables=(pin.display_name,),
+                moved_identities=(pin.identity,),
+                pinned_version=pin.version,
+                pinned_table_id=pin.table_id,
+                seen_table_id=seen_id,
+                reason="replaced",
+            )
 
     def _namespace_is_missing(self) -> bool:
         """Return True when the catalog says the table's namespace does not exist.
@@ -273,6 +313,7 @@ class BaseDataQualityCheck(ABC):
             fail_pct=fail_pct,
             threshold_pct=threshold_pct,
             is_passed=is_passed,
+            table_version=self.check_obj.pinned_version,
         )
 
     @staticmethod

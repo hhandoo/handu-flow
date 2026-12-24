@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ...dataclasses.address import Address
+from ...dataclasses.run_snapshot import PinnedTable
 from .check import CheckDC
 
 
@@ -20,6 +22,20 @@ class CheckObj:
     # Fully qualified namespace of the checked table (catalog included when the
     # feed sets one), as the load manager addresses it; "" when unknown.
     full_namespace_path: str = ""
+    # The version of the checked table this run pinned (C18): the source pin of
+    # the run snapshot for PRE_LOAD, the committed target version for POST_LOAD.
+    # None, or an unpinned pin, means the check reads the latest version.
+    pin: PinnedTable | None = None
+    # The address of the checked table (the feed's source or target).
+    table_address: Address | None = None
+
+    @property
+    def pinned_version(self) -> int | None:
+        return self.pin.version if self.pin is not None else None
+
+    @property
+    def pinned_table_id(self) -> str | None:
+        return self.pin.table_id if self.pin is not None else None
 
     def __str__(self) -> str:
 

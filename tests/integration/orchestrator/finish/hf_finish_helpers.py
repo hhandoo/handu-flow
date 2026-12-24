@@ -18,6 +18,7 @@ import pytest
 import handuflow.orchestrator.orchestrator as orchestrator_module
 from handuflow.data_quality.dataclass.result import CheckResult
 from handuflow.orchestrator.orchestrator import Orchestrator
+from handuflow.orchestrator.run_guard import RunGuard
 
 LOGGER_PREFIX = "HFFinish"
 CLOSING = "Thank you for using handu-flow"
@@ -63,9 +64,14 @@ class Run:
             def __init__(self, context: Any) -> None:
                 self.context = context
 
+            run_snapshot = None
+
             def run(self, run_type: str = "PRE_LOAD") -> list[CheckResult]:
                 run.calls.append(f"dq:{run_type}")
                 return run.dq_results.get(run_type, [])
+
+            def feeds_with_checks(self, run_type: str) -> set[str]:
+                return set()
 
         class StandInLoadManager:
             def __init__(self, config_context: Any) -> None:
@@ -80,6 +86,12 @@ class Run:
 
         self.monkeypatch.setattr(orchestrator_module, "DataQualityManager", StandInDQ)
         self.monkeypatch.setattr(orchestrator_module, "LoadManager", StandInLoadManager)
+        # No real tables: no leases and no run snapshot (tested in ../lease_snapshot).
+        self.monkeypatch.setattr(
+            orchestrator_module,
+            "open_run_guard",
+            lambda context, _feeds: RunGuard(context=context, manifests=[]),
+        )
         self.monkeypatch.setattr(
             Orchestrator,
             "_Orchestrator__run_validation",
