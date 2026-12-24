@@ -180,6 +180,7 @@ Raised as `DataQualityError`.
 | `HF-DATA-QUALITY-014` | `INVALID_DEPENDENCY_DATASET` | Dependency dataset configuration is invalid or missing required fields. |
 | `HF-DATA-QUALITY-015` | `INVALID_FEED_TARGET_CONFIGURATION` | The feed target configuration specified in YML is invalid, please check the YML file and ensure that the target configuration is correct. |
 | `HF-DATA-QUALITY-016` | `INVALID_RUN_TYPE` | Unsupported data quality run type; expected PRE_LOAD or POST_LOAD. |
+| `HF-DATA-QUALITY-017` | `SOURCE_CHANGED_DURING_CHECK` | A table a data quality check reads moved away from the version this run pinned (a commit landed or the table was replaced) before or while the check ran, so the check may not have seen the pinned version. Run the checks again. |
 | `HF-DATA-QUALITY-999` | `UNKNOWN` | An unexpected error occurred while executing data quality checks. |
 
 ## ManifestErrors
@@ -245,3 +246,4 @@ Raised as `DataFlowError`.
 | `HF-LOAD-023` | `TARGET_LEASE_HELD` | Another run holds the lease on the target table, so this run did not load it. Nothing was written. Run the load again once the other run has finished; if that run is known to be gone, the lease expires on its own, or an operator can break it with handuflow.break_target_lease (see the error context). |
 | `HF-LOAD-024` | `TARGET_LEASE_LOST` | This run lost its lease on the target table (it expired, another run took it over, or an operator broke it). No data commit of this run landed after the loss; the target's recorded progress may be lower than its data, and the next run re-applies that range safely. Run the load again. |
 | `HF-LOAD-025` | `TARGET_LEASE_UNSUPPORTED` | The target table cannot hold a handu-flow lease: it sets delta.setTransactionRetentionDuration (Delta would forget the lease), or a lease commit cannot be written to it. Nothing was written. Unset the property or fix the table's permissions, or set [LOAD_LEASE] enabled = false. |
+| `HF-LOAD-026` | `SOURCE_CHANGED_SINCE_CHECKS` | The source changed after this run pinned the version its PRE_LOAD checks checked: the source table was replaced (its Delta table id changed), or feed_specs.custom_selection read a different source version than the pinned one. Nothing was written. Run the load again. |
