@@ -60,8 +60,9 @@ class LoadErrors:
         code="HF-LOAD-010",
         message=(
             "The source went back in time: its Delta version is older than the version the "
-            "target was last loaded from, or the source table was recreated. To recover, drop "
-            "the target table so the next run does an initial load."
+            "target was last loaded from, or (APPEND_LOAD, INCREMENTAL_CDC, SCD_TYPE_2) the "
+            "source table was recreated. FULL_LOAD reloads a recreated source instead. To "
+            "recover, drop the target table so the next run does an initial load."
         ),
     )
 
@@ -97,7 +98,8 @@ class LoadErrors:
         code="HF-LOAD-014",
         message=(
             "The target exists but was not created by this handu-flow load type "
-            "(handuflow.loadType or handuflow.sourceVersion is missing); it is not reused."
+            "(handuflow.loadType or handuflow.sourceVersion is missing, or it is not a Delta "
+            "table); it is not reused."
         ),
     )
 
@@ -131,7 +133,13 @@ class LoadErrors:
 
     SCHEMA_CHANGE_INCOMPATIBLE = ErrorDefinition(
         code="HF-LOAD-019",
-        message="The type of an existing column changed in the source; the target was not changed.",
+        message=(
+            "The type of an existing column changed in the source, or (INCREMENTAL_CDC, "
+            "SCD_TYPE_2) a source column was renamed, or dropped and added again, within the "
+            "versions to load; the target was not changed. For a rename or a drop and re-add, "
+            "set the target table property handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON' so "
+            "the next run compares the source snapshot with the target."
+        ),
     )
 
     CUSTOM_SELECTION_NOT_SUPPORTED = ErrorDefinition(

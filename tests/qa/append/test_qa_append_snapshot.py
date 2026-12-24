@@ -147,7 +147,7 @@ def test_restore_in_the_range_with_deletes_and_updates_follows_the_snapshot_rule
 def test_map_column_with_restore_in_the_range_loads_by_snapshot_comparison(
     world: World,
 ) -> None:
-    """QA-DEFECT C44: a MAP business column makes the snapshot comparison fail with a raw
+    """Regression for QA defect C44 (fixed): a MAP business column makes the snapshot comparison fail with a raw
     Spark AnalysisException (EXCEPT ALL is not defined on MAP), on every run.
 
     docs/load-types.md, "When the change feed cannot be trusted": APPEND_LOAD appends "rows
@@ -187,7 +187,7 @@ def test_map_column_with_restore_in_the_range_loads_by_snapshot_comparison(
 
 
 def test_enforce_schema_field_added_after_l_with_restore_in_the_range(world: World) -> None:
-    """QA-DEFECT C43: a field added to feed_specs.enforce_schema (and to the source) after L
+    """Regression for QA defect C43 (fixed): a field added to feed_specs.enforce_schema (and to the source) after L
     makes the snapshot comparison fail with ENFORCE_SCHEMA_MISMATCH while reading the
     snapshot at L, which predates the column.
 

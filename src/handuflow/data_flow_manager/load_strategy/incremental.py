@@ -20,15 +20,19 @@ staging is loaded into the target.
 
 from __future__ import annotations
 
+import json
+import threading
 from abc import abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import reduce
 from typing import Any
 
 from delta.tables import DeltaTable
 from pyspark import StorageLevel
-from pyspark.sql import Column, DataFrame, Window
+from pyspark.sql import Column, DataFrame, Row, Window
 from pyspark.sql import functions as F
 from pyspark.sql.types import StructType
 
@@ -70,12 +74,13 @@ CHANGE_COLUMN = "__x_change"
 UPSERT = "upsert"
 DELETE_CHANGE = "delete"
 
-# Working columns; never staged.
-_IS_UPSERT = "__hf_is_upsert"
-_NULL_KEY = "__hf_null_key"
-_COMPARE_HASH = "__hf_compare_hash"
-# Working columns of the per-key consistency check. Names starting with __x_ are
-# reserved, so they never collide with a business column.
+# Working columns; never staged. Names starting with __x_ are reserved (RESERVED_COLUMN),
+# so a working column never collides with a business column.
+_IS_UPSERT = "__x_hf_is_upsert"
+_COMPARE_HASH = "__x_hf_compare_hash"
+_RANK = "__x_hf_rank"
+_FILE = "__x_hf_file"
+# Working columns of the per-key consistency check.
 _NET = "__x_hf_net"
 _RUNNING = "__x_hf_running"
 _AMBIGUOUS = "__x_hf_ambiguous"
@@ -84,6 +89,8 @@ _AT_V = "__x_hf_at_v"
 _AT_L = "__x_hf_at_l"
 
 CHANGE_FEED_ENABLED_PROPERTY = "delta.enableChangeDataFeed"
+COLUMN_MAPPING_PROPERTY = "delta.columnMapping.mode"
+TIMESTAMP_NTZ_FEATURE = "timestampNtz"
 
 #: Target property an operator sets to make the next run compare source snapshots
 #: instead of reading the change feed (the non-destructive CHANGE_FEED_UNAVAILABLE
@@ -110,6 +117,31 @@ _MISSING_CHANGE_DATA_MARKERS = (
     "FileNotFoundException",
     "VersionNotFoundException",
 )
+
+# Error conditions of a change feed read across a schema change that Delta cannot read
+# with one schema. Such a range is read in segments of one schema each (see
+# _segmented_change_feed); only when that is impossible is it CHANGE_FEED_UNAVAILABLE.
+_SCHEMA_INCOMPATIBLE_MARKERS = (
+    "DELTA_CHANGE_DATA_FEED_INCOMPATIBLE_DATA_SCHEMA",
+    "DELTA_CHANGE_DATA_FEED_INCOMPATIBLE_SCHEMA_CHANGE",
+)
+
+# Session settings under which Spark silently skips missing or corrupt files. A change
+# feed or snapshot read with them on would silently lose change data, so the reads
+# that decide what a load writes are made with them off (see _strict_file_reads).
+_FILE_SKIP_SETTINGS = ("spark.sql.files.ignoreMissingFiles", "spark.sql.files.ignoreCorruptFiles")
+
+# Delta setting that lets a change feed read take its schema from versionAsOf. It only
+# affects change feed reads that pass a time travel option, which only
+# _change_feed_segment does, so setting it briefly never changes another read.
+_CDF_TIME_TRAVEL_SCHEMA_SETTING = (
+    "spark.databricks.delta.changeDataFeed.allowTimeTravelOptionsForSchema"
+)
+
+# Serializes the brief session-setting changes of all loads in this process, so that
+# overlapping loads (load_dispatcher runs feeds in threads) never restore each other's
+# settings out of order. Re-entrant: a strict read may contain a time-travel read.
+_SESSION_SETTINGS_LOCK = threading.RLock()
 
 # Message of the check that the staging rows a load reads are its own.
 _FOREIGN_STAGING = "HF-LOAD-022: the staging table holds the change set of another run"
@@ -182,6 +214,13 @@ class IncrementalLoadStrategy(LoadStrategy):
     #: Working frames this load persisted (see _cache); released after staging.
     _cached_frames: list[DataFrame]
 
+    #: The source's history rows for the change range (see _restore_commits).
+    _history: list[Row]
+
+    #: The pinned source version V and (read on first use) the source's schema at V.
+    _pinned_version: int | None = None
+    _pinned_schema: StructType | None = None
+
     # ------------------------------------------------------------ sequence
 
     def execute(self) -> LoadResult:
@@ -240,6 +279,7 @@ class IncrementalLoadStrategy(LoadStrategy):
     def _run_sequence(self, started_at: datetime) -> LoadResult:
         load_time = load_timestamp()
         self._cached_frames = []
+        self._history = []
         logger = self.configuration_context.logging.logger
         self.staging_table_id = None
         source = self.load_manifest.source_address
@@ -252,6 +292,8 @@ class IncrementalLoadStrategy(LoadStrategy):
         pinned = self._pin_source()
         snapshot = self._read_snapshot(pinned.version)
         business_columns = list(snapshot.columns)
+        self._pinned_version = pinned.version
+        self._pinned_schema = None
 
         # 2. The last loaded version, from the target.
         target_state = self._describe_table(target)
@@ -334,6 +376,7 @@ class IncrementalLoadStrategy(LoadStrategy):
             counts = self._from_staging(lambda: self._create_target(staged, context, pinned))
         else:
             self._check_target_unchanged(target_state)
+            self._enable_required_features(staged.schema)
             counts = self._from_staging(lambda: self._load_target(staged, context))
             self._check_staging_unchanged()
             self._check_progress_unchanged(target_state, pinned)
@@ -557,6 +600,14 @@ class IncrementalLoadStrategy(LoadStrategy):
         if target_state is None:
             return
         target = self.load_manifest.target_address.table_identifier
+        if not target_state.is_delta:
+            # Copied handuflow.* properties do not make a table a managed Delta target.
+            raise DataFlowError(
+                LoadErrors.TARGET_NOT_MANAGED,
+                feed=self.feed_id,
+                target=target,
+                reason=f"the target is not a Delta table (format {target_state.format!r})",
+            )
         if target_state.load_type is None:
             raise DataFlowError(
                 LoadErrors.TARGET_NOT_MANAGED,
@@ -664,18 +715,49 @@ class IncrementalLoadStrategy(LoadStrategy):
         return self._business(self._read_source_table(version))
 
     def _read_old_snapshot(self, version: int) -> DataFrame:
-        """A snapshot for the comparison; CHANGE_FEED_UNAVAILABLE when it cannot be read."""
+        """A snapshot for the comparison, aligned onto the source's schema at V.
 
+        Every data file of the snapshot is checked to exist (with Spark's
+        skip-missing-files settings off), so a partly vacuumed snapshot is
+        CHANGE_FEED_UNAVAILABLE before anything is written, not a raw read error later.
+        A snapshot whose commit log is gone is CHANGE_FEED_UNAVAILABLE too. The raw
+        snapshot is aligned onto the schema at V (a column added since is NULL, a
+        removed one is left out) before enforce_schema is applied, so an
+        enforce_schema field added together with a source column loads as it does on
+        the change feed path.
+        """
+
+        reason = f"the source snapshot at version {version} could not be read"
         try:
-            frame = self._read_snapshot(version)
-            frame.limit(1).collect()
+            raw = self._read_source_table(version)
+            with self._strict_file_reads():
+                raw.select(F.input_file_name().alias(_FILE)).distinct().count()
+        except DataFlowError as error:
+            if error.error in (LoadErrors.SOURCE_UNREADABLE, LoadErrors.SOURCE_NOT_FOUND):
+                # The source itself was read at V; only this older version is gone.
+                raise self._change_data_error(error.cause or error, reason=reason) from error
+            raise
         except HanduflowError:
             raise
         except Exception as error:  # noqa: BLE001 - classified, never swallowed
-            raise self._change_data_error(
-                error, reason=f"the source snapshot at version {version} could not be read"
-            ) from error
-        return frame
+            raise self._change_data_error(error, reason=reason) from error
+        return self._business(raw.select(*aligned_columns(raw, self._source_schema_at_v())))
+
+    def _source_schema_at_v(self) -> StructType:
+        """The source's own schema at the pinned version V (before enforce_schema).
+
+        Older snapshots and change feed segments with another schema are aligned onto
+        it. Read on first use only (those paths are rare), then kept for the attempt.
+        """
+
+        schema: StructType | None = getattr(self, "_pinned_schema", None)
+        if schema is None:
+            version: int | None = getattr(self, "_pinned_version", None)
+            if version is None:
+                raise RuntimeError("the source schema at V is read before the source is pinned")
+            schema = self._read_source_table(version).schema
+            self._pinned_schema = schema
+        return schema
 
     def _change_data_error(self, error: Exception, **context: Any) -> DataFlowError:
         """CHANGE_FEED_UNAVAILABLE when the data really is gone, else CHANGE_FEED_READ_FAILED.
@@ -697,6 +779,50 @@ class IncrementalLoadStrategy(LoadStrategy):
             **context,
         )
 
+    @contextmanager
+    def _session_settings(self, settings: dict[str, str]) -> Iterator[None]:
+        """Change session settings for the block, then put the previous values back.
+
+        Changes of all loads in the process are serialized (_SESSION_SETTINGS_LOCK).
+        """
+
+        conf = self.spark_session.conf
+        with _SESSION_SETTINGS_LOCK:
+            previous = {key: conf.get(key, None) for key in settings}
+            for key, value in settings.items():
+                conf.set(key, value)
+            try:
+                yield
+            finally:
+                for key, earlier in previous.items():
+                    if earlier is None:
+                        conf.unset(key)
+                    else:
+                        conf.set(key, earlier)
+
+    def _skips_files(self) -> bool:
+        """Whether the session silently skips missing or corrupt files."""
+
+        conf = self.spark_session.conf
+        return any(
+            str(conf.get(key, "false")).strip().lower() == "true" for key in _FILE_SKIP_SETTINGS
+        )
+
+    @contextmanager
+    def _strict_file_reads(self) -> Iterator[None]:
+        """Run the block with spark.sql.files.ignoreMissingFiles / ignoreCorruptFiles off.
+
+        Nothing changes when both are already off (the default). Otherwise they are
+        switched off for the whole session while the block runs: a read that must not
+        silently lose rows (the change feed, an older snapshot) fails instead.
+        """
+
+        if not self._skips_files():
+            yield
+            return
+        with self._session_settings(dict.fromkeys(_FILE_SKIP_SETTINGS, "false")):
+            yield
+
     def _read_change_feed(self, start: int, end: int) -> DataFrame:
         """The change feed for versions start..end: business columns, change type, version."""
 
@@ -710,59 +836,309 @@ class IncrementalLoadStrategy(LoadStrategy):
         )
         return self._business(frame, keep=(CHANGE_TYPE, COMMIT_VERSION))
 
-    def _restore_commits(self, start: int, end: int) -> list[int]:
-        """The RESTORE commits in versions start..end.
+    def _range_history(self, start: int, end: int) -> list[Row]:
+        """The source's history rows (version, operation, parameters) for versions start..end.
 
-        CHANGE_FEED_UNAVAILABLE when the source's history no longer holds every
-        version of the range.
+        Only the commits from ``start`` to the source's latest version are read
+        (``DeltaTable.history(n)`` returns the latest n commits), so the work does not
+        grow with the source's whole retained history. CHANGE_FEED_UNAVAILABLE when the
+        history no longer holds every version of the range.
         """
 
-        source = self.load_manifest.source_address.table_identifier
-        rows = (
-            DeltaTable.forName(self.spark_session, source)
-            .history()
-            .where((F.col("version") >= start) & (F.col("version") <= end))
-            .select("version", "operation")
-            .collect()
-        )
-        versions = {int(row["version"]) for row in rows}
+        source = self.load_manifest.source_address
+        table = DeltaTable.forName(self.spark_session, source.table_identifier)
+        rows: list[Row] = []
+        for _attempt in range(5):
+            latest = max(self._read_delta_version(source), end)
+            limit = latest - start + 1
+            rows = (
+                table.history(limit).select("version", "operation", "operationParameters").collect()
+            )
+            oldest = min((int(row["version"]) for row in rows), default=start)
+            if len(rows) < limit or oldest <= start:
+                break
+            # The source committed again between the two reads: read once more.
+        in_range = [row for row in rows if start <= int(row["version"]) <= end]
+        versions = {int(row["version"]) for row in in_range}
         missing = sorted(set(range(start, end + 1)) - versions)
         if missing:
             raise DataFlowError(
                 LoadErrors.CHANGE_FEED_UNAVAILABLE,
                 feed=self.feed_id,
-                source=source,
+                source=source.table_identifier,
                 reason="the source's history no longer holds these versions",
                 missing_versions=_version_ranges(missing),
             )
-        return sorted(int(row["version"]) for row in rows if row["operation"] == "RESTORE")
+        return sorted(in_range, key=lambda row: int(row["version"]))
+
+    def _restore_commits(self, start: int, end: int) -> list[int]:
+        """The RESTORE commits in versions start..end.
+
+        CHANGE_FEED_UNAVAILABLE when the source's history no longer holds every
+        version of the range. The range's history is kept for the schema checks of
+        the change feed (renamed and dropped columns).
+        """
+
+        self._history = self._range_history(start, end)
+        return [int(row["version"]) for row in self._history if row["operation"] == "RESTORE"]
 
     def _probe_change_feed(self, start: int, end: int) -> tuple[DataFrame, list[Any]]:
         """Return the change feed for start..end, and its rows per commit and change type.
 
-        The probe reads the whole change feed once. A failure because the change
-        data does not exist (vacuumed, recorded before the change feed was enabled,
-        or not readable across a schema change) is CHANGE_FEED_UNAVAILABLE; any other
-        failure is CHANGE_FEED_READ_FAILED (see ``_change_data_error``).
+        The probe reads the whole change feed once. When Delta cannot read the range
+        with one schema (a column was removed or renamed, or the source was
+        overwritten with a new schema, after an earlier commit of the range), the
+        range is read in segments of one schema each (``_segmented_change_feed``). A
+        failure because the change data does not exist (vacuumed, recorded before the
+        change feed was enabled) is CHANGE_FEED_UNAVAILABLE; any other failure is
+        CHANGE_FEED_READ_FAILED (see ``_change_data_error``).
+
+        When the session skips missing or corrupt files, the change rows are read with
+        that switched off and kept (persisted) for the rest of the load, so change
+        data that is gone is never silently skipped.
         """
 
+        pin = self._skips_files()
+        with self._strict_file_reads():
+            try:
+                changes = self._pin_rows(self._read_change_feed(start, end), pin)
+                return changes, self._probe_rows(changes)
+            except HanduflowError:
+                raise
+            except Exception as error:  # noqa: BLE001 - classified, never swallowed
+                if not _is_schema_incompatible(error):
+                    raise self._change_data_error(error, versions=f"{start}..{end}") from error
+                first_error = error
+            try:
+                changes = self._pin_rows(self._segmented_change_feed(start, end, first_error), pin)
+                return changes, self._probe_rows(changes)
+            except HanduflowError:
+                raise
+            except Exception as error:  # noqa: BLE001 - classified, never swallowed
+                raise self._change_data_error(error, versions=f"{start}..{end}") from error
+
+    def _pin_rows(self, frame: DataFrame, pin: bool) -> DataFrame:
+        """With ``pin`` (the session skips files), persist and materialize the change rows.
+
+        Called inside ``_strict_file_reads``: the rows are read with file skipping off
+        and every later job of this load reads the persisted rows (released with the
+        other working frames after staging), never the files again.
+        """
+
+        if not pin:
+            return frame
+        pinned = self._cache(frame)
+        pinned.count()
+        return pinned
+
+    def _probe_rows(self, changes: DataFrame) -> list[Any]:
         null_key = F.lit(False)
         for name in self.business_key_columns:
             null_key = null_key | col(name).isNull()
-        try:
-            changes = self._read_change_feed(start, end)
-            return changes, (
-                changes.groupBy(COMMIT_VERSION, CHANGE_TYPE)
-                .agg(
-                    F.count(F.lit(1)).alias("rows"),
-                    F.sum(F.when(null_key, 1).otherwise(0)).alias("null_keys"),
-                )
-                .collect()
+        return (
+            changes.groupBy(COMMIT_VERSION, CHANGE_TYPE)
+            .agg(
+                F.count(F.lit(1)).alias("rows"),
+                F.sum(F.when(null_key, 1).otherwise(0)).alias("null_keys"),
             )
-        except HanduflowError:
-            raise
-        except Exception as error:  # noqa: BLE001 - classified, never swallowed
-            raise self._change_data_error(error, versions=f"{start}..{end}") from error
+            .collect()
+        )
+
+    # ------------------------------------------- change feed schema changes
+
+    def _segmented_change_feed(self, start: int, end: int, error: Exception) -> DataFrame:
+        """The change feed for start..end read in segments with one schema each.
+
+        Delta reads a change feed range with one schema and refuses a range across a
+        non-additive schema change. Each segment here starts at a schema change (found
+        by bisection: whether a range ending at ``b`` reads is monotonic in its start)
+        and is read with its own schema. Every segment is then aligned onto the
+        source's schema at V: a column renamed later in the range takes its new name,
+        a column removed later is left out (so it is NULL in the target for these
+        rows: "Rows loaded after the removal have NULL there"), and a column added
+        later is NULL. A column whose type differs from its type at V is
+        SCHEMA_CHANGE_INCOMPATIBLE: its values are never cast silently.
+        """
+
+        segments = self._change_feed_segments(start, end, error)
+        target_schema = self._source_schema_at_v()
+        renames = self._renames()
+        aligned = [
+            self._align_segment(frame, last, target_schema, renames)
+            for _first, last, frame in segments
+        ]
+        self.configuration_context.logging.logger.warning(
+            "Feed %s: the source schema changed within versions %d..%d, so the change feed "
+            "is read in %d segments with one schema each: %s.",
+            self.feed_id,
+            start,
+            end,
+            len(segments),
+            ", ".join(f"{first}..{last}" for first, last, _frame in segments),
+        )
+        union = reduce(lambda left, right: left.unionByName(right), aligned)
+        return self._business(union, keep=(CHANGE_TYPE, COMMIT_VERSION))
+
+    def _change_feed_segments(
+        self, start: int, end: int, error: Exception
+    ) -> list[tuple[int, int, DataFrame]]:
+        """(first, last, raw change feed) per segment of one schema, in version order."""
+
+        segments: list[tuple[int, int, DataFrame]] = []
+        last = end
+        while last >= start:
+            whole = self._change_feed_segment(start, last)
+            if whole is not None:
+                segments.append((start, last, whole))
+                break
+            # The smallest first version (> start) whose range up to ``last`` reads.
+            readable = self._change_feed_segment(last, last)
+            if readable is None:
+                raise self._change_data_error(error, versions=f"{start}..{end}") from error
+            low, high = start + 1, last
+            while low < high:
+                middle = (low + high) // 2
+                frame = self._change_feed_segment(middle, last)
+                if frame is not None:
+                    high, readable = middle, frame
+                else:
+                    low = middle + 1
+            segments.append((high, last, readable))
+            last = high - 1
+        return sorted(segments, key=lambda segment: segment[0])
+
+    def _change_feed_segment(self, first: int, last: int) -> DataFrame | None:
+        """The raw change feed for first..last if Delta reads it with one schema, else None.
+
+        A column-mapping source is read with the schema at ``last`` (Delta's default
+        for such tables); any other source with the schema of ``versionAsOf last``.
+        """
+
+        source = self.load_manifest.source_address.table_identifier
+        for time_travel in (False, True):
+            reader = (
+                self.spark_session.read.format("delta")
+                .option("readChangeFeed", "true")
+                .option("startingVersion", first)
+                .option("endingVersion", last)
+            )
+            try:
+                if time_travel:
+                    with self._session_settings({_CDF_TIME_TRAVEL_SCHEMA_SETTING: "true"}):
+                        frame = reader.option("versionAsOf", last).table(source)
+                else:
+                    frame = reader.table(source)
+                # Planning the read runs Delta's schema check; one row is read.
+                frame.limit(1).collect()
+                return frame
+            except Exception as error:  # noqa: BLE001 - classified, never swallowed
+                text = _error_text(error)
+                if _is_schema_incompatible(error) or (
+                    time_travel and "DELTA_ILLEGAL_OPTION" in text
+                ):
+                    continue
+                raise self._change_data_error(error, versions=f"{first}..{last}") from error
+        return None
+
+    def _renames(self) -> list[tuple[int, str, str]]:
+        """(version, old name, new name) of the top-level column renames in the range."""
+
+        renames: list[tuple[int, str, str]] = []
+        for row in getattr(self, "_history", []):
+            if row["operation"] != "RENAME COLUMN":
+                continue
+            parameters = row["operationParameters"] or {}
+            old, new = parameters.get("oldColumnPath"), parameters.get("newColumnPath")
+            if old and new and _is_top_level(old) and _is_top_level(new):
+                renames.append((int(row["version"]), old, new))
+        return renames
+
+    def _align_segment(
+        self,
+        frame: DataFrame,
+        last: int,
+        schema: StructType,
+        renames: list[tuple[int, str, str]],
+    ) -> DataFrame:
+        """A raw segment projected onto ``schema`` (the source at V) plus the change columns."""
+
+        renamed: dict[str, str] = {}
+        for name in frame.columns:
+            if name.lower() in CHANGE_FEED_COLUMNS:
+                continue
+            current = name
+            for version, old, new in renames:
+                if version > last and current.lower() == old.lower():
+                    current = new
+            renamed[current.lower()] = name
+        source_types = {field_.name: field_.dataType for field_ in frame.schema.fields}
+        changed = {
+            field_.name: f"{source_types[renamed[field_.name.lower()]].simpleString()} -> "
+            f"{field_.dataType.simpleString()}"
+            for field_ in schema.fields
+            if field_.name.lower() in renamed
+            and source_types[renamed[field_.name.lower()]].simpleString()
+            != field_.dataType.simpleString()
+        }
+        if changed:
+            raise DataFlowError(
+                LoadErrors.SCHEMA_CHANGE_INCOMPATIBLE,
+                feed=self.feed_id,
+                source=self.load_manifest.source_address.table_identifier,
+                columns=changed,
+                reason=f"the type of a column changed within the change range (up to {last})",
+            )
+        columns: list[Column] = []
+        for field_ in schema.fields:
+            raw_name = renamed.get(field_.name.lower())
+            value = col(raw_name) if raw_name is not None else F.lit(None).cast(field_.dataType)
+            columns.append(value.alias(field_.name))
+        return frame.select(*columns, col(CHANGE_TYPE), col(COMMIT_VERSION))
+
+    def _check_column_identity(self, end: int) -> None:
+        """SCHEMA_CHANGE_INCOMPATIBLE for a rename, or a drop and re-add, in the range (keyed).
+
+        Through Delta column mapping a renamed column keeps the values of every row,
+        and a column dropped and added again under the same name is NULL for every
+        row, but the change feed only holds the rows that changed. Loading it would
+        leave the target's column NULL (rename) or stale (drop and re-add) for every
+        other key, so INCREMENTAL_CDC and SCD_TYPE_2 refuse before anything is
+        written; a snapshot comparison (handuflow.nextLoadMode) loads it correctly.
+        """
+
+        changes: list[str] = []
+        for row in getattr(self, "_history", []):
+            operation = row["operation"]
+            parameters = row["operationParameters"] or {}
+            version = int(row["version"])
+            if operation == "RENAME COLUMN":
+                changes.append(
+                    f"version {version}: column {parameters.get('oldColumnPath')} renamed to "
+                    f"{parameters.get('newColumnPath')}"
+                )
+            elif operation in ("DROP COLUMN", "DROP COLUMNS"):
+                at_v = {name.lower() for name in self._source_schema_at_v().fieldNames()}
+                readded = [
+                    name for name in _json_names(parameters.get("columns")) if name.lower() in at_v
+                ]
+                if readded:
+                    changes.append(
+                        f"version {version}: column(s) {readded} dropped and added again"
+                    )
+        if changes:
+            raise DataFlowError(
+                LoadErrors.SCHEMA_CHANGE_INCOMPATIBLE,
+                feed=self.feed_id,
+                source=self.load_manifest.source_address.table_identifier,
+                target=self.load_manifest.target_address.table_identifier,
+                changes=changes,
+                source_version=end,
+                recovery=(
+                    f"set the target table property {NEXT_LOAD_MODE_PROPERTY} = "
+                    f"'{MODE_SNAPSHOT_COMPARISON}' so the next run compares the source "
+                    "snapshot with the target"
+                ),
+            )
 
     @property
     def business_key_columns(self) -> list[str]:
@@ -810,6 +1186,8 @@ class IncrementalLoadStrategy(LoadStrategy):
             old = self._read_old_snapshot(start)
             return self._snapshot_change_set(snapshot, old, context)
 
+        if self.KEYED:
+            self._check_column_identity(context.source_version)
         changes, probe = self._probe_change_feed(start + 1, context.source_version)
         return self._change_feed_change_set(changes, probe, context)
 
@@ -847,19 +1225,13 @@ class IncrementalLoadStrategy(LoadStrategy):
                 key=key,
                 source_version=version,
             )
-        duplicate = (
-            snapshot.groupBy(*[col(name) for name in key])
-            .count()
-            .where(F.col("count") > 1)
-            .limit(1)
-            .collect()
-        )
-        if duplicate:
+        duplicate = _first_duplicate(snapshot, key)
+        if duplicate is not None:
             raise DataFlowError(
                 LoadErrors.DUPLICATE_KEY,
                 feed=self.feed_id,
                 key=key,
-                value={name: duplicate[0][name] for name in key},
+                value=_key_value(duplicate, key),
                 source_version=version,
             )
 
@@ -883,21 +1255,14 @@ class IncrementalLoadStrategy(LoadStrategy):
         flagged = self._cache(
             changes.withColumn(_IS_UPSERT, F.col(CHANGE_TYPE).isin(INSERT, UPDATE_POSTIMAGE))
         )
-        duplicate = (
-            flagged.where(F.col(_IS_UPSERT))
-            .groupBy(*[col(name) for name in key], F.col(COMMIT_VERSION))
-            .count()
-            .where(F.col("count") > 1)
-            .limit(1)
-            .collect()
-        )
-        if duplicate:
+        duplicate = _first_duplicate(flagged.where(F.col(_IS_UPSERT)), [*key, COMMIT_VERSION])
+        if duplicate is not None:
             raise DataFlowError(
                 LoadErrors.DUPLICATE_KEY,
                 feed=self.feed_id,
                 key=key,
-                value={name: duplicate[0][name] for name in key},
-                commit_version=int(duplicate[0][COMMIT_VERSION]),
+                value=_key_value(duplicate, key),
+                commit_version=int(duplicate[COMMIT_VERSION]),
             )
 
         # Within a commit an insert/postimage makes an upsert, otherwise a delete;
@@ -905,8 +1270,10 @@ class IncrementalLoadStrategy(LoadStrategy):
         latest = Window.partitionBy(*[col(name) for name in key]).orderBy(
             F.col(COMMIT_VERSION).desc(), F.col(_IS_UPSERT).desc()
         )
-        reduced = flagged.withColumn("__hf_rank", F.row_number().over(latest)).where(
-            F.col("__hf_rank") == 1
+        reduced = (
+            flagged.withColumn(_RANK, F.row_number().over(latest))
+            .where(F.col(_RANK) == 1)
+            .drop(_RANK)
         )
         reduced = self._resolve_ambiguous_keys(flagged, reduced, context)
         frame = self._stage_frame(reduced, context, F.col(COMMIT_VERSION), F.col(_IS_UPSERT))
@@ -960,19 +1327,13 @@ class IncrementalLoadStrategy(LoadStrategy):
         at_v = self._cache(
             self._read_snapshot(context.source_version).join(ambiguous, on=key, how="left_semi")
         )
-        duplicate = (
-            at_v.groupBy(*[col(name) for name in key])
-            .agg(F.count(F.lit(1)).alias(_ROWS))
-            .where(F.col(_ROWS) > 1)
-            .limit(1)
-            .collect()
-        )
-        if duplicate:
+        duplicate = _first_duplicate(at_v, key)
+        if duplicate is not None:
             raise DataFlowError(
                 LoadErrors.DUPLICATE_KEY,
                 feed=self.feed_id,
                 key=key,
-                value={name: duplicate[0][name] for name in key},
+                value=_key_value(duplicate, key),
                 source_version=context.source_version,
             )
 
@@ -1070,6 +1431,41 @@ class IncrementalLoadStrategy(LoadStrategy):
         inserted = int(metrics.get("numOutputRows", 0))
         return TargetCounts(inserted=inserted)
 
+    def _enable_required_features(self, schema: StructType) -> None:
+        """Enable the target's timestampNtz table feature when a TIMESTAMP_NTZ column arrives.
+
+        Delta adds a TIMESTAMP_NTZ column (also inside a struct, array or map) to an
+        existing table by schema evolution only once the table has the timestampNtz
+        feature, which it never enables by itself. The feature is enabled with one
+        ALTER TABLE commit right before the data commit (a re-run finds it enabled).
+        """
+
+        if not any(_has_timestamp_ntz(field_.dataType.simpleString()) for field_ in schema):
+            return
+        target = self.load_manifest.target_address.table_identifier
+        if any(
+            _has_timestamp_ntz(field_.dataType.simpleString())
+            for field_ in self.spark_session.table(target).schema
+        ):
+            return
+        detail = self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
+            f"DESCRIBE DETAIL {target}"
+        ).first()
+        features = (detail.asDict().get("tableFeatures") if detail is not None else None) or []
+        if TIMESTAMP_NTZ_FEATURE in features:
+            return
+        self.configuration_context.logging.logger.info(
+            "Feed %s: the change set adds a TIMESTAMP_NTZ column, so the %s table feature is "
+            "enabled on %s.",
+            self.feed_id,
+            TIMESTAMP_NTZ_FEATURE,
+            target,
+        )
+        self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
+            f"ALTER TABLE {target} SET TBLPROPERTIES "
+            f"('delta.feature.{TIMESTAMP_NTZ_FEATURE}' = 'supported')"
+        )
+
     def _progress_properties(self, pinned: SourceState) -> dict[str, str]:
         properties = {
             SOURCE_VERSION_PROPERTY: str(pinned.version),
@@ -1135,6 +1531,61 @@ def aligned_columns(frame: DataFrame, schema: StructType) -> list[Column]:
         value = col(name) if name is not None else F.lit(None)
         columns.append(value.cast(field_.dataType).alias(field_.name))
     return columns
+
+
+def _first_duplicate(frame: DataFrame, columns: list[str]) -> Row | None:
+    """One combination of ``columns`` held by more than one row, as strings; or None.
+
+    The values are collected cast to STRING: a key value Python cannot represent (such
+    as a TIMESTAMP within a day of 0001-01-01) must still be reported as DUPLICATE_KEY.
+    The count has a reserved working name, so a key column may be called ``count``.
+    """
+
+    rows = (
+        frame.groupBy(*[col(name) for name in columns])
+        .agg(F.count(F.lit(1)).alias(_ROWS))
+        .where(F.col(_ROWS) > 1)
+        .select(*[col(name).cast("string").alias(name) for name in columns])
+        .limit(1)
+        .collect()
+    )
+    return rows[0] if rows else None
+
+
+def _key_value(row: Row, key: list[str]) -> dict[str, Any]:
+    values = row.asDict()
+    return {name: values[name] for name in key}
+
+
+def _is_schema_incompatible(error: BaseException) -> bool:
+    """Whether Delta refused a change feed range because its schema changed within it."""
+
+    text = _error_text(error)
+    return any(marker in text for marker in _SCHEMA_INCOMPATIBLE_MARKERS)
+
+
+def _has_timestamp_ntz(type_string: str) -> bool:
+    return "timestamp_ntz" in type_string.lower()
+
+
+def _is_top_level(path: str) -> bool:
+    """Whether a column path from DESCRIBE HISTORY names a plain top-level column."""
+
+    return "." not in path and "`" not in path
+
+
+def _json_names(value: Any) -> list[str]:
+    """The top-level column names of a DESCRIBE HISTORY 'columns' parameter (a JSON list)."""
+
+    if not value:
+        return []
+    try:
+        names = json.loads(value)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(names, list):
+        return []
+    return [str(name) for name in names if isinstance(name, str) and _is_top_level(name)]
 
 
 def _error_text(error: BaseException) -> str:

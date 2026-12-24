@@ -185,7 +185,7 @@ def test_recreated_source_at_the_same_version_is_regressed_not_unchanged(world: 
 
 
 def test_c31_compare_hash_working_column_on_the_snapshot_path(world: World) -> None:
-    """QA-DEFECT C31. docs/load-types.md, "Metadata columns": every source column except
+    """Regression for QA defect C31 (fixed). docs/load-types.md, "Metadata columns": every source column except
     the reserved ones (__x_*, _change_type, _commit_version, _commit_timestamp) is a
     business column. A source column named __hf_compare_hash must load like any other,
     also on the snapshot comparison path (RESTORE in the range): target == source at V.

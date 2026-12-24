@@ -30,7 +30,10 @@ Every load type, every run, follows the same steps in this order:
      `FULL_LOAD` reloads the snapshot at `V`.
    - `L > V`: the source went back in time (it was recreated or restored). The load
      fails with `SOURCE_VERSION_REGRESSED`. To recover, drop the target and run again
-     (initial load).
+     (initial load). Exception: when `handuflow.sourceTableId` shows that the source was
+     recreated, `FULL_LOAD` reloads the snapshot at `V` whatever the version numbers (see
+     "Table properties"). When `FULL_LOAD` cannot read the source's table id, it reloads
+     rather than report the target unchanged.
 5. **Write the staging table.** The staging table (one per target, named by the staging
    layer settings) is dropped and rewritten with this load's change set plus the
    metadata columns. Staging is always complete before the target is touched.
@@ -64,7 +67,10 @@ The business key is `feed_specs.composite_key` when that list is given, otherwis
 - A null in any key column of the change set: `NULL_KEY`.
 - The same key twice in an initial-load snapshot, twice in one source commit, or twice
   in the source snapshot at `V` for a key whose changes in `L+1 … V` show it was held
-  twice (see "Turning the change feed into one change per key"): `DUPLICATE_KEY`.
+  twice (see "Turning the change feed into one change per key"): `DUPLICATE_KEY`. The
+  error's `value` holds the key's values as strings (any value, such as a timestamp in
+  year 1, can be reported). A key column may have any non-reserved name, `count`
+  included.
 
 `APPEND_LOAD` does not match on keys.
 
@@ -80,6 +86,7 @@ The business key is `feed_specs.composite_key` when that list is given, otherwis
 | Change data (or the older snapshot of a snapshot comparison) can be read | incremental loads | load | `CHANGE_FEED_READ_FAILED` |
 | An existing target was loaded by the same load type (`handuflow.loadType`) | all | load | `LOAD_TYPE_MISMATCH` |
 | An existing target without `handuflow.loadType` is not reused | `APPEND_LOAD`, `INCREMENTAL_CDC`, `SCD_TYPE_2` | load | `TARGET_NOT_MANAGED` |
+| An existing target is a Delta table (copied `handuflow.*` properties on another format do not count) | `APPEND_LOAD`, `INCREMENTAL_CDC`, `SCD_TYPE_2` | load | `TARGET_NOT_MANAGED` |
 | No source column starts with `__x_` or is named `_change_type`, `_commit_version` or `_commit_timestamp` | all | load | `RESERVED_COLUMN` |
 
 `FULL_LOAD` still replaces an existing target that has no `handuflow.loadType`, as it
@@ -92,6 +99,13 @@ history no longer holds the versions, or the change feed cannot be read across a
 change. Any other failure while reading it (a network or storage error, a lost executor)
 is `CHANGE_FEED_READ_FAILED`. Nothing has been written then and the change data may
 still exist: run the load again, and do not drop the target.
+
+The change feed and the older snapshot of a snapshot comparison are never read with
+Spark's `spark.sql.files.ignoreMissingFiles` or `spark.sql.files.ignoreCorruptFiles`
+on, since those would silently skip vacuumed change data. When the session has either
+set to `true`, the load switches both off while it reads them (for the whole
+SparkSession, so reads of other feeds running at that moment are strict too), keeps the
+change rows it read for the rest of the load, and puts the settings back.
 
 ### Recovering from CHANGE_FEED_UNAVAILABLE
 
@@ -173,11 +187,18 @@ reading the change feed:
   with the source snapshot at `L`, keeps the result right after a run that stopped
   between steps 6 and 7: such a target already holds changes after `L`.
 - **`APPEND_LOAD`:** rows present at `V` and not at `L` (`EXCEPT ALL` on the business
-  columns) are appended.
+  columns) are appended. Rows are compared as `EXCEPT ALL` compares them, counting how
+  often each occurs, but the appended rows are the snapshot's own rows, value for value
+  (`-0.0` stays `-0.0`). `MAP` and `VARIANT` columns (also nested), which Spark cannot
+  compare, are compared by the row hash (below) of just those columns. The snapshot at `L` is
+  aligned onto the schema at `V` before `feed_specs.enforce_schema` is applied, as on
+  the change feed path: a column added since `L` is `NULL` there.
 
 The load logs at WARNING that it used a snapshot comparison, and why. The source snapshot
-at `L` must be readable for every load type; if either snapshot does not exist any more,
-the load fails with `CHANGE_FEED_UNAVAILABLE` (a read that fails for another reason is
+at `L` must be readable for every load type: every data file of it is checked before
+anything is written. If either snapshot does not exist any more (a data file was
+vacuumed, or its commit log was cleaned up), the load fails with
+`CHANGE_FEED_UNAVAILABLE` (a read that fails for another reason is
 `CHANGE_FEED_READ_FAILED`).
 
 ## Turning the change feed into one change per key
@@ -289,6 +310,34 @@ become a single new version.
     there.
   - A **type change** of an existing column fails the load with
     `SCHEMA_CHANGE_INCOMPATIBLE` before anything is written to the target.
+  - A column added with a type that needs a Delta table feature the target does not
+    have yet: for `TIMESTAMP_NTZ` (also inside a struct, array or map) the load enables
+    the target's `timestampNtz` feature in one `ALTER TABLE` commit right before the
+    data commit.
+
+  Delta reads a change feed range with a single schema and refuses a range across a
+  non-additive schema change (a column dropped or renamed through column mapping, or
+  an overwrite with `overwriteSchema`) after an earlier commit of the range. The load
+  then reads the range in segments, each starting at such a change and read with its
+  own schema, and aligns every segment onto the schema at `V`: a column renamed later
+  in the range takes its new name, a column removed later is `NULL` for those rows (as
+  for any row loaded after the removal), and a column whose type differs from its type
+  at `V` is `SCHEMA_CHANGE_INCOMPATIBLE`. The load logs the segments at WARNING.
+
+  **Renamed columns** (column mapping, `ALTER TABLE ... RENAME COLUMN`):
+  - `APPEND_LOAD`: the new name is an added column and the old name a removed one.
+    Rows already in the target keep their value under the old name; the rows a load
+    appends after the rename (including rows inserted before it within the range being
+    loaded) have it under the new name.
+  - `INCREMENTAL_CDC` and `SCD_TYPE_2`: the change feed only holds the rows that
+    changed, but a rename gives every row a value under the new name. The load fails
+    with `SCHEMA_CHANGE_INCOMPATIBLE` before anything is written, and so does a column
+    dropped and added again under the same name (every row is then `NULL` there, which
+    the change feed does not show either). To recover, set
+    `handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON'` on the target: the next run
+    compares the source snapshot at `V` with the target, so every key whose row changed
+    is loaded again (for `SCD_TYPE_2` a new version) and the old column is `NULL` for
+    them.
 
 `feed_specs.enforce_schema`, when set, selects and casts the change set to its fields
 before staging. It works the same way for every load type.
@@ -366,7 +415,10 @@ with `CHANGE_FEED_UNAVAILABLE`; see "Recovering from CHANGE_FEED_UNAVAILABLE".
 | `handuflow.nextLoadMode` | target, by an operator | `SNAPSHOT_COMPARISON`: the next incremental load uses a snapshot comparison instead of the change feed, then removes the property. Other values are ignored with a WARNING. |
 
 An initial load creates the target with these properties in the same commit as its
-data. Later loads set them in one `ALTER TABLE` commit right after the data commit.
+data (for every load type, `FULL_LOAD` included). Later loads set them in one
+`ALTER TABLE` commit right after the data commit. A `FULL_LOAD` that replaces an
+existing target without `handuflow.loadType` overwrites it and then sets the properties
+in that `ALTER TABLE` commit.
 
 ### APPEND_LOAD re-runs when the source moved on
 

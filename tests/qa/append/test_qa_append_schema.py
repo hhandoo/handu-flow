@@ -134,7 +134,7 @@ def test_removed_column_as_first_change_after_l_stays_in_the_target(world: World
 def test_removed_column_after_older_commits_in_the_range_stays_in_the_target(
     world: World,
 ) -> None:
-    """QA-DEFECT C26: a DROP COLUMN with an older-schema commit earlier in L+1..V fails as
+    """Regression for QA defect C26 (fixed): a DROP COLUMN with an older-schema commit earlier in L+1..V fails as
     CHANGE_FEED_UNAVAILABLE (Delta refuses the batch change feed across the drop), so the
     documented "removed column stays" behaviour is never reached and the recovery advice
     is to drop the target.
@@ -167,7 +167,7 @@ def test_removed_column_after_older_commits_in_the_range_stays_in_the_target(
 
 
 def test_overwrite_that_removes_a_column_mid_range_appends_its_rows(world: World) -> None:
-    """QA-DEFECT C26 (overwrite variant): an overwrite with overwriteSchema that drops a
+    """Regression for QA defect C26 (fixed) (overwrite variant): an overwrite with overwriteSchema that drops a
     column, preceded by an older-schema insert in L+1..V, fails as CHANGE_FEED_UNAVAILABLE.
 
     docs/load-types.md, APPEND_LOAD: "An overwrite of the source shows up as a delete of
@@ -265,3 +265,27 @@ def test_enforce_schema_field_added_after_l_on_the_change_feed_path(world: World
     expected = with_version(snapshot_rows(spark, world.src(), base, columns), base)
     expected.append({"id": 3, "name": "c", "extra": "x3", SV: version})
     assert_same_rows(expected, table_rows(spark, world.tgt()), [*columns, SV], label="target")
+
+
+def test_rename_after_older_commits_in_the_range_keeps_the_values(world: World) -> None:
+    """Regression for QA defect C26 (fixed), rename variant. docs/load-types.md, "Schema
+    changes in the source", "Renamed columns": for APPEND_LOAD the new name is an added
+    column and the old name a removed one; the rows a load appends after the rename,
+    including rows inserted before it within the range, have their value under the new
+    name (never NULL in both).
+    """
+
+    spark = world.spark
+    world.sql(f"CREATE TABLE {world.src()} ({SCHEMA}) USING DELTA {COLUMN_MAPPING}")
+    world.insert(SCHEMA, [(1, "a"), (2, "b")])
+    world.load("APPEND_LOAD", run_id="run-0")
+    world.insert(SCHEMA, [(3, "c")])
+    world.sql(f"ALTER TABLE {world.src()} RENAME COLUMN name TO title")
+    world.insert("id INT, title STRING", [(4, "d")])
+
+    result, error = _load_outcome(world, "run-1")
+
+    assert error is None, _describe(error)
+    assert result.records_inserted == 2
+    rows = {r["id"]: (r["name"], r["title"]) for r in table_rows(spark, world.tgt())}
+    assert rows == {1: ("a", None), 2: ("b", None), 3: (None, "c"), 4: (None, "d")}

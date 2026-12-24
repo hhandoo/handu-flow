@@ -105,7 +105,7 @@ def test_c28_bad_key_commit_keeps_failing_after_the_source_is_fixed(world: World
 
 
 def test_c32_key_column_named_count(world: World) -> None:
-    """QA-DEFECT C32. docs/load-types.md, "Keys": the business key is
+    """Regression for QA defect C32 (fixed). docs/load-types.md, "Keys": the business key is
     [feed_specs.primary_key]; only names starting with __x_ and the three change feed
     names are reserved ("Preconditions", RESERVED_COLUMN), so `count` is a valid key
     column. The initial and the incremental load must work and keep the target equal to
@@ -122,7 +122,7 @@ def test_c32_key_column_named_count(world: World) -> None:
 
 
 def test_c31_working_column_names_collide_with_business_columns(world: World) -> None:
-    """QA-DEFECT C31. docs/load-types.md, "Metadata columns": "Business columns are all
+    """Regression for QA defect C31 (fixed). docs/load-types.md, "Metadata columns": "Business columns are all
     source columns except the reserved ones", and only __x_* and the change feed names
     are reserved. Source columns named __hf_rank and __hf_is_upsert are business columns:
     after an incremental load the target must hold their source values (and the hash

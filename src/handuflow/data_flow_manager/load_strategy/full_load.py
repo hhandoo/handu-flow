@@ -19,6 +19,7 @@ from .base import (
     SOURCE_VERSION_PROPERTY,
     LoadStrategy,
     TableState,
+    col,
     load_timestamp,
 )
 
@@ -94,20 +95,32 @@ class FullLoadStrategy(LoadStrategy):
             source.table_identifier,
             target.table_identifier,
         )
-        writer = staged.write.format("delta").mode("overwrite").option("overwriteSchema", "true")
-        partition_columns = self.load_manifest.feed_specs.partition_columns
-        if partition_columns:
-            writer = writer.partitionBy(*partition_columns)
-        writer.saveAsTable(target.table_identifier)
-
-        # 7. Record progress.
         properties = {
             LOAD_TYPE_PROPERTY: self.LOAD_TYPE,
             SOURCE_VERSION_PROPERTY: str(source_version),
         }
         if source_table_id is not None:
             properties[SOURCE_TABLE_ID_PROPERTY] = source_table_id
-        self._set_table_properties(target, properties)
+        partition_columns = self.load_manifest.feed_specs.partition_columns
+        if target_state is None:
+            # Initial load of a new target: data, schema, partitioning and the progress
+            # properties in its one creating commit (7. is part of 6.).
+            creator = staged.writeTo(target.table_identifier).using("delta")
+            for key, value in properties.items():
+                creator = creator.tableProperty(key, value)
+            if partition_columns:
+                creator = creator.partitionedBy(*[col(name) for name in partition_columns])
+            creator.create()
+        else:
+            writer = (
+                staged.write.format("delta").mode("overwrite").option("overwriteSchema", "true")
+            )
+            if partition_columns:
+                writer = writer.partitionBy(*partition_columns)
+            writer.saveAsTable(target.table_identifier)
+
+            # 7. Record progress.
+            self._set_table_properties(target, properties)
 
         # 8. Maintain.
         self._optimize_table(target)
@@ -142,6 +155,15 @@ class FullLoadStrategy(LoadStrategy):
         if source_version < 0:
             # A source without a Delta version cannot be compared: always reload.
             return MODE_RELOAD
+        recorded_id = target_state.source_table_id
+        if (
+            recorded_id is not None
+            and source_table_id is not None
+            and recorded_id != source_table_id
+        ):
+            # The source was recreated: its versions say nothing about the target, even
+            # when they restart below the recorded one.
+            return MODE_RELOAD
         if last_version > source_version:
             raise DataFlowError(
                 LoadErrors.SOURCE_VERSION_REGRESSED,
@@ -150,21 +172,33 @@ class FullLoadStrategy(LoadStrategy):
                 source_version=source_version,
                 last_loaded_version=last_version,
             )
-        recorded_id = target_state.source_table_id
-        if (
-            recorded_id is not None
-            and source_table_id is not None
-            and recorded_id != source_table_id
-        ):
-            # The source was recreated: its versions say nothing about the target.
+        if recorded_id is not None and source_table_id is None:
+            # Without the source's id a recreated source cannot be ruled out, so the
+            # target is reloaded rather than reported unchanged (a reload is always
+            # correct for FULL_LOAD).
+            self.configuration_context.logging.logger.warning(
+                "Feed %s: the Delta table id of source %s could not be read, so it cannot be "
+                "told whether the source was recreated; the target is reloaded.",
+                self.feed_id,
+                self.load_manifest.source_address.table_identifier,
+            )
             return MODE_RELOAD
         if last_version == source_version:
             return MODE_UNCHANGED
         return MODE_RELOAD
 
     def _source_table_id(self) -> str | None:
+        """The source's Delta table id; None (logged) when it cannot be read."""
+
         try:
             state = self._describe_table(self.load_manifest.source_address)
-        except Exception:  # noqa: BLE001 - the id is only an extra safety check
+        except Exception as error:  # noqa: BLE001 - logged; _decide treats it as unknown
+            self.configuration_context.logging.logger.warning(
+                "Feed %s: DESCRIBE DETAIL of source %s failed (%s: %s); its table id is unknown.",
+                self.feed_id,
+                self.load_manifest.source_address.table_identifier,
+                type(error).__name__,
+                error,
+            )
             return None
         return state.table_id if state is not None else None

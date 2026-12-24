@@ -23,9 +23,10 @@ IS_CURRENT_COLUMN = "__x_is_current"
 IS_DELETED_COLUMN = "__x_is_deleted"
 SCD_COLUMNS = (VALID_FROM_COLUMN, VALID_TO_COLUMN, IS_CURRENT_COLUMN, IS_DELETED_COLUMN)
 
-# Working columns of the MERGE source; never written to the target.
-_MERGE_KEY = "__hf_merge_key_"
-_INSERT_ROW = "__hf_insert_row"
+# Working columns of the MERGE source; never written to the target. Names starting with
+# __x_ are reserved (RESERVED_COLUMN), so they never collide with a business column.
+_MERGE_KEY = "__x_hf_merge_key_"
+_INSERT_ROW = "__x_hf_insert_row"
 
 
 class SCDType2Strategy(IncrementalLoadStrategy):

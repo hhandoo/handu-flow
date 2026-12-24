@@ -111,7 +111,7 @@ def test_row_hash_ignores_column_order_and_added_null_columns(world: World) -> N
 
 
 def test_initial_load_sets_the_properties_in_the_data_commit(world: World) -> None:
-    """QA-DEFECT C38. docs/load-types.md "Reference / Table properties": "An initial load
+    """Regression for QA defect C38 (fixed). docs/load-types.md "Reference / Table properties": "An initial load
     creates the target with these properties in the same commit as its data. Later loads
     set them in one ALTER TABLE commit right after the data commit." Oracle: the target's
     _delta_log JSON. The commit that adds the initial data must carry handuflow.loadType,

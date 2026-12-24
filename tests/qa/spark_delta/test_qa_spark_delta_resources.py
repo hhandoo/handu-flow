@@ -46,7 +46,7 @@ def test_incremental_load_reads_only_the_history_of_its_range(
     commits and missing versions). Measured: history rows the load reads through
     DeltaTable.history, on a source with 12 commits before L and 1 commit in range.
 
-    QA-DEFECT C51
+    Regression for QA defect C51 (fixed)
     """
 
     _source_with_history(world, 12)
