@@ -88,14 +88,14 @@ def test_run_leases_acquire_sorted_and_release_in_reverse(rig: LeaseRig) -> None
         [second, first, alias],
         SETTINGS,
         run_id="run",
-        feeds_by_target={first: ["feed_a"], second: ["feed_b"]},
+        feeds_by_target={first: ["feed_a"], second: ["feed_b"], alias: ["feed_c", "feed_a"]},
     )
 
     with leases:
         assert [lease.table_identifier for lease in leases] == [first, second]
         assert all(lease.held for lease in leases)
         assert leases.get(alias) is leases.get(first)
-        assert read_lease_state(rig.spark, first, 50).record.feeds == ("feed_a",)  # type: ignore[union-attr]
+        assert read_lease_state(rig.spark, first, 50).record.feeds == ("feed_a", "feed_c")  # type: ignore[union-attr]
 
     releases = {table: max(lease_commits(rig.spark, table)) for table in (first, second)}
     assert all(

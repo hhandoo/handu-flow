@@ -42,6 +42,11 @@ def _contend(
         outcomes[index] = "won"
     except DataFlowError as error:
         outcomes[index] = error.code
+        if error.code != LoadErrors.TARGET_LEASE_HELD.code:
+            # Keep the whole story for the assertion message.
+            outcomes[index] = f"{error.code}: {error.context} from {error.__cause__!r}"
+    except BaseException as error:  # the assertion message shows it
+        outcomes[index] = repr(error)
 
 
 def test_concurrent_acquirers_have_exactly_one_winner_per_round(rig: LeaseRig) -> None:
@@ -62,10 +67,11 @@ def test_concurrent_acquirers_have_exactly_one_winner_per_round(rig: LeaseRig) -
         for worker in workers:
             worker.join(600)
 
-        assert outcomes.count("won") == 1, outcomes
+        epochs = [contender.epoch for contender in contenders]
+        assert outcomes.count("won") == 1, (outcomes, epochs)
         assert outcomes.count(LoadErrors.TARGET_LEASE_HELD.code) == threads - 1, outcomes
         winner = contenders[outcomes.index("won")]
-        assert winner.epoch == epoch_before + 1
+        assert winner.epoch == epoch_before + 1, (outcomes, epochs)
         # Independent check in _delta_log: one commit carries the new epoch's token.
         token = lease_token(epoch_before + 1)
         carrying = [
@@ -76,6 +82,38 @@ def test_concurrent_acquirers_have_exactly_one_winner_per_round(rig: LeaseRig) -
         assert len(carrying) == 1
         assert record_of(log_actions(rig.spark, table)[carrying[0]])["run_id"] == winner.run_id
         assert winner.release() is True
+
+
+def test_an_acquirer_with_a_stale_empty_history_does_not_take_a_live_lease(
+    rig: LeaseRig,
+) -> None:
+    # The interleaving behind a two-winner race on a table without lease history:
+    # B reads the (still empty) history, A acquires epoch 1, then B proposes
+    # epoch 1, which Delta skips. B must not read that skip as a forgotten lease
+    # and search upward to epoch 2 over A's live lease.
+    table = rig.table()
+    first = lease(rig.spark, table, "A")
+    second = lease(rig.spark, table, "B")
+    stale = second.read_state()
+    assert not stale.has_lease_history and stale.whole_log
+    reads: list[int] = []
+    fresh_read = second.read_state
+
+    def read_state() -> Any:
+        reads.append(1)
+        return stale if len(reads) == 1 else fresh_read()
+
+    second.read_state = read_state  # type: ignore[method-assign]
+    first.acquire()
+
+    with pytest.raises(DataFlowError) as caught:
+        second.acquire()
+
+    assert caught.value.code == LoadErrors.TARGET_LEASE_HELD.code
+    assert caught.value.context["holder_run_id"] == "A"
+    assert second.epoch is None and first.epoch == 1
+    tokens = [t for actions in log_actions(rig.spark, table).values() for t in txn_tokens(actions)]
+    assert tokens == [lease_token(1)]  # nothing above A's epoch was committed
 
 
 def test_a_live_lease_is_refused_with_target_lease_held(rig: LeaseRig) -> None:

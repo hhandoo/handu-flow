@@ -154,6 +154,14 @@ number, a number outside its range, `poll_seconds` not below `duration_seconds`,
 `SystemConfigurator.configure()` with `ConfigurationError` `HF-CONFIGURATION-006`. The
 settings are in `ConfigurationContext.load_lease`.
 
+The lease lives in the target's own Delta history: acquire, renew, release and break are
+commits that change no row and write no change-feed row (they show in `DESCRIBE HISTORY`
+as `UPDATE` commits). On a target with `delta.appendOnly = true`, where Delta refuses
+`UPDATE`, they are appends of zero rows instead (`WRITE` in the history); on an
+unpartitioned append-only target Delta writes one empty data file for each of them,
+which `OPTIMIZE` compacts away. A target that sets
+`delta.setTransactionRetentionDuration` is refused with `HF-LOAD-025`.
+
 ## Feed YAML
 
 ```yaml

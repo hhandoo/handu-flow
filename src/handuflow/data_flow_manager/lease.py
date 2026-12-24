@@ -10,8 +10,9 @@ there is no lease table:
   ``ConcurrentTransactionException``. So once a run has committed epoch ``e + 1``, no
   commit of epoch ``e`` that carries the token can land any more, whatever clocks or
   pauses say.
-* **Records.** Acquire, renew, release and break are change-free commits (no data
-  file, see ``commit_empty``) whose ``commitInfo.userMetadata`` is
+* **Records.** Acquire, renew, release and break are change-free commits (no row
+  changes; no data file except on append-only targets, see ``commit_empty``) whose
+  ``commitInfo.userMetadata`` is
   ``handuflow:lease:{json}``. They describe the holder for operators and for expiry;
   they are never trusted for safety.
 * **Epoch mirror.** The userMetadata of every fenced data commit is
@@ -66,6 +67,7 @@ TXN_APP_ID_CONF = "spark.databricks.delta.write.txnAppId"
 TXN_VERSION_CONF = "spark.databricks.delta.write.txnVersion"
 USER_METADATA_CONF = "spark.databricks.delta.commitInfo.userMetadata"
 RETENTION_PROPERTY = "delta.setTransactionRetentionDuration"
+APPEND_ONLY_PROPERTY = "delta.appendOnly"
 
 OP_ACQUIRE = "acquire"
 OP_RENEW = "renew"
@@ -77,7 +79,8 @@ OP_DATA = "data"
 # History depths read in turn when the first window holds no usable record
 # (None = the whole log).
 _DEEPER_WINDOWS: tuple[int | None, ...] = (200, 800, None)
-_IDENTITY_METADATA = "delta.identity."
+# The error conditions of Delta's refusals to name an identity column.
+_IDENTITY_REFUSAL = "DELTA_IDENTITY_COLUMNS"
 _MIRROR = re.compile(r"^handuflow:.*;lease=(\d+)$", re.DOTALL)
 _NOT_FOUND_CONDITIONS = (
     "TABLE_OR_VIEW_NOT_FOUND",
@@ -112,6 +115,8 @@ _ALREADY_EXISTS = (
 _MAX_SKIPPED_PROPOSALS = 5
 _MAX_LATE_ACQUIRES = 3
 _MAX_BREAK_ATTEMPTS = 5
+# Commits read by the first DESCRIBE HISTORY of ``find_tagged_commit`` (then x4).
+_TAGGED_FIRST_DEPTH = 16
 # Heartbeat failures in a row after which the holder can no longer prove it is live.
 MAX_HEARTBEAT_FAILURES = 3
 
@@ -373,6 +378,10 @@ class _TableDetail:
     format: str
     properties: Mapping[str, str]
 
+    @property
+    def append_only(self) -> bool:
+        return str(self.properties.get(APPEND_ONLY_PROPERTY, "")).strip().lower() == "true"
+
 
 def _describe(spark: SparkSession, table_identifier: str) -> _TableDetail | None:
     try:
@@ -399,9 +408,17 @@ def check_lease_supported(
     token), is refused before anything is written.
     """
 
+    return _supported_detail(spark, table_identifier, feed=feed) is not None
+
+
+def _supported_detail(
+    spark: SparkSession, table_identifier: str, *, feed: str | None = None
+) -> _TableDetail | None:
+    """``check_lease_supported`` that returns the table's detail (None: missing)."""
+
     detail = _describe(spark, table_identifier)
     if detail is None:
-        return False
+        return None
     if detail.format.lower() != "delta":
         raise DataFlowError(
             LoadErrors.TARGET_LEASE_UNSUPPORTED,
@@ -420,7 +437,7 @@ def check_lease_supported(
                 f"{table_identifier} UNSET TBLPROPERTIES ('{RETENTION_PROPERTY}')"
             ),
         )
-    return True
+    return detail
 
 
 def _latest_version(spark: SparkSession, table_identifier: str) -> int:
@@ -437,22 +454,29 @@ def find_tagged_commit(
 ) -> int | None:
     """The version of the commit after ``after`` whose userMetadata is ``user_metadata``.
 
-    None when there is none (Delta skipped the write). Only the commits after
-    ``after`` are read.
+    None when there is none (Delta skipped the write). Call it after the commit
+    returned. It reads the newest commits and, while the commit is not among
+    them, reads deeper until the window reaches version ``after + 1`` or the
+    start of the log, so commits that land while it reads (another writer, or
+    this run's own heartbeat) cannot hide the commit it looks for.
     """
 
-    latest = _latest_version(spark, table_identifier)
-    if latest <= after:
-        return None
-    row = (
-        spark.sql(  # pyright: ignore[reportUnknownMemberType]
-            f"DESCRIBE HISTORY {table_identifier} LIMIT {latest - after}"
+    depth = _TAGGED_FIRST_DEPTH
+    while True:
+        rows = (
+            spark.sql(  # pyright: ignore[reportUnknownMemberType]
+                f"DESCRIBE HISTORY {table_identifier} LIMIT {depth}"
+            )
+            .select("version", "userMetadata")
+            .collect()
         )
-        .where((F.col("version") > after) & (F.col("userMetadata") == user_metadata))
-        .select("version")
-        .first()
-    )
-    return None if row is None else int(row["version"])
+        for row in rows:
+            version = int(row["version"])
+            if version > after and row["userMetadata"] == user_metadata:
+                return version
+        if len(rows) < depth or min_version(rows) <= after + 1:
+            return None
+        depth *= 4
 
 
 def child_session(spark: SparkSession, confs: Mapping[str, str]) -> SparkSession:
@@ -468,19 +492,15 @@ def child_session(spark: SparkSession, confs: Mapping[str, str]) -> SparkSession
     return child
 
 
-def _updatable_column(schema: StructType) -> str | None:
-    """A top-level column an ``UPDATE ... SET c = c`` may name (not an identity column)."""
-
-    for column in schema.fields:
-        if not any(key.startswith(_IDENTITY_METADATA) for key in column.metadata):
-            return column.name
-    return None
-
-
 def quote_identifier_part(name: str) -> str:
     """One name part in backticks, with backticks inside doubled."""
 
     return "`" + name.replace("`", "``") + "`"
+
+
+def _is_identity_refusal(error: AnalysisException) -> bool:
+    condition = error.getCondition() or ""
+    return condition.startswith(_IDENTITY_REFUSAL) or _IDENTITY_REFUSAL in str(error)
 
 
 def commit_empty(
@@ -490,20 +510,34 @@ def commit_empty(
     app_id: str,
     token: int,
     user_metadata: str,
+    append_only: bool | None = None,
 ) -> int | None:
     """Commit a change-free commit that carries ``app_id``/``token``; its version, or None.
 
     None means Delta skipped the commit (the table's version for ``app_id`` is
-    not below ``token``). The commit is ``UPDATE <table> SET c = c WHERE false``
-    in a fresh child session whose ``write.txnAppId``, ``write.txnVersion`` and
-    ``commitInfo.userMetadata`` confs are set; it changes no row and adds or
-    removes no data file, so it writes no change-feed row. An empty append is not
-    used because Delta writes an empty data file for it on an unpartitioned
-    table. Only for a table whose every column is an identity column (which
-    UPDATE cannot name) an empty append is committed instead. The shared session
-    is not changed.
+    not below ``token``). The commit runs in a fresh child session whose
+    ``write.txnAppId``, ``write.txnVersion`` and ``commitInfo.userMetadata``
+    confs are set; the shared session is not changed. It is
+    ``UPDATE <table> SET c = c WHERE false``: it changes no row and adds or
+    removes no data file, so it writes no change-feed row. (An empty append
+    writes an empty data file on an unpartitioned table.)
+
+    Delta refuses UPDATE on a ``delta.appendOnly`` table, so there the commit is
+    a blind ``INSERT INTO <table> (c) SELECT c FROM <empty view>`` instead. It
+    adds no row and no change-feed row, but on an unpartitioned table Delta
+    writes one empty data file for it. ``append_only`` is the table's
+    ``delta.appendOnly``; None reads it with ``DESCRIBE DETAIL``.
+
+    The statement names one column ``c``. The catalog schema does not tell which
+    columns are identity columns, which Delta refuses to name, so the columns
+    are tried in order and a refusal for an identity column (nothing is
+    committed then) moves on to the next one. A table whose every column is
+    refused raises the last refusal.
     """
 
+    if append_only is None:
+        detail = _describe(spark, table_identifier)
+        append_only = detail is not None and detail.append_only
     before = _latest_version(spark, table_identifier)
     child = child_session(
         spark,
@@ -513,23 +547,33 @@ def commit_empty(
             USER_METADATA_CONF: user_metadata,
         },
     )
-    schema = child.table(table_identifier).schema
-    column = _updatable_column(schema)
-    if column is not None:
-        name = quote_identifier_part(column)
-        child.sql(  # pyright: ignore[reportUnknownMemberType]
-            f"UPDATE {table_identifier} SET {name} = {name} WHERE false"
-        )
-    else:
-        empty = child.createDataFrame(child.sparkContext.emptyRDD(), schema)
-        (
-            empty.write.format("delta")
-            .mode("append")
-            .option("txnAppId", app_id)
-            .option("txnVersion", str(token))
-            .saveAsTable(table_identifier)
-        )
-    return find_tagged_commit(spark, table_identifier, before, user_metadata)
+    fields = list(child.table(table_identifier).schema.fields)
+    view: str | None = None
+    refusal: AnalysisException | None = None
+    try:
+        for column in fields:
+            name = quote_identifier_part(column.name)
+            if append_only:
+                if view is None:
+                    view = f"handuflow_lease_empty_{uuid.uuid4().hex}"
+                    child.createDataFrame([], StructType(fields)).createOrReplaceTempView(view)
+                statement = f"INSERT INTO {table_identifier} ({name}) SELECT {name} FROM {view}"
+            else:
+                statement = f"UPDATE {table_identifier} SET {name} = {name} WHERE false"
+            try:
+                child.sql(statement)  # pyright: ignore[reportUnknownMemberType]
+            except AnalysisException as error:
+                if not _is_identity_refusal(error):
+                    raise
+                refusal = error
+                continue
+            return find_tagged_commit(spark, table_identifier, before, user_metadata)
+    finally:
+        if view is not None:
+            child.catalog.dropTempView(view)
+    if refusal is not None:
+        raise refusal
+    raise ValueError(f"{table_identifier} has no column a lease commit can name")
 
 
 # ======================================================================== fenced writes
@@ -556,7 +600,9 @@ class FencedWrite:
 
     ``user_metadata`` is the epoch mirror ``handuflow:<run_id>:<uuid>;lease=<epoch>``
     (for a first create: the acquire record). After the commit,
-    ``TargetLease.confirm`` finds it by that userMetadata.
+    ``TargetLease.confirm`` finds it by that userMetadata. ``data_committed``
+    (whether the load already committed data before this commit) is reported in
+    the HF-LOAD-024 raised for this commit.
     """
 
     lease: TargetLease
@@ -567,6 +613,7 @@ class FencedWrite:
     create: bool = False
     version: int | None = None
     started_at: float = 0.0
+    data_committed: bool = False
 
     @property
     def options(self) -> dict[str, str]:
@@ -637,6 +684,10 @@ class TargetLease:
         self._wall = wall
         self._sleep = sleep
         self._lock = threading.Lock()
+        # Held around a heartbeat's and the release's commit: a release waits
+        # for a heartbeat in flight, and no heartbeat starts after the release.
+        self._commit_lock = threading.Lock()
+        self._append_only: bool | None = None
         self._validity = _Validity()
         self._abandoned_nonces: set[str] = set()
         self.epoch: int | None = None
@@ -742,13 +793,15 @@ class TargetLease:
         late = 0
         while True:
             t0 = self._clock()
-            if not check_lease_supported(self.spark, self.table_identifier, feed=self._feed()):
+            detail = _supported_detail(self.spark, self.table_identifier, feed=self._feed())
+            if detail is None:
                 self.deferred = True
                 self.logger.info(
                     "Target %s does not exist yet; its first create takes the lease.",
                     self.table_identifier,
                 )
                 return
+            self._append_only = detail.append_only
             state = self.read_state()
             record = state.record
             takeover: LeaseRecord | None = None
@@ -758,6 +811,9 @@ class TargetLease:
                 if not self._expired(record, seen):
                     if self._clock() >= deadline:
                         raise self._held_error(record, started)
+                    # A live holder explains earlier skipped or late proposals:
+                    # they count towards their limits only between holders.
+                    skipped = late = 0
                     self._wait(deadline)
                     continue
                 takeover = record
@@ -812,7 +868,8 @@ class TargetLease:
                             "recorded epoch"
                         ),
                     )
-            # "conflict" or "skipped": another acquirer won or the read was stale.
+            # "conflict" or "skipped": another acquirer won or the read was stale;
+            # the next round re-reads the history.
 
     def _feed(self) -> str | None:
         return ",".join(self.feeds) or None
@@ -861,7 +918,12 @@ class TargetLease:
         )
 
     def _propose(self, state: LeaseState, t0: float, takeover: LeaseRecord | None) -> str:
-        """One acquire commit at the next epoch (upward search on a forgotten history)."""
+        """One acquire commit at the next epoch (upward search on a forgotten history).
+
+        Returns ``held``, ``late`` (committed after the acquire deadline),
+        ``skipped`` (Delta skipped it, though the history shows lease records) or
+        ``conflict`` (another commit won; re-read and decide again).
+        """
 
         epoch = state.epoch + 1
         while True:
@@ -878,6 +940,7 @@ class TargetLease:
                     app_id=LEASE_APP_ID,
                     token=lease_token(epoch),
                     user_metadata=metadata,
+                    append_only=self._append_only,
                 )
             except Exception as error:
                 if is_commit_conflict(error):
@@ -904,20 +967,29 @@ class TargetLease:
                 return "held"
             if state.has_lease_history or not state.whole_log:
                 return "skipped"
-            # The whole log has no lease record or mirror, yet Delta skipped the
-            # proposal: log cleanup removed the records of an old lease (no live
-            # holder can exist then). Search upward; skipped proposals commit nothing.
+            # The history read showed no lease record or mirror, yet Delta skipped
+            # the proposal. Either another acquirer committed after that read (its
+            # record is visible now, because the skip saw its token), or log
+            # cleanup removed the records of an old lease. Re-read: only a history
+            # that still shows no lease at all is searched upward. Every upward
+            # search proposes the same epochs (1, 2, 4, ...), so two searchers meet
+            # at the same epoch and Delta lets only one of them commit it.
+            state = self.read_state()
+            if state.has_lease_history or not state.whole_log:
+                return "conflict"
             if epoch >= MAX_EPOCH:
                 return "skipped"
             epoch = min(MAX_EPOCH, epoch * 2)
 
     def _unsupported(self, error: BaseException, what: str) -> DataFlowError:
+        condition = getattr(error, "getCondition", None)
+        detail = str(condition() or "") if callable(condition) else ""
         return DataFlowError(
             LoadErrors.TARGET_LEASE_UNSUPPORTED,
             cause=error if isinstance(error, Exception) else None,
             feed=self._feed(),
             target=self.table_identifier,
-            reason=f"{what}: {type(error).__name__}",
+            reason=f"{what}: {type(error).__name__}" + (f" [{detail}]" if detail else ""),
         )
 
     # ---------------------------------------------------------------- checks
@@ -1014,6 +1086,7 @@ class TargetLease:
             user_metadata=mirror_user_metadata(self.run_id, token_epoch(token)),
             before=_latest_version(self.spark, self.table_identifier),
             started_at=self._clock(),
+            data_committed=data_committed,
         )
 
     def fenced_create(self, step: str = "create") -> FencedWrite:
@@ -1050,7 +1123,7 @@ class TargetLease:
         if version is None:
             reason = "Delta skipped the commit: the target holds a newer lease token"
             self.mark_lost(reason)
-            raise self._lost_error(write.step, reason, data_committed=False)
+            raise self._lost_error(write.step, reason, data_committed=write.data_committed)
         write.version = version
         if write.create:
             if self._clock() > write.started_at + self.settings.duration_seconds - (
@@ -1080,11 +1153,13 @@ class TargetLease:
     def commit_failed(self, write: FencedWrite, error: BaseException) -> None:
         """Map a failed fenced commit: HF-LOAD-024 if the lease is gone, else re-raise.
 
-        A ConcurrentTransactionException means a commit with the same appId won;
-        the lease is re-read, and a newer epoch (or a break) makes it HF-LOAD-024,
-        raised from the original error. Every other error, and a
-        ConcurrentTransactionException while this run still holds the lease, is
-        re-raised unchanged for the caller to map (for example to HF-LOAD-022
+        On a Delta commit conflict (``is_commit_conflict``: ConcurrentTransaction
+        when a commit with the same appId won, or ConcurrentAppend,
+        ConcurrentDeleteRead and the like, which Delta checks first when the new
+        holder already wrote data) the lease is re-read, and a newer epoch (or a
+        break) makes it HF-LOAD-024, raised from the original error. Every other
+        error, and a conflict while this run still holds the lease, is re-raised
+        unchanged for the caller to map (for example to HF-LOAD-022
         CONCURRENT_LOAD).
         """
 
@@ -1094,14 +1169,14 @@ class TargetLease:
         raise error
 
     def _map_commit_error(self, write: FencedWrite, error: BaseException) -> DataFlowError | None:
-        if write.create or not is_concurrent_transaction(error):
+        if write.create or not is_commit_conflict(error):
             return None
         state = self.read_state()
         assert self.epoch is not None
         if state.epoch > self.epoch or (state.record is not None and state.record.op == OP_BREAK):
             reason = f"a commit of epoch {state.epoch} won while this commit was in flight"
             self.mark_lost(reason, state.epoch)
-            return self._lost_error(write.step, reason, data_committed=False)
+            return self._lost_error(write.step, reason, data_committed=write.data_committed)
         return None
 
     def fenced(self, step: str, *, data_committed: bool = False) -> _FencedContext:
@@ -1121,8 +1196,14 @@ class TargetLease:
         True when it renewed. A skipped heartbeat, a newer epoch or a break
         record marks the lease lost. A failed heartbeat is logged at WARNING and
         counted; ``MAX_HEARTBEAT_FAILURES`` failures in a row mark the lease lost.
+        A heartbeat and the release never overlap: once the release has started,
+        a heartbeat does nothing and returns False.
         """
 
+        with self._commit_lock:
+            return self._renew()
+
+    def _renew(self) -> bool:
         with self._lock:
             if self.epoch is None or self.released or self._validity.lost:
                 return False
@@ -1136,6 +1217,7 @@ class TargetLease:
                 app_id=HEARTBEAT_APP_ID,
                 token=lease_token(epoch, min(beat, MAX_SEQ)),
                 user_metadata=self._record(OP_RENEW, epoch),
+                append_only=self._append_only,
             )
             state = self.read_state() if version is not None else None
         except Exception as error:
@@ -1176,9 +1258,15 @@ class TargetLease:
         holds no epoch or lost it. A release that fails or is skipped is logged at
         WARNING, kept in ``release_error`` and, when ``error`` (the run's original
         error) is given, attached to it with ``add_note``; it is never raised, so it
-        cannot replace the original error, and the lease then simply expires.
+        cannot replace the original error, and the lease then simply expires. A
+        heartbeat in flight is waited for first, so no renew record can land after
+        the release record.
         """
 
+        with self._commit_lock:
+            return self._release(error)
+
+    def _release(self, error: BaseException | None) -> bool:
         with self._lock:
             if self.epoch is None or self.released:
                 return False
@@ -1194,6 +1282,7 @@ class TargetLease:
                 app_id=LEASE_APP_ID,
                 token=token,
                 user_metadata=self._record(OP_RELEASE, epoch),
+                append_only=self._append_only,
             )
         except Exception as failure:
             self._release_failed(failure, error)
@@ -1307,7 +1396,8 @@ class RunLeases:
 
     Every run sorts its targets by the shared table identity, so two runs never
     wait on each other in opposite orders. A target named twice (aliases the
-    normaliser maps to one identity) gets one lease. When an acquire fails, the
+    normaliser maps to one identity) gets one lease, recording the feeds listed
+    under every alias. When an acquire fails, the
     leases already taken are released in reverse order and the error is raised.
     Used as a context manager, every lease is released on every exit path and a
     failed release is only attached to the original error as a note.
@@ -1329,8 +1419,14 @@ class RunLeases:
         wait = self.settings.wait_seconds if self.wait_seconds is None else self.wait_seconds
         deadline = self.clock() + wait
         keyed: dict[TableIdentity, str] = {}
+        feeds: dict[TableIdentity, list[str]] = {}
         for target in self.targets:
-            keyed.setdefault(table_lease_key(self.spark, target), target)
+            key = table_lease_key(self.spark, target)
+            keyed.setdefault(key, target)
+            merged = feeds.setdefault(key, [])
+            for feed in self.feeds_by_target.get(target, ()):
+                if feed not in merged:
+                    merged.append(feed)
         try:
             for key in sorted(keyed):
                 target = keyed[key]
@@ -1340,7 +1436,7 @@ class RunLeases:
                     self.settings,
                     run_id=self.run_id,
                     system_name=self.system_name,
-                    feeds=self.feeds_by_target.get(target, ()),
+                    feeds=feeds[key],
                     logger=self.logger,
                     clock=self.clock,
                 )
@@ -1404,7 +1500,8 @@ def break_target_lease(
     if not reason or not reason.strip():
         raise ValueError("a reason is required to break a lease")
     log = logger or _LOGGER
-    if not check_lease_supported(spark, table_identifier):
+    detail = _supported_detail(spark, table_identifier)
+    if detail is None:
         raise DataFlowError(
             LoadErrors.TARGET_LEASE_UNSUPPORTED,
             target=table_identifier,
@@ -1414,9 +1511,10 @@ def break_target_lease(
     breaker = TargetLease(
         spark, table_identifier, settings, run_id=f"break:{uuid.uuid4()}", logger=log
     )
-    for _ in range(_MAX_BREAK_ATTEMPTS):
-        state = breaker.read_state()
-        epoch = state.epoch + 1
+    attempts = 0
+    state = breaker.read_state()
+    epoch = state.epoch + 1
+    while attempts < _MAX_BREAK_ATTEMPTS:
         try:
             version = commit_empty(
                 spark,
@@ -1429,12 +1527,29 @@ def break_target_lease(
                     reason=reason,
                     taken_over_from=state.record.run_id if state.record is not None else None,
                 ),
+                append_only=detail.append_only,
             )
         except Exception as error:
-            if is_commit_conflict(error):
-                continue
-            raise
+            if not is_commit_conflict(error):
+                raise
+            version = None
         if version is None:
+            fresh = breaker.read_state()
+            if (
+                not state.has_lease_history
+                and state.whole_log
+                and not fresh.has_lease_history
+                and fresh.whole_log
+                and epoch < MAX_EPOCH
+            ):
+                # No lease record anywhere, yet Delta skipped the break: the
+                # records of an old lease were cleaned up. Search upward (as the
+                # acquire does); a skipped proposal commits nothing.
+                epoch = min(MAX_EPOCH, epoch * 2)
+                continue
+            attempts += 1
+            state = fresh
+            epoch = state.epoch + 1
             continue
         release = commit_empty(
             spark,
@@ -1444,6 +1559,7 @@ def break_target_lease(
             user_metadata=breaker._record(  # pyright: ignore[reportPrivateUsage]
                 OP_RELEASE, epoch, reason=reason
             ),
+            append_only=detail.append_only,
         )
         log.warning(
             "Lease on %s broken at epoch %d (release %s): %s",
@@ -1504,6 +1620,7 @@ def lease_status(
 
 
 __all__ = [
+    "APPEND_ONLY_PROPERTY",
     "HEARTBEAT_APP_ID",
     "LEASE_APP_ID",
     "MAX_HEARTBEAT_FAILURES",
