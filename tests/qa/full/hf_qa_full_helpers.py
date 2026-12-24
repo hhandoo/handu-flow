@@ -22,7 +22,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 import pytest
-from hf_qa_helpers import World, row_key, table_rows
+from hf_qa_helpers import World, change_free_lease_versions, row_key, table_rows
 from pyspark.sql import SparkSession
 
 from handuflow.data_flow_manager.dataclass.feed_meta import FeedMeta
@@ -192,7 +192,10 @@ def fingerprint(spark: SparkSession, table: str) -> Fingerprint:
     rows = table_rows(spark, table)
     columns = sorted(spark.table(table).columns)
     counter = Counter(row_key(row, columns) for row in rows)
-    versions = [v for v, _, _ in history(spark, table)]
+    # Change-free lease commits (checked by change_free_lease_versions) do not count:
+    # a load that does not touch the table may still take and release its lease.
+    lease = change_free_lease_versions(spark, table)
+    versions = [v for v, _, _ in history(spark, table) if v not in lease]
     return Fingerprint(
         latest_version=max(versions),
         table_id=table_id(spark, table),

@@ -50,7 +50,7 @@ from hf_qa_helpers import (
     assert_same_rows,
     check_scd2_invariants,
     feed_yaml,
-    latest_version,
+    latest_data_version,
     snapshot,
     table_property,
     table_rows,
@@ -167,12 +167,12 @@ def test_diamond_dependencies_run_in_order_and_every_level_sees_fresh_upstream_d
         assert "[wave 2]  (1 feed, sequential)  after: B, C" in text
 
         # Every downstream feed pinned what its upstream committed in this run.
-        t_a_version = latest_version(spark, f"{t}.t_a")
+        t_a_version = latest_data_version(spark, f"{t}.t_a")
         assert table_property(spark, f"{t}.t_a", "handuflow.sourceVersion") == str(v)
         assert table_property(spark, f"{t}.t_b", "handuflow.sourceVersion") == str(t_a_version)
         assert table_property(spark, f"{t}.t_c", "handuflow.sourceVersion") == str(t_a_version)
         assert table_property(spark, f"{t}.t_d", "handuflow.sourceVersion") == str(
-            latest_version(spark, f"{t}.t_c")
+            latest_data_version(spark, f"{t}.t_c")
         )
 
         # Oracle from the raw source only.

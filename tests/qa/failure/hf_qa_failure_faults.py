@@ -37,6 +37,7 @@ import pytest
 from hf_qa_helpers import (
     World,
     assert_same_rows,
+    change_free_lease_versions,
     check_scd2_invariants,
     latest_version,
     snapshot,
@@ -242,8 +243,14 @@ def assert_row_hashes(rows: list[dict[str, Any]], columns: Sequence[str], label:
 
 
 def history(spark: SparkSession, table: str) -> list[tuple[int, str]]:
+    """(version, operation) of every commit except the change-free lease commits
+    (checked to change nothing by ``change_free_lease_versions``)."""
+
+    lease = change_free_lease_versions(spark, table)
     rows = spark.sql(f"DESCRIBE HISTORY {table}").select("version", "operation").collect()
-    return sorted((int(r["version"]), str(r["operation"])) for r in rows)
+    return sorted(
+        (int(r["version"]), str(r["operation"])) for r in rows if int(r["version"]) not in lease
+    )
 
 
 def ops_after(spark: SparkSession, table: str, version: int) -> list[str]:

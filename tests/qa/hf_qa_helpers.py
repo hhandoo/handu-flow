@@ -139,6 +139,55 @@ def table_property(spark: SparkSession, table: str, key: str) -> str | None:
     return None
 
 
+# The target lease (C30) adds change-free commits to every leased target: acquire,
+# heartbeat and release, each ``UPDATE ... WHERE false`` (design guarantee 9). Their
+# userMetadata is a lease record. They are told apart from data commits with Delta's
+# own history only, never with handu-flow code.
+LEASE_RECORD_PREFIX = "handuflow:lease:"
+_CREATE_OPERATIONS = frozenset(
+    {"CREATE TABLE AS SELECT", "CREATE OR REPLACE TABLE AS SELECT", "CREATE TABLE"}
+)
+_CHANGE_METRICS = (
+    "numAddedFiles",
+    "numRemovedFiles",
+    "numUpdatedRows",
+    "numOutputRows",
+    "numInsertedRows",
+    "numDeletedRows",
+    "numCopiedRows",
+    "numAddedChangeFiles",
+)
+
+
+def change_free_lease_versions(spark: SparkSession, table: str) -> set[int]:
+    """Versions of the table's lease commits, each checked to change nothing.
+
+    A commit whose userMetadata is a lease record and that is not the creating
+    commit (design 3.4: the create is the acquire and carries the first load's data)
+    must add and remove no file and change no row, by DESCRIBE HISTORY's
+    operationMetrics. One that changed anything fails the calling test here: it is
+    never left out of a history silently.
+    """
+
+    versions: set[int] = set()
+    for r in spark.sql(f"DESCRIBE HISTORY {table}").collect():
+        metadata = r["userMetadata"] or ""
+        if not metadata.startswith(LEASE_RECORD_PREFIX) or r["operation"] in _CREATE_OPERATIONS:
+            continue
+        metrics = dict(r["operationMetrics"] or {})
+        changed = {k: metrics[k] for k in _CHANGE_METRICS if str(metrics.get(k, "0")) != "0"}
+        assert not changed, f"{table} v{r['version']}: a lease commit changed data: {changed}"
+        versions.add(int(r["version"]))
+    return versions
+
+
+def latest_data_version(spark: SparkSession, table: str) -> int:
+    """The newest version that is not a change-free lease commit."""
+
+    lease = change_free_lease_versions(spark, table)
+    return max(v for v, _ in history_operations(spark, table) if v not in lease)
+
+
 def history_operations(spark: SparkSession, table: str) -> list[tuple[int, str]]:
     return sorted(
         (int(r["version"]), r["operation"])

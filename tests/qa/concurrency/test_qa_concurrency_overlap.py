@@ -16,12 +16,15 @@ from __future__ import annotations
 
 import random
 import threading
+import time
 from collections import Counter
 from pathlib import Path
 
 import pytest
 from hf_qa_concurrency_harness import (
     COLUMNS,
+    WAIT_SECONDS,
+    Outcome,
     Source,
     record_evidence,
     run_in_threads,
@@ -74,11 +77,14 @@ def test_overlapping_append_load_runs_do_not_append_a_range_twice(
     travel): every inserted row exactly once. A run that cannot guarantee it must fail
     instead of reporting success.
 
-    Interleaving, repeated in 5 trials: both runs pin the same V and pass the
-    __x_source_version check (a Barrier right after AppendLoadStrategy._start_version)
-    before either appends; the second then waits until the first run's load has
-    finished and continues. Every trial's result is recorded; the assertion is made
-    once over all trials.
+    Interleaving, repeated in 5 trials: the first run to pass the __x_source_version
+    check (right after AppendLoadStrategy._start_version) holds there until the other
+    run has either passed the same check or finished. Without the target lease (the
+    defect) both pass it before either appends; the second then waits until the first
+    run's load has finished and continues. With the lease (the fix, design C30) the
+    other run is refused at its start with HF-LOAD-023 TARGET_LEASE_HELD and writes
+    nothing. Both are accepted interleavings; the data oracle below is the same for
+    both. Every trial's result is recorded; the assertion is made once over all trials.
     """
 
     spark = world.spark
@@ -93,9 +99,19 @@ def test_overlapping_append_load_runs_do_not_append_a_range_twice(
 
     def start_version(self, context):  # noqa: ANN001, ANN202 - strategy method
         start = original_start(self, context)
-        role = "first" if wait(sync["barrier"], "both re-run checks") == 0 else "second"
-        sync["roles"][threading.current_thread().name] = role
-        if role == "second":
+        with sync["lock"]:
+            role = "second" if sync["roles"] else "first"
+            sync["roles"][threading.current_thread().name] = role
+        if role == "first":
+            # Hold until the other run passed this check too, or ended without it.
+            deadline = time.monotonic() + WAIT_SECONDS
+            while not (
+                len(sync["roles"]) == 2 or sync["ended"] - {threading.current_thread().name}
+            ):
+                if time.monotonic() > deadline:
+                    raise TimeoutError("QA harness: timed out waiting for the other run")
+                time.sleep(0.05)
+        else:
             wait(sync["first_done"], "the first run's append")
         return start
 
@@ -115,13 +131,15 @@ def test_overlapping_append_load_runs_do_not_append_a_range_twice(
         previous = source.version()
         source.insert(10)
         v = source.version()
-        sync.update(barrier=threading.Barrier(2), first_done=threading.Event(), roles={})
-        outcomes = run_in_threads(
-            [
-                (name, lambda: run_project(spark, project, close=False, write=False))
-                for name in ("R1", "R2")
-            ]
-        )
+        sync.update(lock=threading.Lock(), first_done=threading.Event(), roles={}, ended=set())
+
+        def run(name: str) -> Outcome:
+            try:
+                return run_project(spark, project, close=False, write=False)
+            finally:
+                sync["ended"].add(threading.current_thread().name)
+
+        outcomes = run_in_threads([(name, lambda name=name: run(name)) for name in ("R1", "R2")])
         close_logger(project.system_name)
         gained = Counter(row_key(r, COLUMNS) for r in snapshot(spark, source.table, v)) - Counter(
             row_key(r, COLUMNS) for r in snapshot(spark, source.table, previous)
@@ -146,7 +164,17 @@ def test_overlapping_append_load_runs_do_not_append_a_range_twice(
                 "v": v,
             }
         )
-        assert sorted(sync["roles"].values()) == ["first", "second"], sync["roles"]
+        roles = sorted(sync["roles"].values())
+        refused = [
+            n
+            for n, o in outcomes.items()
+            if o.result is not None and o.result.error_code == "HF-LOAD-023"
+        ]
+        assert roles == ["first", "second"] or (roles == ["first"] and len(refused) == 1), (
+            sync["roles"],
+            {n: (o.result, repr(o.error)) for n, o in outcomes.items()},
+        )
+        assert any(o.success for o in outcomes.values()), outcomes
     monkeypatch.undo()
     record_evidence(
         "overlap_append",

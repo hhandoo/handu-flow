@@ -28,6 +28,7 @@ from hf_qa_helpers import (
     Project,
     World,
     assert_same_rows,
+    change_free_lease_versions,
     close_logger,
     latest_version,
     row_key,
@@ -287,9 +288,18 @@ def table_exists(spark: SparkSession, table: str) -> bool:
 
 
 def history(spark: SparkSession, table: str) -> list[tuple[int, str]]:
+    """(version, operation) of every commit except the change-free lease commits.
+
+    Lease commits (C30 design guarantee 9) are checked to change nothing by
+    ``change_free_lease_versions`` and then left out, so "one data commit per load"
+    and "an unchanged re-run writes nothing" keep meaning rows and files.
+    """
+
+    lease = change_free_lease_versions(spark, table)
     return sorted(
         (int(r["version"]), str(r["operation"]))
         for r in spark.sql(f"DESCRIBE HISTORY {table}").select("version", "operation").collect()
+        if int(r["version"]) not in lease
     )
 
 
