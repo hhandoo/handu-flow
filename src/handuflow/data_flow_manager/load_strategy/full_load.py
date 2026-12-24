@@ -257,7 +257,8 @@ class FullLoadStrategy(LoadStrategy):
         """The superseded rule: another run loaded past this run's snapshot version."""
 
         recorded = target_state.source_version
-        assert recorded is not None
+        if recorded is None:
+            raise RuntimeError("superseded check needs the target's recorded source version")
         recorded_id = target_state.source_table_id
         verdict = classify_progress_ahead(
             pinned_version=source_version,

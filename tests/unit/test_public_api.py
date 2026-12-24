@@ -34,6 +34,7 @@ def test_error_classes_share_the_base_error() -> None:
 def test_run_stages_are_the_documented_ones() -> None:
     assert [stage.value for stage in handuflow.RunStage] == [
         "VALIDATION",
+        "LOAD_LEASE",
         "PRE_LOAD_CHECKS",
         "POST_LOAD_CHECKS",
         "COMPLETED",

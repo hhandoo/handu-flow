@@ -95,7 +95,8 @@ class TargetFence:
     @property
     def spark(self) -> SparkSession:
         lease = self.lease
-        assert lease is not None
+        if lease is None:
+            raise RuntimeError("fenced write used without a target lease")
         return lease.spark
 
     def start_attempt(self) -> None:
@@ -141,7 +142,8 @@ class TargetFence:
         """
 
         lease = self.lease
-        assert lease is not None
+        if lease is None:
+            raise RuntimeError("fenced write used without a target lease")
         with _commit_lock(lease):
             write = lease.fenced_write(step, data_committed=self.data_committed)
             try:
@@ -196,7 +198,8 @@ class TargetFence:
         """The first create of the missing target; the creating commit is the acquire."""
 
         lease = self.lease
-        assert lease is not None
+        if lease is None:
+            raise RuntimeError("fenced write used without a target lease")
         with _commit_lock(lease):
             write = lease.fenced_create(step)
             try:

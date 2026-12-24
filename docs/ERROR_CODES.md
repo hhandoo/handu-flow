@@ -79,6 +79,7 @@ Raised as `ValidationError`.
 | `HF-VALIDATION-027` | `FEED_META_VACUUM_HOURS_INVALID` | feed_meta.vacuum_hours must be an integer. |
 | `HF-VALIDATION-028` | `FEED_META_VACUUM_HOURS_OUT_OF_RANGE` | feed_meta.vacuum_hours is outside the allowed range. |
 | `HF-VALIDATION-062` | `FEED_META_PIPELINE_INVALID` | feed_meta.pipeline must be a non-blank string when provided. |
+| `HF-VALIDATION-115` | `FEED_META_LEASE_WAIT_SECONDS_INVALID` | feed_meta.lease_wait_seconds must be a number of seconds between 0 and 86400 when provided. |
 | `HF-VALIDATION-063` | `FEED_META_DEPENDS_ON_INVALID` | feed_meta.depends_on must be a list of non-blank strings when provided. |
 | `HF-VALIDATION-101` | `FEED_META_DEPENDS_ON_UNKNOWN` | feed_meta.depends_on must name the unique_identifier of an existing feed. |
 | `HF-VALIDATION-112` | `FEED_META_DEPENDS_ON_CYCLE` | feed_meta.depends_on must not form a cycle. |

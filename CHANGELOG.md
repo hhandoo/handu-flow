@@ -35,6 +35,9 @@ starting a release, rename `Unreleased` to the version and date.
   `poll_seconds`, `skew_allowance_seconds`, `history_window`, `commit_margin_seconds`,
   `acquire_margin_seconds`; invalid values raise `HF-CONFIGURATION-006`) and the
   per-feed `feed_meta.lease_wait_seconds`.
+- `RunStage.LOAD_LEASE` (the run stopped because another run holds a target's lease,
+  `HF-LOAD-023`; nothing was loaded), `RunResult.error_code`, and
+  `HF-VALIDATION-115` for an invalid `feed_meta.lease_wait_seconds`.
 - `handuflow.break_target_lease(spark, table, reason)` and
   `handuflow.lease_status(spark, table)` for operators.
 - Errors `HF-LOAD-023` `TARGET_LEASE_HELD`, `HF-LOAD-024` `TARGET_LEASE_LOST`,

@@ -27,9 +27,11 @@ class RunResult:
     success: bool
     stage: RunStage         # where the run stopped
     reason: str | None = None
+    error_code: str | None = None  # handu-flow error code of the stop, e.g. HF-LOAD-023
 
 class RunStage(StrEnum):
-    VALIDATION, PRE_LOAD_CHECKS, POST_LOAD_CHECKS, COMPLETED
+    VALIDATION, LOAD_LEASE, PRE_LOAD_CHECKS, POST_LOAD_CHECKS, COMPLETED
+    # LOAD_LEASE: another run holds a target's lease (HF-LOAD-023); nothing was loaded
 ```
 
 ### SystemConfigurator, ConfigurationContext
