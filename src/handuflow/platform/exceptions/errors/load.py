@@ -162,7 +162,7 @@ class LoadErrors:
     )
 
     PARTITIONING_FAILED = ErrorDefinition(
-        code="HF-LOAD-023",
+        code="HF-LOAD-027",
         message=(
             "Applying feed_specs.partition_columns to the target table failed (for example a "
             "partition column the target does not have). The load's data and progress were "
@@ -172,7 +172,7 @@ class LoadErrors:
     )
 
     CUSTOM_SELECTION_NOT_A_QUERY = ErrorDefinition(
-        code="HF-LOAD-024",
+        code="HF-LOAD-028",
         message=(
             "The custom selection SQL file holds a statement, not a read-only query: it "
             "must hold exactly one query (SELECT, WITH, VALUES, TABLE or FROM ... SELECT). "
@@ -182,7 +182,7 @@ class LoadErrors:
     )
 
     LOAD_TIME_NOT_AFTER_TARGET = ErrorDefinition(
-        code="HF-LOAD-025",
+        code="HF-LOAD-029",
         message=(
             "The load time (the driver's clock, UTC) is not later than the newest validity "
             "time already in the SCD_TYPE_2 target, so the new versions would break the "

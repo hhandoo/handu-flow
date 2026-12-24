@@ -457,9 +457,9 @@ as described above; otherwise only the later inserts are appended.
 | `CUSTOM_SELECTION_NOT_SUPPORTED` (custom selection enabled on a change-feed load type that skipped validation) | `HF-LOAD-020` |
 | `CHANGE_FEED_READ_FAILED` (reading the change data failed for another reason than missing data; recoverable) | `HF-LOAD-021` |
 | `CONCURRENT_LOAD` (another run kept loading the target during this run; recoverable) | `HF-LOAD-022` |
-| `PARTITIONING_FAILED` (applying `partition_columns` in step 8 failed, after the data and progress commits) | `HF-LOAD-023` |
-| `CUSTOM_SELECTION_NOT_A_QUERY` (the custom selection SQL file is not one read-only query; nothing ran) | `HF-LOAD-024` |
-| `LOAD_TIME_NOT_AFTER_TARGET` (`SCD_TYPE_2`: the driver's clock is not later than the target's newest validity time; recoverable) | `HF-LOAD-025` |
+| `PARTITIONING_FAILED` (applying `partition_columns` in step 8 failed, after the data and progress commits) | `HF-LOAD-027` |
+| `CUSTOM_SELECTION_NOT_A_QUERY` (the custom selection SQL file is not one read-only query; nothing ran) | `HF-LOAD-028` |
+| `LOAD_TIME_NOT_AFTER_TARGET` (`SCD_TYPE_2`: the driver's clock is not later than the target's newest validity time; recoverable) | `HF-LOAD-029` |
 
 The validation errors are `LOAD_TYPE_REQUIRES_DELTA` (`HF-VALIDATION-103`),
 `LOAD_TYPE_CUSTOM_SELECTION_UNSUPPORTED` (`HF-VALIDATION-104`) and

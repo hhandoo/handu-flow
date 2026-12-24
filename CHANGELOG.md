@@ -63,7 +63,7 @@ starting a release, rename `Unreleased` to the version and date.
   to `vacuum_hours` in the same commit; a longer log retention is never shortened.
   (QA NEW-full-1)
 - `custom_selection` runs only a single read-only query; a statement is refused before it
-  runs with the new `CUSTOM_SELECTION_NOT_A_QUERY` (`HF-LOAD-024`) and no longer
+  runs with the new `CUSTOM_SELECTION_NOT_A_QUERY` (`HF-LOAD-028`) and no longer
   changes tables or overwrites a `FULL_LOAD` target with its result. (QA C16, the
   `custom_selection` part)
 - `optimize_command`: `where` columns and `zorder_by` columns are quoted identifiers and
@@ -72,12 +72,12 @@ starting a release, rename `Unreleased` to the version and date.
   that are not a single bounded scalar (YAML alias chains). (QA C47, C62, C10 for the
   `OPTIMIZE` and table-property SQL)
 - A failure while applying `partition_columns` is raised as the new `PARTITIONING_FAILED`
-  (`HF-LOAD-023`) with the feed and target, not as a raw Spark error. (QA NEW-failure-2)
+  (`HF-LOAD-027`) with the feed and target, not as a raw Spark error. (QA NEW-failure-2)
 - `FULL_LOAD` with a `target.format` other than `delta` records its progress (the target
   is always written as Delta), so an unchanged re-run writes nothing; the format is
   logged as a warning. (QA C39)
 - `SCD_TYPE_2`: a load whose load time is not later than the target's newest validity
-  time fails with the new recoverable `LOAD_TIME_NOT_AFTER_TARGET` (`HF-LOAD-025`) before
+  time fails with the new recoverable `LOAD_TIME_NOT_AFTER_TARGET` (`HF-LOAD-029`) before
   the target is written, instead of writing versions that end before they start.
   (QA C34)
 - `APPEND_LOAD`, `INCREMENTAL_CDC`, `SCD_TYPE_2`: only change data that really does not
