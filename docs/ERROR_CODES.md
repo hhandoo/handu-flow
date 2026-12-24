@@ -99,7 +99,7 @@ Raised as `ValidationError`.
 | `HF-VALIDATION-042` | `FEED_SPECS_COLUMN_LIST_INVALID` | Feed specification column list must be a non-empty list of non-blank strings. |
 | `HF-VALIDATION-043` | `FEED_SPECS_OPTIMIZE_COMMAND_INVALID` | feed_specs.optimize_command must be a mapping. |
 | `HF-VALIDATION-044` | `FEED_SPECS_OPTIMIZE_ENABLED_INVALID` | feed_specs.optimize_command.enabled must be a boolean. |
-| `HF-VALIDATION-045` | `FEED_SPECS_OPTIMIZE_WHERE_INVALID` | feed_specs.optimize_command.where must be a non-empty mapping of column names to values. |
+| `HF-VALIDATION-045` | `FEED_SPECS_OPTIMIZE_WHERE_INVALID` | feed_specs.optimize_command.where must be a non-empty mapping of column names to values; each value is one text, number, boolean or date of at most 1024 characters (not a list, mapping or null). |
 | `HF-VALIDATION-046` | `FEED_SPECS_ZORDER_BY_INVALID` | feed_specs.optimize_command.zorder_by must be a non-empty list of column names. |
 | `HF-VALIDATION-047` | `FEED_SPECS_CUSTOM_SELECTION_INVALID` | feed_specs.custom_selection must be a mapping. |
 | `HF-VALIDATION-048` | `FEED_SPECS_CUSTOM_SELECTION_ENABLED_INVALID` | feed_specs.custom_selection.enabled must be a boolean. |
@@ -235,3 +235,6 @@ Raised as `DataFlowError`.
 | `HF-LOAD-020` | `CUSTOM_SELECTION_NOT_SUPPORTED` | feed_specs.custom_selection cannot be enabled for this load type. |
 | `HF-LOAD-021` | `CHANGE_FEED_READ_FAILED` | Reading the source's change data or an older source snapshot failed for a reason other than missing change data (for example a network, storage or cluster error). Nothing was written; the change data may still exist. Run the load again; do not drop the target. |
 | `HF-LOAD-022` | `CONCURRENT_LOAD` | Another run loaded the same target while this run was loading it (the target's handuflow.sourceVersion or this run's staging table changed under it). This run did not record progress. Run the load again, and do not run the same feed twice at the same time. |
+| `HF-LOAD-023` | `PARTITIONING_FAILED` | Applying feed_specs.partition_columns to the target table failed (for example a partition column the target does not have). The load's data and progress were already committed; fix partition_columns, and the next run that loads a source change partitions the target. |
+| `HF-LOAD-024` | `CUSTOM_SELECTION_NOT_A_QUERY` | The custom selection SQL file does not hold exactly one read-only query (a SELECT, WITH, VALUES or TABLE query). Statements such as INSERT, DELETE, DROP, CREATE or SET are refused before anything runs. |
+| `HF-LOAD-025` | `LOAD_TIME_NOT_AFTER_TARGET` | The load time (the driver's clock, UTC) is not later than the newest validity time already in the SCD_TYPE_2 target, so the new versions would break the target's history. Nothing was written. Check the driver's clock and run the load again. |

@@ -115,7 +115,7 @@ def _alias_bomb(level: int, fanout: int, leaf: str) -> str:
 def test_alias_amplified_where_value_is_rejected_by_validation(
     world: World, tmp_path: Path
 ) -> None:
-    """QA-DEFECT C62. CONFIGURATION.md: optimize_command where is a "map of column ->
+    """Regression for QA defect C62 (fixed). CONFIGURATION.md: optimize_command where is a "map of column ->
     value". A nested alias chain is not a value. The document below is small (bounded:
     5 levels x fanout 10 = 100,000 leaves, about 1.3 MB once rendered with str(), which is
     what the load manager does to every where value).

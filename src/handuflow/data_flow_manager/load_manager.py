@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -113,7 +114,7 @@ class LoadManager:
             feed_specs_raw, "optimize_command", "feed_specs.optimize_command"
         )
         if optimize_command_raw is not None:
-            optimize_command = self.__parse_optimize_command(optimize_command_raw)
+            optimize_command = self.__parse_optimize_command(optimize_command_raw, fields)
 
         custom_selection = None
         custom_selection_raw = fields.optional_mapping(
@@ -140,12 +141,20 @@ class LoadManager:
 
     @staticmethod
     def __parse_optimize_command(
-        optimize_command_raw: dict[str, Any],
+        optimize_command_raw: dict[str, Any], fields: _FeedFields
     ) -> OptimizeCommand:
         where: list[dict[str, str]] = []
         where_raw = optimize_command_raw.get("where")
         if isinstance(where_raw, dict):
             where_raw_dict = cast(dict[str, Any], where_raw)
+            for key, value in where_raw_dict.items():
+                # One scalar per column (validation checks the same): str() of a
+                # list or mapping, such as a YAML alias chain, is not a value.
+                if not isinstance(value, _WHERE_VALUE_TYPES):
+                    raise fields.invalid(
+                        f"feed_specs.optimize_command.where.{key}",
+                        "must be a single value (text, number, boolean or date)",
+                    )
             where = [{str(key): str(value) for key, value in where_raw_dict.items()}]
 
         return OptimizeCommand(
@@ -211,6 +220,10 @@ class LoadManager:
             raise DataFlowError(ManifestErrors.INVALID_FEED_DOCUMENT, file=file_path.uri)
 
         return cast(dict[str, Any], data)
+
+
+# The YAML scalars an optimize_command.where value may be (bool is an int).
+_WHERE_VALUE_TYPES: tuple[type, ...] = (str, int, float, datetime.date)
 
 
 class _FeedFields:

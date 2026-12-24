@@ -64,7 +64,7 @@ def _victim_exists(world: World) -> bool:
 def test_custom_selection_statement_is_not_executed_and_target_is_kept(
     world: World, tmp_path: Path, statement: str
 ) -> None:
-    """QA-DEFECT C16. CONFIGURATION.md: "The SQL file's query replaces reading the
+    """Regression for QA defect C16 (fixed, custom_selection part). CONFIGURATION.md: "The SQL file's query replaces reading the
     source table". The first load uses a SELECT and fills the target; then the SQL file
     is changed to a statement and the source gets a new commit (FULL_LOAD reloads).
 

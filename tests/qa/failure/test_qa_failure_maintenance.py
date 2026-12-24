@@ -217,7 +217,7 @@ def _add_partitioning(rig: Rig, columns: list[str]) -> pytest.ExceptionInfo[Exce
 def test_partitioning_failure_after_commit_is_reported_as_a_handuflow_error(
     make_rig: Callable[..., Rig],
 ) -> None:
-    """QA-DEFECT NEW-failure-2: a step-8 partitioning failure escapes as a raw Spark error.
+    """Regression for QA defect NEW-failure-2 (fixed): a step-8 partitioning failure escapes as a raw Spark error.
 
     README "Errors and logging": "All handu-flow errors are HanduflowError subclasses with
     a stable code". OPTIMIZE and VACUUM failures in the same step are wrapped

@@ -240,7 +240,7 @@ def test_existing_unmanaged_target_is_replaced(world: World) -> None:
 
 
 def test_non_delta_target_format_still_records_progress(world: World) -> None:
-    """QA-DEFECT C39. docs/load-types.md step 7 "Record progress. Set the target properties
+    """Regression for QA defect C39 (fixed). docs/load-types.md step 7 "Record progress. Set the target properties
     handuflow.sourceVersion = V and handuflow.loadType", step 4 "L == V ... Nothing is
     written", LoadResult "target_version | The target's Delta version after the load";
     docs/CONFIGURATION.md "format is the table format" (validation only requires delta for
@@ -270,7 +270,7 @@ def test_non_delta_target_format_still_records_progress(world: World) -> None:
 
 
 def test_non_delta_target_format_through_the_orchestrator(world: World, tmp_path: Path) -> None:
-    """QA-DEFECT C39. Same contract as above, end to end: docs/CONFIGURATION.md requires a delta
+    """Regression for QA defect C39 (fixed). Same contract as above, end to end: docs/CONFIGURATION.md requires a delta
     format only "For the three change-feed types", so a FULL_LOAD feed with target.format
     'parquet' passes validation. Then either the run is refused (stage VALIDATION, nothing
     written) or the target records handuflow.loadType / handuflow.sourceVersion and a

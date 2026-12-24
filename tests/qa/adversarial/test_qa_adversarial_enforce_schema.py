@@ -65,7 +65,7 @@ def _target_exists(world: World) -> bool:
 def test_c50_ansi_off_enforce_schema_does_not_turn_bad_values_into_null(
     world: World, set_conf: SetConf, load_type: str
 ) -> None:
-    """QA-DEFECT C50. Docs quoted in the module docstring.
+    """Regression for QA defect C50 (fixed). Docs quoted in the module docstring.
 
     spark.sql.ansi.enabled=false (the default of many managed runtimes). enforce_schema
     declares code INTEGER, big INTEGER and amount DECIMAL(10,2); the source holds 'x',
@@ -86,7 +86,7 @@ def test_c50_ansi_off_enforce_schema_does_not_turn_bad_values_into_null(
 def test_ansi_on_enforce_schema_bad_value_is_reported_as_enforce_schema_mismatch(
     world: World, set_conf: SetConf, load_type: str
 ) -> None:
-    """QA-DEFECT C50 (ANSI on). Docs quoted in the module docstring.
+    """Regression for QA defect C50 (fixed) (ANSI on). Docs quoted in the module docstring.
 
     With ANSI on (the Spark 4 default) the same initial load must fail with the documented
     handu-flow error ENFORCE_SCHEMA_MISMATCH (HF-LOAD-005) and create no target, not with a
@@ -104,7 +104,7 @@ def test_ansi_on_enforce_schema_bad_value_is_reported_as_enforce_schema_mismatch
 def test_ansi_on_enforce_schema_bad_value_in_incremental_load_is_a_schema_mismatch(
     world: World, set_conf: SetConf
 ) -> None:
-    """QA-DEFECT C50 (ANSI on, incremental; related to C27). Docs quoted in the module
+    """Regression for QA defect C50 (fixed) (ANSI on, incremental; related to C27). Docs quoted in the module
     docstring; docs/load-types.md "Preconditions": CHANGE_FEED_UNAVAILABLE means change data
     is not available ("not vacuumed, enabled in time") and its recovery is "drop the
     target".

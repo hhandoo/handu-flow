@@ -26,7 +26,7 @@ def _stray_file(directory, name: str, age_hours: float):
 
 
 def test_vacuum_applies_the_configured_vacuum_hours(world: World) -> None:
-    """QA-DEFECT NEW-full-1. docs/CONFIGURATION.md feed_meta.vacuum_hours: "Integer from 168
+    """Regression for QA defect NEW-full-1 (fixed). docs/CONFIGURATION.md feed_meta.vacuum_hours: "Integer from 168
     (7 days) to 26280 (3 years); VACUUM retention for the target." docs/load-types.md
     step 8: "run vacuum with feed_meta.vacuum_hours". Oracle: VACUUM's retention rule,
     only files older than the retention that no current or retained version references

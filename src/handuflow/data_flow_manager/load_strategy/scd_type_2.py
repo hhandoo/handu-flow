@@ -6,6 +6,7 @@ from delta.tables import DeltaTable
 from pyspark.sql import Column, DataFrame
 from pyspark.sql import functions as F
 
+from ...platform.exceptions import DataFlowError, LoadErrors
 from .base import ROW_HASH_COLUMN, col, quote
 from .incremental import (
     CHANGE_COLUMN,
@@ -45,6 +46,40 @@ class SCDType2Strategy(IncrementalLoadStrategy):
             *[value.alias(name) for name, value in self._new_version_columns(context).items()],
         )
 
+    def _check_load_time_after_target(self, context: LoadContext) -> None:
+        """LOAD_TIME_NOT_AFTER_TARGET unless the load time is later than every validity time.
+
+        The load time becomes the new versions' valid_from and the closed versions'
+        valid_to. A driver clock behind the one that wrote the target (another host,
+        an NTP step) would close versions before they started; the load is refused
+        before the target is written instead.
+        """
+
+        target = self.load_manifest.target_address.table_identifier
+        # Compared in Spark, as epoch microseconds of the timestamps the MERGE writes.
+        load_time = F.unix_micros(F.lit(context.load_time).cast("timestamp"))
+        row = (
+            self.spark_session.table(target)
+            .agg(
+                F.greatest(
+                    F.max(F.unix_micros(col(VALID_FROM_COLUMN))),
+                    F.max(F.unix_micros(col(VALID_TO_COLUMN))),
+                ).alias("newest"),
+            )
+            .select("newest", load_time.alias("load_time"))
+            .first()
+        )
+        if row is None or row["newest"] is None or row["load_time"] > row["newest"]:
+            return
+        raise DataFlowError(
+            LoadErrors.LOAD_TIME_NOT_AFTER_TARGET,
+            feed=self.feed_id,
+            target=target,
+            load_time=context.load_time.isoformat(),
+            load_time_micros=int(row["load_time"]),
+            newest_validity_micros=int(row["newest"]),
+        )
+
     @staticmethod
     def _new_version_columns(context: LoadContext) -> dict[str, Column]:
         load_time = F.lit(context.load_time).cast("timestamp")
@@ -71,6 +106,7 @@ class SCDType2Strategy(IncrementalLoadStrategy):
 
         target = self.load_manifest.target_address
         key = context.key
+        self._check_load_time_after_target(context)
         load_time = F.lit(context.load_time).cast("timestamp")
         current = (
             self.spark_session.table(target.table_identifier)

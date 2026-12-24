@@ -39,17 +39,25 @@ handu-flow does not sandbox its configuration. Anyone who can write a project's 
 YAML, `config.ini` or SQL files can do whatever the driver's `SparkSession` and operating
 system user can do, including:
 
-- **Run any statement.** The SQL of `custom_selection` and `custom_check` goes to
-  `spark.sql()`. It is meant to be a query, but a non-query statement (DDL or DML such as
-  `DROP TABLE`, `DELETE`, `INSERT`, `ALTER`) can change or drop any table the session can
-  reach.
+- **Run any query, and statements through `custom_check`.** A `custom_selection` SQL
+  file must hold exactly one read-only query: handu-flow parses it as a subquery, so a
+  statement (`DROP TABLE`, `DELETE`, `INSERT`, `ALTER`, `CREATE VIEW`, `SET`, or a second
+  statement after a `;`) is refused before anything runs. The query itself can still
+  read any table the session can reach, and call any function Spark offers. The SQL of
+  `custom_check` still goes to `spark.sql()` as written: a non-query statement there
+  (DDL or DML) can change or drop any table the session can reach.
 - **Read files.** `custom_selection.sql_file` is read with the driver's file
   permissions. Point it at a file that is not SQL and the parser error, which quotes the
   text, can reach the run's log and the raised error.
-- **Shape generated SQL.** Catalog, namespace and table names, the `[STAGING_LAYER]`
-  `table_prefix`/`table_suffix`, and `optimize_command` `where` values and `zorder_by`
-  columns are placed into the SQL text handu-flow builds (identifier and `OPTIMIZE`
-  statements). Treat a malicious value there like SQL injection by the author.
+- **Shape generated SQL.** Catalog, namespace and table names and the
+  `[STAGING_LAYER]` `table_prefix`/`table_suffix` are placed into the SQL text handu-flow
+  builds as identifiers. `optimize_command` `where` columns and `zorder_by` columns are
+  quoted as identifiers (a backtick is doubled) and `where` values are written as string
+  literals from their bytes, so a quote, backslash, backtick or comment in them cannot
+  change the `OPTIMIZE` statement; validation accepts only single, bounded `where` values
+  (no lists, mappings or YAML alias chains). Table properties handu-flow sets are
+  escaped string literals. Treat a malicious name there like SQL injection by the
+  author.
 - **Choose where logs go and what the retention purge deletes.** `log_directory_name`
   and `log_file_name` decide where log files are written, and `log_retention_days`
   makes the purge delete expired `YYYY/MM/DD` day folders under that log directory

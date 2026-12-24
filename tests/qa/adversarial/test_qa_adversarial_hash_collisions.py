@@ -204,7 +204,7 @@ MAP_KEY_CASES = {
 def test_identical_rows_with_non_string_map_keys_hash_the_same_across_reads(
     world: World, case: str
 ) -> None:
-    """QA-DEFECT NEW-adversarial-1. docs/load-types.md "SCD_TYPE_2": "Upsert, same hash as
+    """Regression for QA defect NEW-adversarial-1 (fixed). docs/load-types.md "SCD_TYPE_2": "Upsert, same hash as
     the current row: nothing" and "History has one version per key per load"; the hash is
     "SHA-256 of the row's business columns" (a function of the row's values).
 

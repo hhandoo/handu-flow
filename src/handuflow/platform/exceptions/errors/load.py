@@ -160,3 +160,33 @@ class LoadErrors:
         ),
         recoverable=True,
     )
+
+    PARTITIONING_FAILED = ErrorDefinition(
+        code="HF-LOAD-023",
+        message=(
+            "Applying feed_specs.partition_columns to the target table failed (for example a "
+            "partition column the target does not have). The load's data and progress were "
+            "already committed; fix partition_columns, and the next run that loads a source "
+            "change partitions the target."
+        ),
+    )
+
+    CUSTOM_SELECTION_NOT_A_QUERY = ErrorDefinition(
+        code="HF-LOAD-024",
+        message=(
+            "The custom selection SQL file does not hold exactly one read-only query (a "
+            "SELECT, WITH, VALUES or TABLE query). Statements such as INSERT, DELETE, DROP, "
+            "CREATE or SET are refused before anything runs."
+        ),
+    )
+
+    LOAD_TIME_NOT_AFTER_TARGET = ErrorDefinition(
+        code="HF-LOAD-025",
+        message=(
+            "The load time (the driver's clock, UTC) is not later than the newest validity "
+            "time already in the SCD_TYPE_2 target, so the new versions would break the "
+            "target's history. Nothing was written. Check the driver's clock and run the "
+            "load again."
+        ),
+        recoverable=True,
+    )

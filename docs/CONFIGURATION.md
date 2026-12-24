@@ -136,7 +136,7 @@ data_quality_checks:                   # required: at least one check group
 | Key | Required | Rule |
 |---|---|---|
 | `unique_identifier` | yes | Non-empty, unique across all feeds. |
-| `vacuum_hours` | yes | Integer from 168 (7 days) to 26280 (3 years); `VACUUM` retention for the target. |
+| `vacuum_hours` | yes | Integer from 168 (7 days) to 26280 (3 years); `VACUUM` retention for the target. Loads record it as the target's `delta.deletedFileRetentionDuration` (`interval <n> hours`), which Delta 4.5's `VACUUM` uses. |
 | `pipeline` | no | Label for grouping feeds. |
 | `depends_on` | no | List of `unique_identifier`s that must finish before this feed loads. Unknown ids and cycles are rejected. |
 
@@ -153,8 +153,9 @@ data_quality_checks:                   # required: at least one check group
 ### source and target
 
 `catalog` (optional), `namespace` (list of parts) and `name` identify the table;
-`format` is the table format. Identifiers are normalised (surrounding blanks and one pair
-of backticks around a name removed, compared case-insensitively); a name with any other
+`format` is the table format (a `FULL_LOAD` target is always written as a Delta table:
+another `target.format` is logged as a warning and the target is tracked as Delta).
+Identifiers are normalised (surrounding blanks and one pair of backticks around a name removed, compared case-insensitively); a name with any other
 backtick is rejected (`HF-VALIDATION-106` source, `HF-VALIDATION-107` target). Tables are
 compared as Spark resolves them: an omitted or blank `catalog` is the session's current
 catalog (normally `spark_catalog`), and a namespace whose first part is a catalog of the
@@ -171,8 +172,8 @@ session (`[spark_catalog, sales]`) names that catalog. With that comparison:
 | `primary_key` | Required column name. |
 | `composite_key` | Optional list of columns. When given it is the business key instead of `primary_key`. |
 | `partition_columns` | Optional list; the target is partitioned by these columns. |
-| `optimize_command` | Optional: `enabled` (bool), `where` (map of column → value), `zorder_by` (list). Runs `OPTIMIZE` after the load. |
-| `custom_selection` | Optional: `enabled` (bool) and `sql_file`. The SQL file's query replaces reading the source table. A relative path is relative to the project directory. `FULL_LOAD` only. |
+| `optimize_command` | Optional: `enabled` (bool), `where` (map of column → value), `zorder_by` (list). Runs `OPTIMIZE` after the load. Each `where` value is one text, number, boolean or date of at most 1024 characters (a list, mapping or null is rejected, `HF-VALIDATION-045`). Columns are quoted as identifiers and values as string literals, so a quote, backslash or comment in them is compared literally; a column the target does not have fails the load with `OPTIMIZE_FAILED`. |
+| `custom_selection` | Optional: `enabled` (bool) and `sql_file`. The SQL file's query replaces reading the source table. The file must hold exactly one read-only query (`SELECT`, `WITH`, `VALUES`, `TABLE` or `FROM ... SELECT`; a trailing `;` is allowed). Anything else (`INSERT`, `DELETE`, `DROP`, `CREATE`, `SET`, a second statement) is refused before it runs (`CUSTOM_SELECTION_NOT_A_QUERY`, or `CUSTOM_SELECTION_QUERY_FAILED` for a query that does not parse). A relative path is relative to the project directory. `FULL_LOAD` only. |
 | `enforce_schema` | Optional Spark struct: `type: struct` and `fields` with `name`, `type`, `nullable`, `metadata`. Types: `string`, `binary`, `boolean`, `byte`, `short`, `integer`, `long`, `float`, `double`, `date`, `timestamp`, `timestamp_ntz`, `interval` and `decimal(p,s)`. |
 
 ### data_quality_checks

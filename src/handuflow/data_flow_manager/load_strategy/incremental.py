@@ -1028,7 +1028,9 @@ class IncrementalLoadStrategy(LoadStrategy):
         rows_read = snapshot.count() + old.count()
 
         current = self._current_target_rows()
-        new_hashed = snapshot.withColumn(_COMPARE_HASH, row_hash(list(snapshot.columns)))
+        new_hashed = snapshot.withColumn(
+            _COMPARE_HASH, row_hash(list(snapshot.columns), snapshot.schema)
+        )
         upserts = new_hashed.join(
             current.select(*[col(name) for name in key], col(ROW_HASH_COLUMN).alias(_COMPARE_HASH)),
             on=[*key, _COMPARE_HASH],
@@ -1074,6 +1076,7 @@ class IncrementalLoadStrategy(LoadStrategy):
         properties = {
             SOURCE_VERSION_PROPERTY: str(pinned.version),
             LOAD_TYPE_PROPERTY: self.LOAD_TYPE,
+            **self.vacuum_retention_properties(),
         }
         if pinned.table_id is not None:
             properties[SOURCE_TABLE_ID_PROPERTY] = pinned.table_id

@@ -39,7 +39,11 @@ Every load type, every run, follows the same steps in this order:
 7. **Record progress.** Set the target properties `handuflow.sourceVersion = V` and
    `handuflow.loadType`.
 8. **Maintain.** Apply `partition_columns`, run `optimize_command` when enabled, and run
-   vacuum with `feed_meta.vacuum_hours`.
+   vacuum with `feed_meta.vacuum_hours`. The load records `vacuum_hours` as the target's
+   `delta.deletedFileRetentionDuration` together with its progress (Delta 4.5 ignores
+   `VACUUM ... RETAIN n HOURS` and uses that property), so VACUUM keeps exactly
+   `vacuum_hours` of history. A failure of this step is raised as `PARTITIONING_FAILED`,
+   `OPTIMIZE_FAILED` or `VACUUM_FAILED`; the data and progress are already committed.
 9. **Report.** Return a `LoadResult` with the rows read, inserted, updated, deleted and
    written.
 
@@ -139,6 +143,26 @@ the business columns in **sorted column-name order**, serialized with `to_json`.
 
 - Reordering source columns never looks like a change.
 - A newly added column that is null does not change existing hashes.
+- The hash does not depend on session settings: `to_json` runs with the time zone UTC,
+  microsecond timestamps and `ignoreNullFields = true` passed explicitly, and `DATE` and
+  `TIMESTAMP` values are written as the default formatter writes them
+  (`yyyy-MM-dd`, `yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'` in UTC), from the proleptic Gregorian
+  calendar, whatever `spark.sql.legacy.timeParserPolicy` says.
+- Values whose `to_json` text would not identify them are written so that it does,
+  without changing the text, and so the hash, of any other value: a `STRING` that is not
+  valid UTF-8 is written as its repaired text followed by U+FFFD and the hex of its
+  bytes (to_json alone writes every invalid byte as U+FFFD, so different values
+  collided), and a `MAP` whose keys are `BINARY`, `ARRAY` or `STRUCT` is written as the
+  array of its entries sorted by key (to_json alone wrote such a key as a JVM object
+  identity, different on every read).
+- A `MAP` with other keys is written in the order Spark stores its entries, so the same
+  entries stored in another order give another hash.
+
+Delta's change feed itself returns some values differently from the table: in Delta
+4.5 a `STRING` that is not valid UTF-8 comes back with U+FFFD, and a `DATE` from
+1582-10-05 to 1582-10-14 comes back as 1582-10-15. The incremental load types read
+changes from the change feed, so the target stores those values as the change feed
+returns them.
 
 Staging rows for `INCREMENTAL_CDC` and `SCD_TYPE_2` also carry `__x_change`
 (`upsert` or `delete`). It is never written to the target.
@@ -153,7 +177,10 @@ Staging rows for `INCREMENTAL_CDC` and `SCD_TYPE_2` also carry `__x_change`
 | `__x_is_deleted` | `true` on the version that was closed because the key was deleted |
 
 The load time is captured once per load, so every row a load writes has the same
-timestamp.
+timestamp. An `SCD_TYPE_2` load whose load time (the driver's clock) is not later than
+every `__x_valid_from` and `__x_valid_to` already in the target fails with
+`LOAD_TIME_NOT_AFTER_TARGET` before the target is written, so a driver clock that is
+behind never closes a version before it started.
 
 ## When the change feed cannot be trusted
 
@@ -291,7 +318,11 @@ become a single new version.
     `SCHEMA_CHANGE_INCOMPATIBLE` before anything is written to the target.
 
 `feed_specs.enforce_schema`, when set, selects and casts the change set to its fields
-before staging. It works the same way for every load type.
+before staging. It works the same way for every load type. A non-null value that its
+type cannot hold (`'x'` or `3000000000` as an `integer`, `99999999999.99` as
+`decimal(10,2)`) fails the load with `ENFORCE_SCHEMA_MISMATCH` before the target is
+written, whatever `spark.sql.ansi.enabled` says; it is never loaded as `NULL` or as a
+wrapped number.
 
 ## Re-runs
 
@@ -404,6 +435,9 @@ as described above; otherwise only the later inserts are appended.
 | `CUSTOM_SELECTION_NOT_SUPPORTED` (custom selection enabled on a change-feed load type that skipped validation) | `HF-LOAD-020` |
 | `CHANGE_FEED_READ_FAILED` (reading the change data failed for another reason than missing data; recoverable) | `HF-LOAD-021` |
 | `CONCURRENT_LOAD` (another run kept loading the target during this run; recoverable) | `HF-LOAD-022` |
+| `PARTITIONING_FAILED` (applying `partition_columns` in step 8 failed, after the data and progress commits) | `HF-LOAD-023` |
+| `CUSTOM_SELECTION_NOT_A_QUERY` (the custom selection SQL file is not one read-only query; nothing ran) | `HF-LOAD-024` |
+| `LOAD_TIME_NOT_AFTER_TARGET` (`SCD_TYPE_2`: the driver's clock is not later than the target's newest validity time; recoverable) | `HF-LOAD-025` |
 
 The validation errors are `LOAD_TYPE_REQUIRES_DELTA` (`HF-VALIDATION-103`),
 `LOAD_TYPE_CUSTOM_SELECTION_UNSUPPORTED` (`HF-VALIDATION-104`) and
