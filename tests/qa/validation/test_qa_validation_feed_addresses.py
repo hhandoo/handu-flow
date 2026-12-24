@@ -135,7 +135,7 @@ ILLEGAL_TARGETS = {
 def test_target_identifier_spark_cannot_create_is_rejected(
     case: str, names: Names, tmp_path: Path, val_spark: SparkSession
 ) -> None:
-    """QA-DEFECT NEW-validation-2: target names Spark cannot create pass validation.
+    """Regression for QA defect NEW-validation-2 (fixed): bad target names passed.
 
     README, "Why handu-flow": the project is validated first, including "every feed's
     keys, types, addresses", and "An invalid project stops before any data is read or
@@ -169,7 +169,7 @@ IMPOSSIBLE_DECIMALS = {
 def test_enforce_schema_decimal_spark_cannot_represent_is_rejected(
     case: str, names: Names, tmp_path: Path, val_spark: SparkSession
 ) -> None:
-    """QA-DEFECT NEW-validation-3: impossible decimal(p,s) types pass validation.
+    """Regression for QA defect NEW-validation-3 (fixed): impossible decimals passed.
 
     CONFIGURATION.md, feed_specs: enforce_schema types include "decimal(p,s)";
     ERROR_CODES.md HF-VALIDATION-055 "Each enforce_schema field must have a valid Spark
@@ -193,7 +193,7 @@ def test_enforce_schema_decimal_spark_cannot_represent_is_rejected(
 def test_enforce_schema_with_duplicate_field_names_is_rejected(
     names: Names, tmp_path: Path, val_spark: SparkSession
 ) -> None:
-    """QA-DEFECT NEW-validation-4: enforce_schema with one field name twice passes.
+    """Regression for QA defect NEW-validation-4 (fixed): a field name twice passed.
 
     CONFIGURATION.md, feed_specs: enforce_schema is "Optional Spark struct" whose
     fields are selected and cast ("select and cast to these fields"). A Spark struct

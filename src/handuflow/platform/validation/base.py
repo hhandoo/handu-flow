@@ -4,7 +4,7 @@ import logging
 import re
 from abc import ABC, abstractmethod
 from pathlib import Path, PurePosixPath
-from typing import NoReturn
+from typing import Any, NoReturn
 
 from ..configurator.dataclasses.context import ConfigurationContext
 from ..exceptions.definition import ErrorDefinition
@@ -39,10 +39,11 @@ class Validation(ABC):
     @staticmethod
     def _raise_validation_error(
         error: ErrorDefinition,
+        **context: Any,
     ) -> NoReturn:
-        """Raise a validation error."""
+        """Raise a validation error; ``context`` is kept on it (``detail`` joins the message)."""
 
-        raise ValidationError(error)
+        raise ValidationError(error, **context)
 
     @staticmethod
     def _directory_exists(

@@ -64,9 +64,12 @@ Raised as `ValidationError`.
 | `HF-VALIDATION-020` | `CONFIGURATION_LOG_FILE_MISSING` | log_file_name is mandatory. |
 | `HF-VALIDATION-021` | `CONFIGURATION_DEFAULT_LOG_LEVEL_MISSING` | default_log_level is mandatory. |
 | `HF-VALIDATION-022` | `CONFIGURATION_VALUE_INVALID` | Configuration value is invalid. |
+| `HF-VALIDATION-109` | `CONFIGURATION_STAGING_LAYER_MISSING` | STAGING_LAYER section is mandatory. |
+| `HF-VALIDATION-110` | `CONFIGURATION_STAGING_LAYER_VALUE_INVALID` | STAGING_LAYER needs catalog, namespace_comma_separated, table_prefix, table_suffix and format; namespace_comma_separated must list non-blank parts and format must not be blank. |
 | `HF-VALIDATION-064` | `FEED_CONFIGURATION_FILE_READ_FAILED` | Failed to read feed configuration YAML file. |
 | `HF-VALIDATION-065` | `FEED_CONFIGURATION_INVALID_YML` | Feed configuration YAML file is invalid. |
 | `HF-VALIDATION-099` | `FEED_CONFIGURATION_INVALID_ENCODING` | Feed configuration YAML file is not valid UTF-8. |
+| `HF-VALIDATION-111` | `FEED_CONFIGURATION_UNKNOWN_KEY` | Feed configuration contains a key that is not part of its section. |
 | `HF-VALIDATION-023` | `FEED_META_MISSING` | feed_meta section is missing. |
 | `HF-VALIDATION-024` | `FEED_META_INVALID` | feed_meta section is invalid. |
 | `HF-VALIDATION-025` | `FEED_META_UNIQUE_IDENTIFIER_MISSING` | feed_meta.unique_identifier is mandatory. |
@@ -77,6 +80,7 @@ Raised as `ValidationError`.
 | `HF-VALIDATION-062` | `FEED_META_PIPELINE_INVALID` | feed_meta.pipeline must be a non-blank string when provided. |
 | `HF-VALIDATION-063` | `FEED_META_DEPENDS_ON_INVALID` | feed_meta.depends_on must be a list of non-blank strings when provided. |
 | `HF-VALIDATION-101` | `FEED_META_DEPENDS_ON_UNKNOWN` | feed_meta.depends_on must name the unique_identifier of an existing feed. |
+| `HF-VALIDATION-112` | `FEED_META_DEPENDS_ON_CYCLE` | feed_meta.depends_on must not form a cycle. |
 | `HF-VALIDATION-029` | `FEED_META_LOAD_DETAILS_MISSING` | load_details section is missing. |
 | `HF-VALIDATION-030` | `FEED_META_LOAD_DETAILS_INVALID` | load_details section is invalid. |
 | `HF-VALIDATION-031` | `FEED_META_LOAD_DETAILS_TYPE_MISSING` | load_details.type is mandatory. |
@@ -93,6 +97,7 @@ Raised as `ValidationError`.
 | `HF-VALIDATION-106` | `SOURCE_IDENTIFIER_INVALID` | source catalog, namespace and name may be wrapped in backticks but must not contain any other backtick. |
 | `HF-VALIDATION-107` | `TARGET_IDENTIFIER_INVALID` | target catalog, namespace and name may be wrapped in backticks but must not contain any other backtick. |
 | `HF-VALIDATION-108` | `TARGET_IS_SOURCE` | A feed's target table must not be its own source table. |
+| `HF-VALIDATION-113` | `TARGET_NAME_INVALID` | target namespace and name must contain only letters, digits and underscores when the table or its staging table is in the session catalog. |
 | `HF-VALIDATION-039` | `FEED_SPECS_MISSING` | feed_specs section is missing. |
 | `HF-VALIDATION-040` | `FEED_SPECS_INVALID` | feed_specs section is invalid. |
 | `HF-VALIDATION-041` | `FEED_SPECS_PRIMARY_KEY_MISSING` | feed_specs.primary_key is mandatory. |
@@ -110,6 +115,7 @@ Raised as `ValidationError`.
 | `HF-VALIDATION-053` | `FEED_SPECS_SCHEMA_FIELD_INVALID` | Each enforce_schema field must be a mapping. |
 | `HF-VALIDATION-054` | `FEED_SPECS_SCHEMA_FIELD_NAME_MISSING` | Each enforce_schema field must have a non-blank name. |
 | `HF-VALIDATION-055` | `FEED_SPECS_SCHEMA_FIELD_TYPE_INVALID` | Each enforce_schema field must have a valid Spark data type. |
+| `HF-VALIDATION-114` | `FEED_SPECS_SCHEMA_FIELD_NAME_DUPLICATE` | enforce_schema field names must be unique (compared case-insensitively). |
 | `HF-VALIDATION-056` | `FEED_SPECS_SCHEMA_FIELD_NULLABLE_INVALID` | Each enforce_schema field nullable value must be true or false. |
 | `HF-VALIDATION-057` | `FEED_SPECS_SCHEMA_FIELD_METADATA_INVALID` | Each enforce_schema field metadata must be a mapping. |
 | `HF-VALIDATION-066` | `DATA_QUALITY_CHECKS_MISSING` | data_quality_checks section is missing. |

@@ -12,7 +12,12 @@ from ...exceptions.errors.validation import ValidationErrors
 from ...storage import StoragePath
 from ...storage.base import StorageProvider
 from ..dataclasses import ValidationResult
-from ._common import FeedConfigurationValidation, require_mapping
+from ._common import (
+    CHECK_GROUP_KEYS,
+    FeedConfigurationValidation,
+    reject_unknown_keys,
+    require_mapping,
+)
 
 VALID_RUN_TYPES: frozenset[str] = frozenset(
     {
@@ -254,6 +259,14 @@ class EnforceDataQualityChecks(FeedConfigurationValidation):
                 yml_file,
                 logger,
             )
+
+        reject_unknown_keys(
+            check_group,
+            CHECK_GROUP_KEYS,
+            f"data_quality_checks[{check_group_identifier}]",
+            yml_file,
+            logger,
+        )
 
     def __validate_dependency_datasets(
         self,

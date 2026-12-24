@@ -26,6 +26,31 @@ any data. Each rule below is enforced by a validation in
 `src/handuflow/platform/validation/validations/`; a violation stops the run with stage
 `VALIDATION` and an `HF-VALIDATION-*` code ([ERROR_CODES.md](ERROR_CODES.md)).
 
+Validation runs on the context that `SystemConfigurator.configure()` builds, so a
+`config.ini` the configurator itself cannot use stops the run earlier:
+`Orchestrator.run()` raises `ConfigurationError` (`HF-CONFIGURATION-002`, `-003` or `-005`,
+[API_REFERENCE.md](API_REFERENCE.md)) and returns no `RunResult`. That is the case for a
+missing or unreadable file, invalid INI syntax (no section header, a section or key
+written twice), a missing section or key that the configurator reads (every key marked
+required below), a non-integer `default_log_level`, `max_bytes`, `backup_count` or
+`log_retention_days`, a blank `namespace_comma_separated` part and an unsafe log
+location. Values the configurator accepts but the rules below do not (for example a
+blank `system_name`, `environment` or `STAGING_LAYER.format`) stop the run with stage
+`VALIDATION`. `config.ini` is read as UTF-8; a leading byte order mark is ignored by the
+configurator and by validation alike.
+
+Every feed YAML file must be a single valid YAML mapping: a mapping that has the same key
+twice (for example two `target` blocks) is rejected with `HF-VALIDATION-065`, because
+YAML requires keys to be unique and a reader would otherwise review one block while the
+other is loaded. Merge keys (`<<: *anchor`) may still be overridden.
+
+Each section accepts exactly the keys listed in this reference. Any other key, for
+example a misspelled optional key such as `depend_on`, `parition_columns` or
+`target.catalogue`, is rejected with `HF-VALIDATION-111`; the message names the key, the
+file and the closest known key. The keys of `optimize_command.where` (column names) and
+of an `enforce_schema` field's `metadata` are data and are not checked; the parameters
+of a check are checked by `HF-VALIDATION-084`.
+
 ## config.ini
 
 ### [DEFAULT]
@@ -48,6 +73,13 @@ catalog and namespace.
 | `table_prefix` | yes | Prefix of every staging table name. |
 | `table_suffix` | yes | Suffix of every staging table name. |
 | `format` | yes | Table format of the staging tables, for example `delta`. |
+
+Every key must be present. `namespace_comma_separated` must not have a blank part and
+`format` must not be blank; `catalog`, `table_prefix` and `table_suffix` may be blank (a
+blank catalog is the session's current catalog). A missing section is rejected with
+`HF-VALIDATION-109`, a missing key or a blank value with `HF-VALIDATION-110` (when the
+configurator cannot read the value at all it raises `ConfigurationError` first, see
+above).
 
 ### [LOGGING]
 
@@ -138,7 +170,7 @@ data_quality_checks:                   # required: at least one check group
 | `unique_identifier` | yes | Non-empty, unique across all feeds. |
 | `vacuum_hours` | yes | Integer from 168 (7 days) to 26280 (3 years); `VACUUM` retention for the target. |
 | `pipeline` | no | Label for grouping feeds. |
-| `depends_on` | no | List of `unique_identifier`s that must finish before this feed loads. Unknown ids and cycles are rejected. |
+| `depends_on` | no | List of `unique_identifier`s that must finish before this feed loads. Unknown ids are rejected (`HF-VALIDATION-101`), and so are cycles, a feed depending on itself included (`HF-VALIDATION-112`, the message shows the cycle, for example `Cycle: feed_a -> feed_b -> feed_a.`), before any data quality check runs. |
 
 ### load_details
 
@@ -164,6 +196,13 @@ session (`[spark_catalog, sales]`) names that catalog. With that comparison:
   type;
 - a feed's target must not be its own source (`HF-VALIDATION-108`).
 
+A target in Spark's session catalog (`spark_catalog`) needs a namespace and a name the
+session catalog can create: ASCII letters, digits and underscores only (no dot, hyphen
+or space, even inside backticks). The target name is also part of its staging table's
+name, so it needs the same characters whenever the staging tables are in the session
+catalog. Other names are rejected with `HF-VALIDATION-113`. Targets in other catalogs
+follow that catalog's own rules and are not checked here.
+
 ### feed_specs
 
 | Key | Rule |
@@ -173,7 +212,7 @@ session (`[spark_catalog, sales]`) names that catalog. With that comparison:
 | `partition_columns` | Optional list; the target is partitioned by these columns. |
 | `optimize_command` | Optional: `enabled` (bool), `where` (map of column → value), `zorder_by` (list). Runs `OPTIMIZE` after the load. |
 | `custom_selection` | Optional: `enabled` (bool) and `sql_file`. The SQL file's query replaces reading the source table. A relative path is relative to the project directory. `FULL_LOAD` only. |
-| `enforce_schema` | Optional Spark struct: `type: struct` and `fields` with `name`, `type`, `nullable`, `metadata`. Types: `string`, `binary`, `boolean`, `byte`, `short`, `integer`, `long`, `float`, `double`, `date`, `timestamp`, `timestamp_ntz`, `interval` and `decimal(p,s)`. |
+| `enforce_schema` | Optional Spark struct: `type: struct` and `fields` with `name`, `type`, `nullable`, `metadata`. Types: `string`, `binary`, `boolean`, `byte`, `short`, `integer`, `long`, `float`, `double`, `date`, `timestamp`, `timestamp_ntz`, `interval` and `decimal(p,s)` with `1 <= p <= 38` and `0 <= s <= p` (otherwise `HF-VALIDATION-055`). Field names must be unique, compared case-insensitively as Spark resolves columns (`HF-VALIDATION-114`). |
 
 ### data_quality_checks
 

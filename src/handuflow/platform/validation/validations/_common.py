@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import difflib
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextvars import ContextVar
 from typing import Any, cast
 
@@ -30,6 +31,47 @@ _ACTIVE_CONTEXT: ContextVar[ConfigurationContext | None] = ContextVar(
     "handuflow_validation_context",
     default=None,
 )
+
+
+class _UniqueKeySafeLoader(yaml.SafeLoader):
+    """``yaml.SafeLoader`` that rejects a mapping with the same key twice.
+
+    YAML requires the keys of a mapping to be unique (YAML 1.2.2, 3.2.1.1);
+    PyYAML would keep the last value silently. Keys brought in by a merge key
+    (``<<: *anchor``) may still be overridden by the mapping's own keys, as
+    YAML's merge key type allows.
+    """
+
+    def construct_mapping(
+        self,
+        node: yaml.MappingNode,
+        deep: bool = False,
+    ) -> dict[object, object]:
+        seen: set[object] = set()
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+            key = self.construct_object(key_node, deep=True)
+            try:
+                duplicate = key in seen
+            except TypeError:
+                # An unhashable key: SafeConstructor reports it below.
+                break
+            if duplicate:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    node.start_mark,
+                    f"found duplicate key {key!r}",
+                    key_node.start_mark,
+                )
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
+def load_feed_yaml(content: str) -> object:
+    """Parse one feed YAML document safely, rejecting duplicate mapping keys."""
+
+    return yaml.load(content, Loader=_UniqueKeySafeLoader)  # noqa: S506 - a SafeLoader
 
 
 def ignored_paths(
@@ -88,6 +130,90 @@ def require_mapping(
     return result
 
 
+# The keys of each feed YAML section (CONFIGURATION.md, "Feed YAML"). A key that is
+# not listed is rejected with HF-VALIDATION-111: a misspelled optional key would
+# otherwise be dropped without a word (``depend_on``, ``parition_columns``, ...).
+# Mappings whose keys are data (optimize_command.where, an enforce_schema field's
+# metadata) and the parameters of a check (HF-VALIDATION-084) are not listed here.
+FEED_KEYS = frozenset(
+    {
+        "feed_meta",
+        "load_details",
+        "source",
+        "target",
+        "feed_specs",
+        "data_quality_checks",
+    }
+)
+FEED_META_KEYS = frozenset({"unique_identifier", "vacuum_hours", "pipeline", "depends_on"})
+LOAD_DETAILS_KEYS = frozenset({"type"})
+ADDRESS_KEYS = frozenset({"catalog", "namespace", "name", "format"})
+FEED_SPECS_KEYS = frozenset(
+    {
+        "primary_key",
+        "composite_key",
+        "partition_columns",
+        "optimize_command",
+        "custom_selection",
+        "enforce_schema",
+    }
+)
+OPTIMIZE_COMMAND_KEYS = frozenset({"enabled", "where", "zorder_by"})
+CUSTOM_SELECTION_KEYS = frozenset({"enabled", "sql_file"})
+ENFORCE_SCHEMA_KEYS = frozenset({"type", "fields"})
+SCHEMA_FIELD_KEYS = frozenset({"name", "type", "nullable", "metadata"})
+CHECK_GROUP_KEYS = frozenset(
+    {
+        "check_group_identifier",
+        "description",
+        "run_type",
+        "column",
+        "dependency_datasets",
+        "checks",
+    }
+)
+
+
+def reject_unknown_keys(
+    mapping: dict[Any, Any],
+    allowed: Collection[str],
+    section: str,
+    yml_file: StoragePath,
+    logger: logging.Logger,
+) -> None:
+    """Raise HF-VALIDATION-111 for the first key of ``mapping`` not in ``allowed``.
+
+    ``section`` names the mapping in the message (``feed_specs``, ``target``, or
+    ``""`` for the top level of the file); a close known key is suggested.
+    """
+
+    for key in mapping:
+        if isinstance(key, str) and key in allowed:
+            continue
+
+        where = f"{section}.{key}" if section else str(key)
+        suggestion = (
+            difflib.get_close_matches(key, sorted(allowed), n=1) if isinstance(key, str) else []
+        )
+        hint = f" Did you mean '{suggestion[0]}'?" if suggestion else ""
+        known = ", ".join(sorted(allowed))
+        detail = f"Unknown key '{where}' in {yml_file.uri}.{hint} Known keys: {known}."
+
+        logger.warning(
+            "Unknown key '%s' (known keys: %s): %s",
+            where,
+            known,
+            yml_file.uri,
+        )
+
+        raise ValidationError(
+            ValidationErrors.FEED_CONFIGURATION_UNKNOWN_KEY,
+            detail=detail,
+            key=where,
+            file=yml_file.uri,
+        )
+
+
 class FeedConfigurationValidation(Validation):
     """Base class for validators that scan feed-configuration YAML files."""
 
@@ -123,7 +249,7 @@ class FeedConfigurationValidation(Validation):
                     yml_file,
                 )
 
-            return yaml.safe_load(content)
+            return load_feed_yaml(content)
 
         except UnicodeDecodeError:
             logger.warning(
