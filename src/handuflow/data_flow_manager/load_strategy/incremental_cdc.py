@@ -38,21 +38,24 @@ class IncrementalCDCStrategy(IncrementalLoadStrategy):
         target = self.load_manifest.target_address
         matches = " AND ".join(f"t.{quote(name)} = s.{quote(name)}" for name in context.key)
         assignments: dict[str, str | Column] = dict(self._business_assignments(context))
-        result = (
-            DeltaTable.forName(self.spark_session, target.table_identifier)
-            .alias("t")
-            .merge(staged.alias("s"), matches)
-            .whenMatchedDelete(condition=f"s.{CHANGE_COLUMN} = '{DELETE_CHANGE}'")
-            .whenMatchedUpdate(
-                condition=(
-                    f"s.{CHANGE_COLUMN} = '{UPSERT}' "
-                    f"AND NOT (t.{ROW_HASH_COLUMN} <=> s.{ROW_HASH_COLUMN})"
-                ),
-                set=assignments,
+        with self._fence.merging("merge", self.spark_session) as session:
+            result = (
+                DeltaTable.forName(session, target.table_identifier)
+                .alias("t")
+                .merge(staged.alias("s"), matches)
+                .whenMatchedDelete(condition=f"s.{CHANGE_COLUMN} = '{DELETE_CHANGE}'")
+                .whenMatchedUpdate(
+                    condition=(
+                        f"s.{CHANGE_COLUMN} = '{UPSERT}' "
+                        f"AND NOT (t.{ROW_HASH_COLUMN} <=> s.{ROW_HASH_COLUMN})"
+                    ),
+                    set=assignments,
+                )
+                .whenNotMatchedInsert(
+                    condition=f"s.{CHANGE_COLUMN} = '{UPSERT}'", values=assignments
+                )
+                .withSchemaEvolution()
+                .execute()
             )
-            .whenNotMatchedInsert(condition=f"s.{CHANGE_COLUMN} = '{UPSERT}'", values=assignments)
-            .withSchemaEvolution()
-            .execute()
-        )
         inserted, updated, deleted = merge_counts(result)
         return TargetCounts(inserted=inserted, updated=updated, deleted=deleted)

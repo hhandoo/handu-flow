@@ -14,6 +14,34 @@ starting a release, rename `Unreleased` to the version and date.
 
 - `ValidationError` and its catalog `ValidationErrors` are exported from `handuflow`, as
   `docs/API_REFERENCE.md` already documented.
+- Errors `HF-LOAD-021` `CHANGE_FEED_READ_FAILED` and `HF-LOAD-022` `CONCURRENT_LOAD`
+  (both recoverable).
+- Target property `handuflow.nextLoadMode`.
+- `HF-VALIDATION-106` / `HF-VALIDATION-107`: a source or target catalog, namespace or
+  name with a backtick inside it is rejected (a name such as ``tgt` --x`` was read by
+  Spark as `tgt` and could write another feed's target).
+- `HF-VALIDATION-108`: a feed whose target is its own source table is rejected (a
+  `FULL_LOAD` of such a feed replaced its source).
+- Error `HF-DATA-QUALITY-016` (`INVALID_RUN_TYPE`).
+- Validation errors `HF-VALIDATION-109` (`CONFIGURATION_STAGING_LAYER_MISSING`),
+  `HF-VALIDATION-110` (`CONFIGURATION_STAGING_LAYER_VALUE_INVALID`), `HF-VALIDATION-111`
+  (`FEED_CONFIGURATION_UNKNOWN_KEY`), `HF-VALIDATION-112` (`FEED_META_DEPENDS_ON_CYCLE`),
+  `HF-VALIDATION-113` (`TARGET_NAME_INVALID`) and `HF-VALIDATION-114`
+  (`FEED_SPECS_SCHEMA_FIELD_NAME_DUPLICATE`).
+- `ValidationError` accepts a `detail` context value that is appended to its message
+  (code and `error` unchanged); the new rules use it to name the offending key, cycle,
+  name or field.
+- `[LOAD_LEASE]` section of config.ini (`enabled`, `duration_seconds`, `wait_seconds`,
+  `poll_seconds`, `skew_allowance_seconds`, `history_window`, `commit_margin_seconds`,
+  `acquire_margin_seconds`; invalid values raise `HF-CONFIGURATION-006`) and the
+  per-feed `feed_meta.lease_wait_seconds`.
+- `handuflow.break_target_lease(spark, table, reason)` and
+  `handuflow.lease_status(spark, table)` for operators.
+- Errors `HF-LOAD-023` `TARGET_LEASE_HELD`, `HF-LOAD-024` `TARGET_LEASE_LOST`,
+  `HF-LOAD-025` `TARGET_LEASE_UNSUPPORTED`, `HF-LOAD-026` `SOURCE_CHANGED_SINCE_CHECKS`
+  and `HF-DATA-QUALITY-017` `SOURCE_CHANGED_DURING_CHECK`.
+- `LoadResult` fields `lease_epoch`, `lease_waited_seconds`, `lease_taken_over_from`
+  and `lease_commits` (defaulted).
 
 ### Changed
 
@@ -23,11 +51,14 @@ starting a release, rename `Unreleased` to the version and date.
 - Release workflow: the PyPI pre-check fails closed when PyPI cannot be reached, a
   re-run after a partial upload skips files already published, a version must be above
   the latest release tag, and every GitHub Action is pinned to a commit SHA.
+- A feed YAML key that is not part of its section (CONFIGURATION.md lists them) is
+  rejected with `HF-VALIDATION-111`, with the key, the file and the closest known key in
+  the message. Misspelled optional keys such as `depend_on`, `composit_key`,
+  `enforce_shema`, `parition_columns` or `target.catalogue` used to be dropped silently,
+  so the feed loaded without its dependency, key, schema or partitioning. (QA C09)
+- A feed YAML mapping that has the same key twice (two `target` blocks) is invalid YAML,
+  `HF-VALIDATION-065`; PyYAML kept the last block silently. (QA NEW-validation-1)
 
-### Security
-
-- `SECURITY.md` states what feed and configuration authors can do (configuration is
-  trusted code).
 ### Fixed
 
 - `APPEND_LOAD`, `INCREMENTAL_CDC`, `SCD_TYPE_2`: only change data that really does not
@@ -57,14 +88,6 @@ starting a release, rename `Unreleased` to the version and date.
   table, planning again (at most three times, then `CONCURRENT_LOAD`, `HF-LOAD-022`)
   when another run got in between. This is not a lock: see "Overlapping runs" in
   docs/load-types.md. (QA C30)
-
-### Added
-
-- Errors `HF-LOAD-021` `CHANGE_FEED_READ_FAILED` and `HF-LOAD-022` `CONCURRENT_LOAD`
-  (both recoverable).
-- Target property `handuflow.nextLoadMode`.
-### Fixed
-
 - Every feed that is loaded is validated: a feed in a folder named like
   `LOGGING.log_directory_name` (for example `feed_configuration/sales/logs/`) skipped
   every validation rule but was loaded. Only the project's own log directory is skipped
@@ -81,16 +104,6 @@ starting a release, rename `Unreleased` to the version and date.
 - `partition_columns` are compared with the table's partition columns
   case-insensitively, as Spark resolves column names: `['Region']` for column `region`
   no longer rewrites the whole target on every load.
-
-### Added
-
-- `HF-VALIDATION-106` / `HF-VALIDATION-107`: a source or target catalog, namespace or
-  name with a backtick inside it is rejected (a name such as ``tgt` --x`` was read by
-  Spark as `tgt` and could write another feed's target).
-- `HF-VALIDATION-108`: a feed whose target is its own source table is rejected (a
-  `FULL_LOAD` of such a feed replaced its source).
-### Fixed
-
 - Data quality checks read exactly the feed's source or target table (catalog, every
   namespace part, name), the table the load reads. Before, `environment=local` checked
   a same-named table of the current catalog first, a missing table fell back to
@@ -116,27 +129,6 @@ starting a release, rename `Unreleased` to the version and date.
 - `DataQualityManager.run()` matches `run_type` case-insensitively and raises
   `HF-DATA-QUALITY-016` for any value other than `PRE_LOAD` or `POST_LOAD`, instead of
   returning no results.
-
-### Added
-
-- Error `HF-DATA-QUALITY-016` (`INVALID_RUN_TYPE`).
-### Security
-
-- `log_directory_name` and `log_file_name` that leave the project or the dated log
-  folder (`..`, absolute paths, URIs, path separators in the file name) are rejected by
-  `SystemConfigurator.configure()` with the new error `HF-CONFIGURATION-005`, before
-  anything is written or purged (QA defects NEW-security-1, NEW-security-2, C59).
-- The log retention purge no longer follows symbolic links: a linked year, month or day
-  folder is skipped, so nothing outside the log tree is deleted and a link no longer
-  makes every run fail with `HF-CONFIGURATION-003` (QA defect C59).
-  `LocalStorageProvider.delete()` removes a symbolic link itself, never its target.
-- `LocalStorageProvider` no longer writes temporary copies to the shared, predictable
-  `<tmp>/handuflow`. It uses a private per-process directory made by `tempfile.mkdtemp`
-  (mode 0700, current user) and raises the new error `HF-STORAGE-011` if that directory
-  is not private any more (QA defect C60).
-
-### Fixed
-
 - Log handlers append each record instead of re-reading and rewriting the whole file:
   the I/O per record no longer grows with the log size, and a line another process
   appends to a shared rotating log is no longer overwritten (QA defect C58). New
@@ -147,30 +139,6 @@ starting a release, rename `Unreleased` to the version and date.
   application's root handlers (QA defect C11). The run's handlers are still installed on
   `logging.getLogger(system_name)`, but `ConfigurationContext.logging.logger` is no
   longer that same object.
-
-### Added
-
-- Validation errors `HF-VALIDATION-109` (`CONFIGURATION_STAGING_LAYER_MISSING`),
-  `HF-VALIDATION-110` (`CONFIGURATION_STAGING_LAYER_VALUE_INVALID`), `HF-VALIDATION-111`
-  (`FEED_CONFIGURATION_UNKNOWN_KEY`), `HF-VALIDATION-112` (`FEED_META_DEPENDS_ON_CYCLE`),
-  `HF-VALIDATION-113` (`TARGET_NAME_INVALID`) and `HF-VALIDATION-114`
-  (`FEED_SPECS_SCHEMA_FIELD_NAME_DUPLICATE`).
-- `ValidationError` accepts a `detail` context value that is appended to its message
-  (code and `error` unchanged); the new rules use it to name the offending key, cycle,
-  name or field.
-
-### Changed
-
-- A feed YAML key that is not part of its section (CONFIGURATION.md lists them) is
-  rejected with `HF-VALIDATION-111`, with the key, the file and the closest known key in
-  the message. Misspelled optional keys such as `depend_on`, `composit_key`,
-  `enforce_shema`, `parition_columns` or `target.catalogue` used to be dropped silently,
-  so the feed loaded without its dependency, key, schema or partitioning. (QA C09)
-- A feed YAML mapping that has the same key twice (two `target` blocks) is invalid YAML,
-  `HF-VALIDATION-065`; PyYAML kept the last block silently. (QA NEW-validation-1)
-
-### Fixed
-
 - `depends_on` cycles, a feed depending on itself included, are rejected by validation
   (`HF-VALIDATION-112`, the message shows the cycle) instead of by the load planner after
   the `PRE_LOAD` checks had run; `Orchestrator.run()` returns stage `VALIDATION`. (QA C06)
@@ -186,6 +154,43 @@ starting a release, rename `Unreleased` to the version and date.
   (`HF-VALIDATION-055`), and its field names must be unique, ignoring case
   (`HF-VALIDATION-114`); both failed late at load time. (QA NEW-validation-3,
   NEW-validation-4)
+- Overlapping runs of one feed (QA C30): every run takes a lease on each target before
+  its `PRE_LOAD` checks and holds it until after `POST_LOAD`. A second run waits up to
+  `wait_seconds` (default 0) and then fails with `TARGET_LEASE_HELD` (`HF-LOAD-023`),
+  having written nothing; a run whose lease expired, was taken over or was broken can no
+  longer commit to the target and fails with `TARGET_LEASE_LOST` (`HF-LOAD-024`). Two
+  overlapping runs that pinned different source versions can no longer both append, and
+  a stalled run can no longer set the target or its `handuflow.sourceVersion` back to an
+  older version. The lease lives in the target's own Delta log (change-free
+  `UPDATE ... WHERE false` commits); a crashed holder is taken over after
+  `duration_seconds` plus `skew_allowance_seconds`. `[LOAD_LEASE] enabled = false`
+  restores the earlier behaviour. See "Overlapping runs" in docs/load-types.md for what
+  is and is not guaranteed (no multi-table atomicity; external and older writers are not
+  fenced; cloud object stores and Unity Catalog are not verified yet).
+- Rows committed to a source after the `PRE_LOAD` checks are no longer loaded unchecked
+  (QA C18): the run pins one version of each source before `PRE_LOAD`, and the checks
+  and the load both read that version; later commits wait for the next run. A
+  `custom_check` whose table moves while its SQL runs is retried and then fails with
+  `SOURCE_CHANGED_DURING_CHECK` (`HF-DATA-QUALITY-017`); a source recreated, or a
+  `custom_selection` that read another version than the checks, fails the load with
+  `SOURCE_CHANGED_SINCE_CHECKS` (`HF-LOAD-026`). Nothing is written in either case.
+
+### Security
+
+- `SECURITY.md` states what feed and configuration authors can do (configuration is
+  trusted code).
+- `log_directory_name` and `log_file_name` that leave the project or the dated log
+  folder (`..`, absolute paths, URIs, path separators in the file name) are rejected by
+  `SystemConfigurator.configure()` with the new error `HF-CONFIGURATION-005`, before
+  anything is written or purged (QA defects NEW-security-1, NEW-security-2, C59).
+- The log retention purge no longer follows symbolic links: a linked year, month or day
+  folder is skipped, so nothing outside the log tree is deleted and a link no longer
+  makes every run fail with `HF-CONFIGURATION-003` (QA defect C59).
+  `LocalStorageProvider.delete()` removes a symbolic link itself, never its target.
+- `LocalStorageProvider` no longer writes temporary copies to the shared, predictable
+  `<tmp>/handuflow`. It uses a private per-process directory made by `tempfile.mkdtemp`
+  (mode 0700, current user) and raises the new error `HF-STORAGE-011` if that directory
+  is not private any more (QA defect C60).
 
 ## [1.0.1] - 2026-12-22
 

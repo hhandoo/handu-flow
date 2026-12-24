@@ -1,6 +1,8 @@
 # Design: target lease (C30) and run snapshot (C18)
 
-Status: **proposed, waiting for the owner's approval.** Nothing is implemented. Once approved, the work goes to `dev` only.
+Status: **approved by the owner on 2026-12-24.** Answers to the open questions (section 15): (1) release the leases after POST_LOAD; (2) `wait_seconds` defaults to 0; (3) no read-only UNCHANGED fast path; (4) the lease is on by default, with `[LOAD_LEASE] enabled=false` as the documented opt-out; (5) verification on cloud storage and Unity Catalog comes later, before the merge to `main`. The work goes to `dev` only.
+
+Correction after phase A: lease commits (acquire, renew, release, break) are change-free `UPDATE <target> SET c = c WHERE false` commits, not empty appends: an empty append writes one empty data file on an unpartitioned named table (judge0 P3). Only on a `delta.appendOnly` target, where Delta refuses UPDATE, is the lease commit an append of zero rows, which writes one empty data file. Where this document still says "empty append" or "zero-partition append" for a lease commit, read the change-free commit.
 
 Date: 2026-12-24. Targets: Python 3.13, `pyspark>=4.1,<5`, `delta-spark>=4.5,<5` (pyproject.toml). Experiments ran on pyspark 4.3.0 and delta 4.5.0, `local[2]`, on a heavily loaded shared 4-CPU machine with a local file system.
 
@@ -164,7 +166,7 @@ OPTIMIZE and VACUUM run under the lease after a lease check, before release. The
 6. First load: exactly one run creates the target, and the creating commit is the acquire.
 7. For incremental and FULL loads, a stale unfenced progress ALTER can at worst lower `handuflow.sourceVersion` to a version whose data is committed: re-work, not duplicates or lost rows.
 8. The lease is released on every exit path; a failed release never masks the original error.
-9. Lease commits contain no data files and no change-feed rows; streaming readers get no rows (E5).
+9. Lease commits are change-free `UPDATE ... WHERE false` commits: they change no row, add or remove no data file and write no change-feed row; streaming readers get no rows (E5). On a `delta.appendOnly` target they are appends of zero rows, which add one empty data file on an unpartitioned table but still no row and no change-feed row.
 10. The shared SparkSession conf is never modified (E7).
 
 **Not guaranteed (honest list)**
@@ -315,7 +317,7 @@ validate
 - Zero-touch: an existing target has no lease txn and is treated as epoch 0; the first acquire is epoch 1. Round-1 `handuflow:APPEND_LOAD:*` txn entries stay in the log harmlessly and are used again only with `enabled=false`.
 - Targets with `delta.setTransactionRetentionDuration` set are refused (HF-LOAD-025) until it is unset.
 - Upgrade every scheduler/driver of a project at once; a mixed fleet has only round-1 guards.
-- Downgrade: older versions ignore lease commits (they are empty appends).
+- Downgrade: older versions ignore lease commits (they are change-free `UPDATE ... WHERE false` commits that change no row; zero-row appends on `delta.appendOnly` targets).
 - C18 needs no data migration; docs change (section 10).
 
 ---

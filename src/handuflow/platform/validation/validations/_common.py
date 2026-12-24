@@ -146,7 +146,9 @@ FEED_KEYS = frozenset(
         "data_quality_checks",
     }
 )
-FEED_META_KEYS = frozenset({"unique_identifier", "vacuum_hours", "pipeline", "depends_on"})
+FEED_META_KEYS = frozenset(
+    {"unique_identifier", "vacuum_hours", "pipeline", "depends_on", "lease_wait_seconds"}
+)
 LOAD_DETAILS_KEYS = frozenset({"type"})
 ADDRESS_KEYS = frozenset({"catalog", "namespace", "name", "format"})
 FEED_SPECS_KEYS = frozenset(

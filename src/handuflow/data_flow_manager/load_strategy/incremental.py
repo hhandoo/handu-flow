@@ -34,6 +34,8 @@ from pyspark.sql.types import StructType
 
 from ...platform.exceptions import DataFlowError, HanduflowError, LoadErrors
 from ..dataclass.load_result import LoadResult
+from ..lease import FencedWrite
+from ..run_snapshot import ProgressAhead, classify_progress_ahead, superseded_error
 from .base import (
     CHANGE_FEED_COLUMNS,
     INGESTION_DATE_COLUMN,
@@ -55,6 +57,7 @@ from .base import (
     quote,
     row_hash,
 )
+from .fencing import CreateRaced, check_pin_table_id, pin_version, snapshot_pin
 
 # Change feed columns used while building the change set.
 CHANGE_TYPE = "_change_type"
@@ -129,6 +132,8 @@ class SourceState:
     version: int
     columns: list[str]
     state: TableState
+    #: Whether ``version`` is the run snapshot's pin (C18), not read by this load.
+    from_snapshot: bool = False
 
     @property
     def table_id(self) -> str | None:
@@ -199,7 +204,10 @@ class IncrementalLoadStrategy(LoadStrategy):
         logger = self.configuration_context.logging.logger
         for _attempt in range(_MAX_ATTEMPTS):
             try:
-                return self._execute_once(started_at)
+                try:
+                    return self._execute_once(started_at)
+                except CreateRaced as raced:
+                    raise _TargetMoved(str(raced)) from raced
             except _TargetMoved as moved:
                 self._release_cached()
                 logger.warning(
@@ -247,6 +255,8 @@ class IncrementalLoadStrategy(LoadStrategy):
 
         self._check_configuration()
         self._check_vacuum_retention()
+        self._fence.start_attempt()
+        self._fence.ensure_held()
 
         # 1. Pin the source version.
         pinned = self._pin_source()
@@ -511,6 +521,7 @@ class IncrementalLoadStrategy(LoadStrategy):
 
         if getattr(self, "_next_load_mode", None) is None:
             return
+        self._fence.check_unfenced("clear nextLoadMode")
         self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
             f"ALTER TABLE {self.load_manifest.target_address.table_identifier} "
             f"UNSET TBLPROPERTIES IF EXISTS ('{NEXT_LOAD_MODE_PROPERTY}')"
@@ -531,10 +542,18 @@ class IncrementalLoadStrategy(LoadStrategy):
         """Read the source's latest Delta version V, its table id and its columns."""
 
         source = self.load_manifest.source_address
+        # The run snapshot's version when the run pinned one (C18): the same on
+        # every attempt, and the columns are those of that version.
+        pin = snapshot_pin(self.configuration_context, self.feed_id)
+        if pin is not None:
+            seen = self._describe_table(source)
+            check_pin_table_id(self.feed_id, pin, seen.table_id if seen is not None else None)
         # Raises SOURCE_NOT_FOUND / SOURCE_UNREADABLE.
-        columns = list(self._read_source_table().columns)
+        columns = list(
+            self._read_source_table(pin_version(pin) if pin is not None else None).columns
+        )
         state = self._describe_table(source)
-        version = self._read_delta_version(source)
+        version = self._read_delta_version(source) if pin is None else pin_version(pin)
         if state is None or not state.is_delta or version < 0:
             raise DataFlowError(
                 LoadErrors.CHANGE_FEED_NOT_ENABLED,
@@ -542,7 +561,11 @@ class IncrementalLoadStrategy(LoadStrategy):
                 source=source.table_identifier,
                 reason="the source is not a Delta table",
             )
-        return SourceState(version=version, columns=columns, state=state)
+        if pin is not None:
+            check_pin_table_id(self.feed_id, pin, state.table_id)
+        return SourceState(
+            version=version, columns=columns, state=state, from_snapshot=pin is not None
+        )
 
     def _check_change_feed_enabled(self, pinned: SourceState) -> None:
         value = pinned.state.properties.get(CHANGE_FEED_ENABLED_PROPERTY, "")
@@ -614,6 +637,20 @@ class IncrementalLoadStrategy(LoadStrategy):
                 table_id=pinned.table_id,
             )
         if last_version is not None and last_version > pinned.version:
+            verdict = classify_progress_ahead(
+                pinned_version=pinned.version,
+                recorded_version=last_version,
+                pinned_from_snapshot=pinned.from_snapshot,
+                source_table_id_unchanged=recorded_id is None or recorded_id == pinned.table_id,
+                latest_version=self._read_delta_version(self.load_manifest.source_address),
+            )
+            if verdict is ProgressAhead.SUPERSEDED:
+                raise superseded_error(
+                    feed_id=self.feed_id,
+                    target=self.load_manifest.target_address.table_identifier,
+                    pinned_version=pinned.version,
+                    recorded_version=last_version,
+                )
             raise DataFlowError(
                 LoadErrors.SOURCE_VERSION_REGRESSED,
                 feed=self.feed_id,
@@ -1057,13 +1094,32 @@ class IncrementalLoadStrategy(LoadStrategy):
         """Initial load: create the target, its data and its properties in one commit."""
 
         target = self.load_manifest.target_address.table_identifier
-        writer = self._initial_target_frame(staged, context).writeTo(target).using("delta")
-        for key, value in self._progress_properties(pinned).items():
-            writer = writer.tableProperty(key, value)
         partition_columns = self.load_manifest.feed_specs.partition_columns
-        if partition_columns:
-            writer = writer.partitionedBy(*[col(name) for name in partition_columns])
-        writer.create()
+
+        def create(frame: DataFrame, options: dict[str, str]) -> None:
+            writer = self._initial_target_frame(frame, context).writeTo(target).using("delta")
+            for key, value in self._progress_properties(pinned).items():
+                writer = writer.tableProperty(key, value)
+            for key, value in options.items():
+                writer = writer.option(key, value)
+            if partition_columns:
+                writer = writer.partitionedBy(*[col(name) for name in partition_columns])
+            writer.create()
+
+        if self._fence.lease is None:
+            create(staged, {})
+        else:
+            # The creating commit is the acquire (C30): the frame is read in the
+            # write's own session, whose conf carries the acquire record; the
+            # txn id goes in the writer options (create() ignores the session's).
+            def fenced(write: FencedWrite) -> None:
+                frame = self._owned_staging(write.session().table(self.staging_identifier), context)
+                create(
+                    frame,
+                    {key: value for key, value in write.options.items() if key != "userMetadata"},
+                )
+
+            self._fence.create("create", fenced)
         # The creating commit is version 0 of the new table; a later commit (auto
         # compaction, another writer) must not be counted.
         metrics = self._commit_metrics(self.load_manifest.target_address, 0) or {}
@@ -1080,6 +1136,10 @@ class IncrementalLoadStrategy(LoadStrategy):
         return properties
 
     def _record_progress(self, pinned: SourceState) -> None:
+        # Progress anchor (C30): progress is only recorded after a fenced commit
+        # of this epoch for this load; a load without a data commit writes an
+        # empty one first.
+        self._fence.anchor("progress anchor")
         self._set_table_properties(
             self.load_manifest.target_address, self._progress_properties(pinned)
         )

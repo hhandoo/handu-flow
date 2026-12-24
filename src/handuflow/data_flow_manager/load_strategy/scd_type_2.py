@@ -108,25 +108,26 @@ class SCDType2Strategy(IncrementalLoadStrategy):
             **self._business_assignments(context),
             **self._new_version_columns(context),
         }
-        result = (
-            DeltaTable.forName(self.spark_session, target.table_identifier)
-            .alias("t")
-            .merge(source.alias("s"), matches)
-            .whenMatchedUpdate(
-                condition=f"s.{CHANGE_COLUMN} = '{DELETE_CHANGE}'",
-                set={**close, IS_DELETED_COLUMN: F.lit(True)},
+        with self._fence.merging("merge", self.spark_session) as session:
+            result = (
+                DeltaTable.forName(session, target.table_identifier)
+                .alias("t")
+                .merge(source.alias("s"), matches)
+                .whenMatchedUpdate(
+                    condition=f"s.{CHANGE_COLUMN} = '{DELETE_CHANGE}'",
+                    set={**close, IS_DELETED_COLUMN: F.lit(True)},
+                )
+                .whenMatchedUpdate(
+                    condition=(
+                        f"s.{CHANGE_COLUMN} = '{UPSERT}' "
+                        f"AND NOT (t.{ROW_HASH_COLUMN} <=> s.{ROW_HASH_COLUMN})"
+                    ),
+                    set=close,
+                )
+                .whenNotMatchedInsert(condition=f"s.{_INSERT_ROW}", values=insert)
+                .withSchemaEvolution()
+                .execute()
             )
-            .whenMatchedUpdate(
-                condition=(
-                    f"s.{CHANGE_COLUMN} = '{UPSERT}' "
-                    f"AND NOT (t.{ROW_HASH_COLUMN} <=> s.{ROW_HASH_COLUMN})"
-                ),
-                set=close,
-            )
-            .whenNotMatchedInsert(condition=f"s.{_INSERT_ROW}", values=insert)
-            .withSchemaEvolution()
-            .execute()
-        )
         # The MERGE's own metrics: a later commit (auto compaction, another writer) or,
         # when this MERGE changed nothing, an earlier one is never counted.
         inserted, closed, _ = merge_counts(result)

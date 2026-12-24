@@ -1220,13 +1220,22 @@ class TargetLease:
             epoch = self.epoch
             self._validity.heartbeat_seq += 1
             beat = self._validity.heartbeat_seq
+        if beat > MAX_SEQ:
+            # The heartbeat token of this epoch is exhausted: a renewal would reuse
+            # the last token and Delta would skip it, so the run could no longer
+            # prove it is live. Say so instead of skipping silently.
+            self.mark_lost(
+                f"the heartbeat sequence of epoch {epoch} is exhausted "
+                f"({MAX_SEQ} renewals); the lease can no longer be renewed"
+            )
+            return False
         sent = self._clock()
         try:
             version = commit_empty(
                 self.spark,
                 self.table_identifier,
                 app_id=HEARTBEAT_APP_ID,
-                token=lease_token(epoch, min(beat, MAX_SEQ)),
+                token=lease_token(epoch, beat),
                 user_metadata=self._record(OP_RENEW, epoch),
                 append_only=self._append_only,
             )

@@ -119,9 +119,9 @@ Optional. Settings of the lease a run takes on each target table, so that two ru
 the same feed never write one target at the same time. Without the section every key has
 its default.
 
-> In this development version the section is read and validated, but loads do not take
-> the lease yet: the load strategies and the orchestrator start using it in a later
-> change.
+Every run takes the lease on each of its targets after validation and before the
+`PRE_LOAD` checks, and releases it after `POST_LOAD`. What it guarantees, and what it
+does not, is in [load-types.md "Overlapping runs"](load-types.md#overlapping-runs).
 
 ```ini
 [LOAD_LEASE]
@@ -137,9 +137,9 @@ acquire_margin_seconds = 60
 
 | Key | Default | Allowed | Meaning |
 |---|---|---|---|
-| `enabled` | `true` | `true`/`false` (also `yes`/`no`, `on`/`off`, `1`/`0`) | `false` turns the lease off. |
+| `enabled` | `true` | `true`/`false` (also `yes`/`no`, `on`/`off`, `1`/`0`) | `false` turns the lease off: runs behave exactly as without a lease (no lease commits, round-1 guards only). Use it only when every run of the project is scheduled so that runs never overlap. |
 | `duration_seconds` | `900` | `60`..`86400` | How long a lease lasts without renewal. The holder renews it every `duration_seconds / 3`. Must exceed the longest single commit on a target. |
-| `wait_seconds` | `0` | `0`..`86400` | How long a run waits in total for leases another run holds. `0` refuses at once with `HF-LOAD-023`. |
+| `wait_seconds` | `0` | `0`..`86400` | How long a run waits in total for leases another run holds. `0` refuses at once with `HF-LOAD-023`. A feed's `feed_meta.lease_wait_seconds` overrides it: the run waits for the largest value among its feeds. |
 | `poll_seconds` | `15` | `1`..`duration_seconds - 1` | Pause between two looks at a held lease while waiting (each pause varies by up to 20%). |
 | `skew_allowance_seconds` | `300` | `0`..`86400` | Added to a holder's lease duration before another run treats its lease as expired. |
 | `history_window` | `50` | `1`..`10000` | Number of newest commits of the target's history read first; the read goes deeper when the lease records are older. |
@@ -170,6 +170,7 @@ feed_meta:
   vacuum_hours: 168                    # required, 168 – 26280
   pipeline: "nightly"                  # optional label
   depends_on: ["customers"]            # optional: feeds that must load first
+  lease_wait_seconds: 600              # optional: wait this long for a held target lease
 
 load_details:
   type: "INCREMENTAL_CDC"              # FULL_LOAD | APPEND_LOAD | INCREMENTAL_CDC | SCD_TYPE_2
@@ -220,6 +221,7 @@ data_quality_checks:                   # required: at least one check group
 | `vacuum_hours` | yes | Integer from 168 (7 days) to 26280 (3 years); `VACUUM` retention for the target. |
 | `pipeline` | no | Label for grouping feeds. |
 | `depends_on` | no | List of `unique_identifier`s that must finish before this feed loads. Unknown ids are rejected (`HF-VALIDATION-101`), and so are cycles, a feed depending on itself included (`HF-VALIDATION-112`, the message shows the cycle, for example `Cycle: feed_a -> feed_b -> feed_a.`), before any data quality check runs. |
+| `lease_wait_seconds` | no | Number of seconds from 0 to 86400. How long a run waits in total for target leases another run holds ([LOAD_LEASE] `wait_seconds` when absent). A run waits for the largest value among its feeds, then fails with `HF-LOAD-023`. |
 
 ### load_details
 

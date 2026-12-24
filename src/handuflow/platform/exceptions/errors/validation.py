@@ -204,6 +204,14 @@ class ValidationErrors:
         message="feed_meta.pipeline must be a non-blank string when provided.",
     )
 
+    FEED_META_LEASE_WAIT_SECONDS_INVALID = ErrorDefinition(
+        code="HF-VALIDATION-115",
+        message=(
+            "feed_meta.lease_wait_seconds must be a number of seconds between 0 and 86400 "
+            "when provided."
+        ),
+    )
+
     FEED_META_DEPENDS_ON_INVALID = ErrorDefinition(
         code="HF-VALIDATION-063",
         message=("feed_meta.depends_on must be a list of non-blank strings when provided."),

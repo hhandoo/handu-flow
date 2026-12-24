@@ -77,6 +77,28 @@ def _feed(
     )
 
 
+LEASE_METADATA_PREFIX = "handuflow:lease:"
+
+
+def _data_history(spark: Any, table: str) -> list[tuple[int, str]]:
+    """The table's commits without the lease's acquire/release commits.
+
+    Every run writes an acquire and a release commit to each target, also a run that
+    stops at PRE_LOAD or loads nothing (design C30/C18 section 6: they change no row).
+    Every other commit counts.
+    """
+    return sorted(
+        (int(r["version"]), r["operation"])
+        for r in spark.sql(f"DESCRIBE HISTORY {table}").collect()
+        if not str(r["userMetadata"] or "").startswith(LEASE_METADATA_PREFIX)
+    )
+
+
+def _data_version(spark: Any, table: str) -> int:
+    """The version of the table's last commit that is not a lease commit."""
+    return _data_history(spark, table)[-1][0]
+
+
 def _state(world: World, tables: list[str]) -> dict[str, Any]:
     """Everything a run could change on these tables: rows, version, history, properties."""
     spark = world.spark
@@ -87,8 +109,8 @@ def _state(world: World, tables: list[str]) -> dict[str, Any]:
             continue
         rows = table_rows(spark, table)
         state[table] = {
-            "version": latest_version(spark, table),
-            "history": history_operations(spark, table),
+            "version": _data_version(spark, table),
+            "history": _data_history(spark, table),
             "rows": sorted(map(repr, rows)),
             "properties": sorted(
                 (r["key"], r["value"]) for r in spark.sql(f"SHOW TBLPROPERTIES {table}").collect()
@@ -253,12 +275,13 @@ def test_failed_post_load_check_keeps_the_committed_load_and_is_reported(
         run_type="POST_LOAD",
         table_contains=world.target_db,
     )
-    target_version = latest_version(world.spark, world.tgt())
+    target_version = _data_version(world.spark, world.tgt())
 
     second = project.run(world.spark)
 
     assert (second.success, second.stage) == (False, RunStage.POST_LOAD_CHECKS), second
-    assert latest_version(world.spark, world.tgt()) == target_version
+    # The re-run writes only its lease acquire/release commits to the target.
+    assert _data_version(world.spark, world.tgt()) == target_version
 
     world.sql(f"UPDATE {world.src()} SET name = 'b' WHERE id = 2")
     third = project.run(world.spark)

@@ -137,12 +137,30 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         rows are appended under a transaction id of their own.
 
         The counts are those of this load's own commit, found by its ``userMetadata``.
+
+        Under the run's lease (C30) the transaction id is the lease token instead
+        (Delta takes one per write): a stale holder's append is skipped or fails,
+        HF-LOAD-024. A rerun's range is still recognised by ``_start_version``; the
+        restore fallback is not needed, since every lease token is new.
         """
 
         target = self.load_manifest.target_address
         if not staged.limit(1).count():
             # Nothing to append (for example a range of updates only): no commit at all.
             return TargetCounts()
+        if self._fence.lease is not None:
+            version = self._fence.commit(
+                "append",
+                lambda write: (
+                    staged.write.format("delta")
+                    .mode("append")
+                    .option("mergeSchema", "true")
+                    .options(**write.options)
+                    .saveAsTable(target.table_identifier)
+                ),
+            )
+            metrics = (self._commit_metrics(target, version) if version is not None else None) or {}
+            return TargetCounts(inserted=int(metrics.get("numOutputRows", 0)))
         app_id = f"handuflow:{self.LOAD_TYPE}:{context.target_table_id or target.table_identifier}"
         counts = self._append(staged, context, app_id)
         if counts is not None:

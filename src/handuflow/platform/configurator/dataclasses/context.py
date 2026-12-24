@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from ....dataclasses.run_snapshot import RunSnapshot
 from ....dataclasses.staging_layer import StagingLayerConfiguration
@@ -8,6 +11,9 @@ from .default import DefaultConfiguration
 from .load_lease import LoadLeaseConfiguration
 from .logging import LoggingConfiguration
 from .spark import SparkConfiguration
+
+if TYPE_CHECKING:
+    from ....data_flow_manager.lease import RunLeases
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +37,10 @@ class ConfigurationContext:
     # orchestrator with dataclasses.replace. None: no run snapshot, so checks and
     # loads read the latest source version, as before.
     run_snapshot: RunSnapshot | None = None
+    # The target leases this run holds (C30), set by the orchestrator after it
+    # acquired them. None: the lease is disabled ([LOAD_LEASE] enabled=false) or
+    # the loads run outside an orchestrator run; strategies then behave as before.
+    run_leases: RunLeases | None = None
 
     def read_feed_file(self, path: StoragePath) -> bytes:
         """Return a feed file's bytes as this run first read them."""

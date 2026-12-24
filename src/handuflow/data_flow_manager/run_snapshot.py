@@ -466,7 +466,7 @@ def resolve_snapshot(
                 pin.unpinned_reason,
             )
 
-    return RunSnapshot(run_id=run_id, tables=tables, feeds=feeds)
+    return RunSnapshot(run_id=run_id, tables=tables, feeds=feeds, pre_load_feeds=pre_load)
 
 
 def resolve_run_snapshot(

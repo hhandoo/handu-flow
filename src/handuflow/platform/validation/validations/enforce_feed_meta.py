@@ -21,6 +21,8 @@ from ._common import (
 
 MIN_VACUUM_HOURS = 168
 MAX_VACUUM_HOURS = 26280
+# Same bounds as LoadManager reads feed_meta.lease_wait_seconds with.
+MAX_LEASE_WAIT_SECONDS = 86400
 
 
 class EnforceFeedMeta(FeedConfigurationValidation):
@@ -118,6 +120,12 @@ class EnforceFeedMeta(FeedConfigurationValidation):
         )
 
         self.__validate_vacuum_hours(
+            feed_meta,
+            yml_file,
+            logger,
+        )
+
+        self.__validate_lease_wait_seconds(
             feed_meta,
             yml_file,
             logger,
@@ -227,6 +235,34 @@ class EnforceFeedMeta(FeedConfigurationValidation):
 
             self._raise_validation_error(
                 ValidationErrors.FEED_META_VACUUM_HOURS_OUT_OF_RANGE,
+            )
+
+    def __validate_lease_wait_seconds(
+        self,
+        feed_meta: dict[str, Any],
+        yml_file: StoragePath,
+        logger: logging.Logger,
+    ) -> None:
+        """Validate the optional feed_meta.lease_wait_seconds (0..86400 seconds)."""
+
+        value = feed_meta.get("lease_wait_seconds")
+
+        if value is None:
+            return
+
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not 0 <= value <= MAX_LEASE_WAIT_SECONDS
+        ):
+            logger.warning(
+                "feed_meta.lease_wait_seconds must be a number of seconds in [0, %d]: %s",
+                MAX_LEASE_WAIT_SECONDS,
+                yml_file.uri,
+            )
+
+            self._raise_validation_error(
+                ValidationErrors.FEED_META_LEASE_WAIT_SECONDS_INVALID,
             )
 
     def __validate_depends_on(

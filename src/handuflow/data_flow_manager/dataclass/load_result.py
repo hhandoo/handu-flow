@@ -16,6 +16,11 @@ class LoadResult:
     target). ``load_mode`` says what the load did: ``INITIAL``, ``INCREMENTAL``,
     ``SNAPSHOT_COMPARISON``, ``RELOAD`` (FULL_LOAD of a changed source) or
     ``UNCHANGED``.
+
+    The lease fields (C30) describe the run's lease on the target: ``lease_epoch``
+    (None without a lease), ``lease_waited_seconds`` (how long the acquire
+    waited), ``lease_taken_over_from`` (the run id of an expired holder this run
+    took over) and ``lease_commits`` (the fenced commits this load made).
     """
 
     success: bool
@@ -37,6 +42,11 @@ class LoadResult:
     source_version: int | None = None
     target_version: int | None = None
     load_mode: str | None = None
+
+    lease_epoch: int | None = None
+    lease_waited_seconds: float = 0.0
+    lease_taken_over_from: str | None = None
+    lease_commits: int = 0
 
     @property
     def duration_seconds(self) -> float:

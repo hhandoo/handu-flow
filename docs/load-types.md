@@ -46,9 +46,11 @@ Every load type, every run, follows the same steps in this order:
 If a run stops between steps 6 and 7, the next run reads the same change range again.
 Every load type is safe to re-run in that case: see "Re-runs" below.
 
-Right before step 6, an incremental load reads the target's `handuflow.sourceVersion`
-again. If another run of the same feed recorded progress in the meantime, this run
-writes nothing and starts again from step 1 (see "Overlapping runs" below).
+Before step 1 the run already holds a lease on the target, and `V` in step 1 is the
+version the run pinned for this source before its `PRE_LOAD` checks (see "Overlapping
+runs" below). Right before step 6, an incremental load also reads the target's
+`handuflow.sourceVersion` again. If another run of the same feed recorded progress in
+the meantime, this run writes nothing and starts again from step 1.
 
 A load also returns the target's Delta version after its commit (and after any
 optimize). The system restore point records it (see `restore.md`).
@@ -310,9 +312,132 @@ duplicates or loses data:
 
 ## Overlapping runs
 
-Two runs of the same feed should not run at the same time; handu-flow has no run lock.
-When they do overlap (a scheduler overrun, a retry started while the first attempt is
-still alive), the load guards against the common cases:
+Two runs of the same feed can overlap: a scheduler overrun, a retry started while the
+first attempt is still alive, or two schedulers. handu-flow prevents them from writing
+one target at the same time with a **lease on each target** (QA defect C30), and makes
+every run load exactly the source versions its `PRE_LOAD` checks saw (QA defect C18).
+
+### How a run uses the lease
+
+1. After validation and before the `PRE_LOAD` checks, the run takes the lease on every
+   target of the project, in a fixed (sorted) order, so two runs never wait for each
+   other in a cycle. A target that does not exist yet has no lease: the commit that
+   creates it is the acquire, and exactly one run can make it.
+2. If another run holds a lease, this run waits up to `wait_seconds` in total (the
+   largest `feed_meta.lease_wait_seconds` of its feeds, otherwise `[LOAD_LEASE]
+   wait_seconds`, default `0`), looking again every `poll_seconds`. Then it releases the
+   leases it already took and fails with `TARGET_LEASE_HELD` (`HF-LOAD-023`,
+   recoverable). Nothing was loaded. The error names the holder (run id, host, epoch,
+   when it took the lease) and the call that breaks the lease.
+3. With the leases held, the run pins one version `V` of each source (the run
+   snapshot). The `PRE_LOAD` checks and the loads read `V`; commits to a source after
+   that wait for the next run.
+4. A background thread renews the leases every `duration_seconds / 3` for the whole
+   run, `PRE_LOAD` and `POST_LOAD` included.
+5. Every commit that changes a target's data (append, `MERGE`, overwrite, partitioning
+   rewrite, create) carries the lease token. The leases are released after `POST_LOAD`,
+   on every exit path. A failed release is logged and attached to the original error as
+   a note; it never replaces it, and the lease then simply expires.
+
+The lease lives in the target's own Delta log, as a Delta idempotent-transaction id
+(`handuflow:lease`) whose version is `epoch << 20 | sequence`. Delta skips a commit
+whose token is not above the table's current one, and fails one whose read snapshot is
+older than a winning commit with the same id. So once a newer epoch has committed, no
+commit of an older epoch can land, whatever the clocks or pauses. Acquire, renew,
+release and break are change-free commits (`UPDATE <target> SET c = c WHERE false`;
+appends of zero rows on a `delta.appendOnly` target) whose `userMetadata` is
+`handuflow:lease:{...}`: they show in `DESCRIBE HISTORY`, change no row and write no
+change-feed row.
+
+### Expiry, takeover and break
+
+- A lease whose holder stopped renewing is taken over after `duration_seconds` plus
+  `skew_allowance_seconds`, measured on the waiting run's own clock (or from the
+  record's commit time). The new holder logs a WARNING and its acquire record names the
+  old run (`taken_over_from`); the `LoadResult` reports it in `lease_taken_over_from`.
+- A run that lost its lease (expired, taken over, broken, or three failed renewals in a
+  row) commits nothing more to that target and fails with `TARGET_LEASE_LOST`
+  (`HF-LOAD-024`, recoverable). Its progress may be lower than its data; the next run
+  applies the range again, which every load type does safely ("Re-runs").
+- `handuflow.break_target_lease(spark, "db.table", "reason")` fences the current holder
+  at once (a forced acquire at the next epoch, then a release) and returns the epoch.
+  Use it only when the holder is known to be gone or must be stopped.
+- `handuflow.lease_status(spark, "db.table")` reads the newest lease record: holder run
+  id, host, epoch, operation, age and estimated expiry. It writes nothing.
+- When a run with a pinned `V` finds that another run already recorded progress past
+  `V` (for example a run that waited for a first load), it fails with
+  `CONCURRENT_LOAD` (`HF-LOAD-022`) and writes nothing, instead of
+  `SOURCE_VERSION_REGRESSED`.
+
+### What is guaranteed
+
+- At most one run holds a given epoch of a target's lease.
+- No fenced commit of a run whose lease expired, was taken over or was broken lands
+  after the newer epoch's commit. A stalled run cannot set a target, or its
+  `handuflow.sourceVersion`, back to an older version.
+- Safety never depends on a clock. Clock skew or a long pause can only cause an early
+  takeover; the old run then fails with `TARGET_LEASE_LOST`.
+- A crashed holder is taken over automatically; a manual break exists.
+- Lease commits change no row and write no change-feed row; streaming readers of the
+  target get nothing from them.
+- The shared `SparkSession` configuration is never changed by the lease.
+
+### What is not guaranteed
+
+- **No multi-table atomicity.** The lease, the data commit and the progress commit are
+  separate commits, and each target is still committed on its own: if a wave fails,
+  targets that already committed stay committed. Staging tables and sources are not
+  leased.
+- **Not every commit is fenced.** The progress `ALTER TABLE ... SET TBLPROPERTIES`, the
+  `handuflow.nextLoadMode` removal, `OPTIMIZE` and `VACUUM` cannot carry a token; they
+  are only guarded by a lease check right before them. At worst a stale progress write
+  lowers `handuflow.sourceVersion` to a version whose data is already in the target
+  (re-work on the next run, not duplicates or lost rows).
+- **Only handu-flow writers of this version are fenced.** External writers, older
+  handu-flow versions and runs with `[LOAD_LEASE] enabled = false` do not take or
+  respect the lease. Upgrade every scheduler and driver of a project at the same time.
+- **Dropping and recreating a target during a load is not fenced** (the new table has
+  no lease). Do it only while no load runs.
+- A target with `delta.setTransactionRetentionDuration` set is refused with
+  `TARGET_LEASE_UNSUPPORTED` (`HF-LOAD-025`), because Delta could forget the token.
+- S3 with several drivers needs a put-if-absent log store (S3DynamoDBLogStore or a
+  commit coordinator); without it Delta itself is unsafe. Local file systems, HDFS,
+  ADLS and GCS are fine.
+- **Not verified yet:** cloud object stores, Unity Catalog (including catalog-managed
+  commits), Spark Connect and Databricks Runtime. Concurrency was tested with a few
+  threads and processes on one machine.
+- **Liveness cost.** A takeover that comes too early (a pause longer than the lease) or
+  three failed renewals abort a healthy long load. Each target gets about two extra
+  commits per run (acquire and release) plus one per renewal, so its history and its
+  checkpoints grow faster; size `duration_seconds` above the longest single commit.
+- A run whose target set is idle still takes and releases the leases (there is no
+  read-only "unchanged" shortcut).
+
+### The run snapshot and its limits
+
+The `PRE_LOAD` checks read each source at `V` with Delta time travel. A `custom_check`
+runs your SQL, which always reads the latest version, so the run checks that the feed's
+table is at `V` before and after the SQL; if it moved, the run pins again and re-runs
+only the affected check groups, up to three times, then fails with
+`SOURCE_CHANGED_DURING_CHECK` (`HF-DATA-QUALITY-017`). A `FULL_LOAD` `custom_selection`
+on a feed with `PRE_LOAD` checks gets the same guard and fails with
+`SOURCE_CHANGED_SINCE_CHECKS` (`HF-LOAD-026`); so does a source that was recreated after
+it was pinned. Nothing is written in either case. Limits:
+
+- A chained feed (its source is the target of a feed in its `depends_on`) loads the
+  upstream feed's output of this run; its `PRE_LOAD` checks see that table as it was
+  before the run, so only `POST_LOAD` checks cover the rows it loads.
+- Views and non-Delta sources cannot be pinned; they behave as before (WARNING when
+  the feed has `PRE_LOAD` checks).
+- The pins are per table, taken one after the other: not a consistent cut across
+  tables. SQL in `custom_check` / `custom_selection` is only guarded for the feed's own
+  table.
+- A busy source can make a `custom_check` or `custom_selection` fail repeatedly.
+
+### Without the lease
+
+`[LOAD_LEASE] enabled = false` restores the earlier behaviour exactly: no lease, and
+only these guards, which narrow the window but are not a lock:
 
 - Right before writing the target, an incremental load checks that the target's
   `handuflow.sourceVersion` and Delta table id are what it planned with. If another run
@@ -326,14 +451,16 @@ still alive), the load guards against the common cases:
   run's staging write and its target load. Staged rows carry this run's `__x_run_id` and
   load time; reading a row of another run fails the target commit (nothing is
   committed), and a staging table that was replaced is detected after the target load.
-  Either way progress is not recorded and the run starts again from step 1.
-- `APPEND_LOAD` appends with Delta transaction ids keyed on the target and `V`, so two
-  runs that pinned the same `V` never both append it.
+  Either way progress is not recorded and the run starts again from step 1. These
+  checks also stay on with the lease.
+- `APPEND_LOAD` appends with Delta transaction ids keyed on the target and `V`
+  (`handuflow:APPEND_LOAD:<target id>`), so two runs that pinned the same `V` never both
+  append it.
 
-After three attempts the load fails with `CONCURRENT_LOAD`; run it again later. These
-guards narrow the window but are not a lock: runs that pinned different versions `V`
-and pass the checks within moments of each other can still both write. Schedule each
-feed so that its runs never overlap.
+After three attempts the load fails with `CONCURRENT_LOAD`; run it again later. Runs
+that pinned different versions `V` and pass the checks within moments of each other can
+still both write, so without the lease, schedule each feed so that its runs never
+overlap.
 
 ## Choosing a load type
 
@@ -386,6 +513,10 @@ as described above; otherwise only the later inserts are appended.
 | `source_version` | The pinned source version `V` (`-1` for a `FULL_LOAD` source without a Delta version) |
 | `target_version` | The target's Delta version after the load and its maintenance |
 | `load_mode` | `INITIAL`, `INCREMENTAL`, `SNAPSHOT_COMPARISON`, `RELOAD` (`FULL_LOAD`) or `UNCHANGED` |
+| `lease_epoch` | Epoch of the lease the load held on the target (`None` without a lease) |
+| `lease_waited_seconds` | Seconds the run waited for the target's lease |
+| `lease_taken_over_from` | Run id of the expired holder this run took the lease over from, else `None` |
+| `lease_commits` | Lease commits (acquire, renew, release) this load added to the target |
 
 ### Error codes
 
@@ -404,6 +535,10 @@ as described above; otherwise only the later inserts are appended.
 | `CUSTOM_SELECTION_NOT_SUPPORTED` (custom selection enabled on a change-feed load type that skipped validation) | `HF-LOAD-020` |
 | `CHANGE_FEED_READ_FAILED` (reading the change data failed for another reason than missing data; recoverable) | `HF-LOAD-021` |
 | `CONCURRENT_LOAD` (another run kept loading the target during this run; recoverable) | `HF-LOAD-022` |
+| `TARGET_LEASE_HELD` (another run holds the target's lease; nothing written; recoverable) | `HF-LOAD-023` |
+| `TARGET_LEASE_LOST` (this run's lease expired, was taken over or broken; recoverable) | `HF-LOAD-024` |
+| `TARGET_LEASE_UNSUPPORTED` (the target cannot hold a lease) | `HF-LOAD-025` |
+| `SOURCE_CHANGED_SINCE_CHECKS` (the source changed after the `PRE_LOAD` checks pinned it; recoverable) | `HF-LOAD-026` |
 
 The validation errors are `LOAD_TYPE_REQUIRES_DELTA` (`HF-VALIDATION-103`),
 `LOAD_TYPE_CUSTOM_SELECTION_UNSUPPORTED` (`HF-VALIDATION-104`) and

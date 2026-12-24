@@ -81,6 +81,11 @@ class LoadManager:
             vacuum_hours=fields.integer(feed_meta_raw, "vacuum_hours", "feed_meta.vacuum_hours"),
             depends_on=depends_on,
             pipeline=feed_meta_raw.get("pipeline"),
+            lease_wait_seconds=fields.convert(
+                _lease_wait_seconds,
+                feed_meta_raw.get("lease_wait_seconds"),
+                "feed_meta.lease_wait_seconds",
+            ),
         )
 
         return LoadManifest(
@@ -265,3 +270,16 @@ class _FeedFields:
             field=path,
             reason=reason,
         )
+
+
+def _lease_wait_seconds(value: Any) -> float | None:
+    """feed_meta.lease_wait_seconds: None (unset) or seconds in 0..86400."""
+
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        raise ValueError(f"{value!r} is not a number of seconds")
+    seconds = float(value)
+    if not 0 <= seconds <= 86400:
+        raise ValueError(f"{value!r} is not between 0 and 86400 seconds")
+    return seconds
