@@ -1,0 +1,101 @@
+name: Configurator (Windows app)
+
+# Builds the desktop app in configurator/ and its installer and keeps both as artifacts of
+# the run. Nothing is signed or published. The start button in the Actions tab appears only
+# once this file is on the default branch, so pushes to dev that change the app
+# or the parts of handu-flow in it start it too.
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - "configurator/**"
+      # What the app is built from and tested with.
+      - "src/handuflow/__init__.py"
+      - "src/handuflow/platform/**"
+      - "src/handuflow/dataclasses/**"
+      - "examples/**"
+      - "tests/fixtures/handuflow_dir/**"
+      - "pyproject.toml"
+      - ".github/workflows/configurator.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: configurator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  library:
+    name: Compare with handu-flow imported normally
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      # PySpark is only imported, never started, so no Java is set up.
+      - run: python -m pip install ".[spark]" pytest==9.2.0
+      - name: Tests
+        run: python -m pytest -p no:cacheprovider -q configurator/tests -c configurator/pyproject.toml
+        env:
+          HF_TEST_NEEDS_PYSPARK: "1"
+
+  build:
+    name: Test, build and package
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install the pinned build versions and handu-flow from this checkout
+        run: |
+          python -m pip install -r configurator/packaging/requirements-build.txt pytest==9.2.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install --no-deps .
+      - name: Tests
+        run: python -m pytest -p no:cacheprovider -q configurator/tests -c configurator/pyproject.toml
+      - name: Check of the page in Edge, without a window
+        run: |
+          $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+          if (-not (Test-Path $edge)) { Write-Output "::error::Edge is not on this runner image."; exit 1 }
+          New-Item -ItemType Directory "$env:RUNNER_TEMP/ui" | Out-Null
+          node configurator/tests/ui/check.mjs $edge (Get-Command python).Source examples/handuflow_dir "$env:RUNNER_TEMP/ui"
+          exit $LASTEXITCODE
+        env:
+          PYTHONPATH: configurator
+      - name: Build the app folder
+        run: python configurator/packaging/build.py --work "$env:RUNNER_TEMP/app" --out configurator/dist
+      - name: Self-test of the built app (opens no window)
+        run: |
+          $report = "$env:RUNNER_TEMP/self-test.json"
+          $exe = "$env:RUNNER_TEMP/app/dist/handu-flow-configurator/handu-flow-configurator.exe"
+          $run = Start-Process $exe -ArgumentList '--self-test', $report -PassThru -Wait
+          Get-Content $report
+          exit $run.ExitCode
+      - name: Installer
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { Write-Output "::error::Inno Setup 6 is not on this runner image."; exit 1 }
+          $version = python -c "import sys; sys.path.insert(0, 'configurator'); import handuflow_configurator as c; print(c.__version__)"
+          & $iscc "/DAppVersion=$version" "/DAppFolder=$env:RUNNER_TEMP\app\dist\handu-flow-configurator" "/DOutFolder=$env:GITHUB_WORKSPACE\configurator\dist" configurator\packaging\installer.iss
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: handu-flow-configurator-windows
+          path: configurator/dist/*
+          if-no-files-found: error

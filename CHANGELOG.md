@@ -12,6 +12,9 @@ starting a release, rename `Unreleased` to the version and date.
 
 ### Added
 
+- `configurator/`: a desktop app (Windows, WebView2) that guides you through `config.ini`
+  and the feed files and checks them with handu-flow's own validation, without Spark or
+  Java. It is built separately and is not part of the wheel or the sdist.
 - A GitHub Release names the Spark, Delta Lake, Java and Python versions it was tested
   with in its title and notes, and has a pip constraints file with all exact versions.
 - `ValidationError` and its catalog `ValidationErrors` are exported from `handuflow`, as
@@ -76,6 +79,8 @@ starting a release, rename `Unreleased` to the version and date.
 
 ### Fixed
 
+- On native Windows, validation no longer checks the log folder as if it held feeds: its
+  path was compared with other separators. (Windows itself stays untested; use WSL2.)
 - A `custom_selection` or `custom_check` text with many blanks after a `;` followed by
   more text could keep the run busy for hours instead of being refused.
 - An `APPEND_LOAD` feed keeps working when an `APPEND_LOAD`, `INCREMENTAL_CDC` or

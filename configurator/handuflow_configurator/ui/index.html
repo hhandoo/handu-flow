@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- 'unsafe-eval' is needed by pywebview's bridge. Inline scripts other than ours, and every
+     network request, stay blocked. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src {{script_hash}} 'unsafe-eval'; style-src {{style_hash}}; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>handu-flow configurator</title>
+<style>{{style}}</style>
+</head>
+<body>
+<div id="app" class="app"><p class="loading">Starting…</p></div>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+<div id="status" class="toast" role="status" aria-live="polite" hidden></div>
+<script>{{script}}</script>
+</body>
+</html>

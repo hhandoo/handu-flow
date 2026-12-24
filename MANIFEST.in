@@ -2,6 +2,7 @@
 # and local artefacts (including QA evidence under artifacts/) stay out.
 prune .github
 prune examples
+prune configurator
 prune tests/scale
 prune tests/reports
 prune artifacts
