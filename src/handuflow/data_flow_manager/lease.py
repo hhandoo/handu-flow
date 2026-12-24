@@ -26,7 +26,8 @@ child session that carry the token on a data commit), ``LeaseHeartbeat`` (the re
 thread), ``RunLeases`` (all targets of a run, sorted, released in reverse) and the
 operator helpers ``break_target_lease`` and ``lease_status``. The shared SparkSession's
 configuration is never changed: every conf this module sets is set on a fresh child
-session from ``spark.newSession()``.
+session from ``spark.newSession()``, which first receives a copy of the caller's
+runtime settings so that a fenced write behaves like the same write unfenced.
 """
 
 from __future__ import annotations
@@ -486,9 +487,34 @@ def child_session(spark: SparkSession, confs: Mapping[str, str]) -> SparkSession
     """
 
     child = spark.newSession()
+    # newSession() starts from the SparkContext's configuration only: it drops every
+    # runtime SQL setting of the caller's session (time zone, ANSI mode, case
+    # sensitivity, Delta table-property defaults, schema auto-merge, ...). A write in
+    # the child must behave exactly as the same write in the caller's session, so the
+    # caller's settings that differ in the child are copied first.
+    inherited = child.conf.getAll
+    for key, value in spark.conf.getAll.items():
+        if key in confs or value is None or inherited.get(key) == value:
+            continue
+        _copy_setting(child, key, value)
     for key, value in confs.items():
         child.conf.set(key, value)
     return child
+
+
+# Spark refuses these at runtime in every session: a static SQL setting or a Spark core
+# setting given to the builder of an existing SparkContext. They have no effect on a
+# query in the caller's session either, so the child does not need them.
+_RUNTIME_REFUSALS = frozenset({"CANNOT_MODIFY_CONFIG", "CANNOT_MODIFY_STATIC_CONFIG"})
+
+
+def _copy_setting(child: SparkSession, key: str, value: str) -> None:
+    try:
+        child.conf.set(key, value)
+    except AnalysisException as error:
+        if (error.getCondition() or "") not in _RUNTIME_REFUSALS:
+            raise
+        _LOGGER.debug("Not copied to the fenced write's session (fixed at runtime): %s", key)
 
 
 def quote_identifier_part(name: str) -> str:
