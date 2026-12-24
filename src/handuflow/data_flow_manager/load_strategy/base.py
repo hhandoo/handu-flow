@@ -60,6 +60,12 @@ SOURCE_VERSION_PROPERTY = "handuflow.sourceVersion"
 SOURCE_TABLE_ID_PROPERTY = "handuflow.sourceTableId"
 # The Delta property VACUUM's retention comes from (see _enforce_vacuum_on_table).
 DELETED_FILE_RETENTION_PROPERTY = "delta.deletedFileRetentionDuration"
+# Delta requires deletedFileRetentionDuration <= logRetentionDuration.
+LOG_RETENTION_PROPERTY = "delta.logRetentionDuration"
+# Delta's default delta.logRetentionDuration (30 days), used when a table does not set it.
+DEFAULT_LOG_RETENTION_HOURS = 720
+# Session defaults Delta applies to the properties of a table it creates.
+_DELTA_PROPERTY_DEFAULTS_PREFIX = "spark.databricks.delta.properties.defaults."
 
 # Metadata columns carried by staging rows and kept in the target.
 RUN_ID_COLUMN = "__x_run_id"
@@ -580,9 +586,20 @@ class LoadStrategy(ABC):
         # (CUSTOM_SELECTION_QUERY_FAILED) and nothing runs. A query only builds a
         # lazy plan here. The check above only names the common statements early.
         try:
-            return self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
-                f"SELECT * FROM (\n{body}\n) AS {_CUSTOM_SELECTION_ALIAS}"
-            )
+            try:
+                return self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
+                    f"SELECT * FROM (\n{body}\n) AS {_CUSTOM_SELECTION_ALIAS}"
+                )
+            except Exception:
+                # 'SELECT ...; -- note' ends with a comment after its semicolon. Text
+                # after the last ';' could also be inside a string literal, so the
+                # text without it is only tried when the text as written fails.
+                shorter = _strip_comments_after_statement_end(body)
+                if shorter is None:
+                    raise
+                return self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
+                    f"SELECT * FROM (\n{shorter}\n) AS {_CUSTOM_SELECTION_ALIAS}"
+                )
         except Exception as error:
             raise DataFlowError(
                 LoadErrors.CUSTOM_SELECTION_QUERY_FAILED,
@@ -794,7 +811,7 @@ class LoadStrategy(ABC):
             # table that does not hold it yet gets it here, so VACUUM keeps exactly
             # vacuum_hours of history with any Delta version.
             state = self._describe_table(table_address)
-            wanted = self.vacuum_retention_properties()
+            wanted = self.vacuum_retention_properties(state)
             if state is not None and any(
                 state.properties.get(key) != value for key, value in wanted.items()
             ):
@@ -811,15 +828,53 @@ class LoadStrategy(ABC):
                 vacuum_hours=vacuum_hours,
             ) from error
 
-    def vacuum_retention_properties(self) -> dict[str, str]:
-        """The Delta table property that makes VACUUM keep feed_meta.vacuum_hours of history.
+    def vacuum_retention_properties(self, state: TableState | None = None) -> dict[str, str]:
+        """The Delta table properties that make VACUUM keep feed_meta.vacuum_hours of history.
 
-        Strategies record it on the target together with their progress properties
-        (in the same commit), so it costs no extra commit.
+        Strategies record them on the target together with their progress properties
+        (in the same commit), so they cost no extra commit. Delta refuses a
+        delta.deletedFileRetentionDuration longer than delta.logRetentionDuration
+        (30 days unless the table sets it), so when vacuum_hours is longer than the
+        target's log retention, delta.logRetentionDuration is raised to vacuum_hours
+        in the same commit. A longer log retention is never shortened; it is restated
+        in the same commit, because Delta 4.5 checks the pair only within one command.
+
+        ``state`` is the target's DESCRIBE DETAIL; without it the target is described
+        here (None when it does not exist yet).
         """
 
         hours = int(self.load_manifest.feed_meta.vacuum_hours)
-        return {DELETED_FILE_RETENTION_PROPERTY: f"interval {hours} hours"}
+        properties = {DELETED_FILE_RETENTION_PROPERTY: f"interval {hours} hours"}
+        if state is None:
+            state = self._describe_table(self.load_manifest.target_address)
+        if state is not None:
+            current = state.properties.get(LOG_RETENTION_PROPERTY)
+        else:
+            # A table created by this load gets Delta's session default, if one is set.
+            current = self._session_conf(_DELTA_PROPERTY_DEFAULTS_PREFIX + "logRetentionDuration")
+        log_hours = DEFAULT_LOG_RETENTION_HOURS if current is None else _interval_hours(current)
+        if log_hours is None:
+            # Not an interval this code reads: leave it to Delta, which checks it.
+            self.configuration_context.logging.logger.warning(
+                "Feed %s: cannot read %s = %r; it is left unchanged.",
+                self.feed_id,
+                LOG_RETENTION_PROPERTY,
+                current,
+            )
+        elif log_hours < hours:
+            properties[LOG_RETENTION_PROPERTY] = f"interval {hours} hours"
+        elif current is not None:
+            # Delta 4.5 checks a deletedFileRetentionDuration being set against the
+            # logRetentionDuration set in the same command, or the 30-day default,
+            # not against the table's own value, so that value is restated here.
+            properties[LOG_RETENTION_PROPERTY] = current
+        return properties
+
+    def _session_conf(self, key: str) -> str | None:
+        """A Spark session setting, or None when it is not set."""
+
+        value = self.spark_session.conf.get(key, None)  # pyright: ignore[reportUnknownMemberType]
+        return None if value is None else str(value)
 
     def _check_vacuum_retention(self) -> None:
         """Fail before loading when vacuum_hours is below Delta's safe minimum."""
@@ -1064,6 +1119,48 @@ def _sql_string(value: str) -> str:
 # Characters a plain '...' literal can hold with the same meaning under every parser
 # setting: no quote or backslash (escapes, spark.sql.parser.escapedStringLiterals) and
 # no $ (variable substitution, spark.sql.variable.substitute).
+_INTERVAL_PART = re.compile(r"\s*([+-]?\d+(?:\.\d+)?)\s*([A-Za-z]+)")
+_INTERVAL_UNIT_HOURS = {
+    "week": 168.0,
+    "day": 24.0,
+    "hour": 1.0,
+    "minute": 1 / 60,
+    "second": 1 / 3600,
+    "millisecond": 1 / 3_600_000,
+    "microsecond": 1 / 3_600_000_000,
+}
+
+
+def _interval_hours(text: str) -> float | None:
+    """Hours in a Delta duration property such as 'interval 30 days', or None if unreadable.
+
+    Delta reads these properties as 'interval <n> <unit> ...' (the 'interval'
+    keyword is optional) with units from weeks down to microseconds; months and
+    years are not allowed there.
+    """
+
+    rest = text.strip()
+    if rest.lower().startswith("interval"):
+        rest = rest[len("interval") :]
+    total = 0.0
+    position = 0
+    rest = rest.rstrip()
+    if not rest.strip():
+        return None
+    while position < len(rest):
+        match = _INTERVAL_PART.match(rest, position)
+        if match is None:
+            return None
+        unit = match.group(2).lower()
+        if unit.endswith("s"):
+            unit = unit[:-1]
+        if unit not in _INTERVAL_UNIT_HOURS:
+            return None
+        total += float(match.group(1)) * _INTERVAL_UNIT_HOURS[unit]
+        position = match.end()
+    return total
+
+
 _PLAIN_LITERAL = re.compile(r"[A-Za-z0-9 _.,:;/+\-=@#%&*()\[\]{}<>!?~^|]*")
 
 
@@ -1149,6 +1246,26 @@ def _strip_statement_end(query: str) -> str:
     while body.endswith(";"):
         body = body[:-1].rstrip()
     return body
+
+
+_COMMENTS_AFTER_STATEMENT_END = re.compile(r";(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/)*\Z", re.DOTALL)
+
+
+def _strip_comments_after_statement_end(query: str) -> str | None:
+    """The query without a last ';' that only blanks and comments follow, or None if none.
+
+    Further trailing semicolons and comments before it are removed too.
+    """
+
+    body = query
+    changed = False
+    while True:
+        match = _COMMENTS_AFTER_STATEMENT_END.search(body)
+        if match is None:
+            break
+        body = _strip_statement_end(body[: match.start()])
+        changed = True
+    return body if changed and body else None
 
 
 def _first_word(query: str) -> str:

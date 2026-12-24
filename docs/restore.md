@@ -344,6 +344,8 @@ retention. To keep N days of restore points:
 
 - set `vacuum_hours` to at least `24 × N` on every feed;
 - set `delta.logRetentionDuration` on every target to at least `interval N days`.
+  Loads raise it to `vacuum_hours` themselves when it is shorter (Delta requires the
+  log retention to be at least the VACUUM retention), so the first point is enough.
 
 Both availability conditions are checked before any restore. Use
 `list_restore_points(check_availability=True)` to see what can still be restored.

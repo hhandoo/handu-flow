@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 import time
 
+import pytest
 from hf_qa_full_helpers import (  # noqa: F401 - hf_qa_full_fast_listing is an autouse fixture
     FULL,
     hf_qa_full_fast_listing,
     history,
+    properties,
     table_location,
 )
 from hf_qa_helpers import World, assert_same_rows, latest_version, snapshot, table_rows
@@ -64,3 +66,65 @@ def test_vacuum_applies_the_configured_vacuum_hours(world: World) -> None:
     assert ten_days.exists(), (
         "a 10-day-old file was vacuumed although feed_meta.vacuum_hours = 720 (30 days)"
     )
+
+
+CDC = "INCREMENTAL_CDC"
+LOG_RETENTION = "delta.logRetentionDuration"
+DELETED_RETENTION = "delta.deletedFileRetentionDuration"
+
+
+@pytest.mark.parametrize("hours", [721, 26280])
+@pytest.mark.parametrize("load_type", [FULL, CDC])
+def test_vacuum_hours_above_the_log_retention_still_loads(
+    world: World, load_type: str, hours: int
+) -> None:
+    """Regression for the review of QA defect NEW-full-1 (fixed). docs/CONFIGURATION.md
+    allows vacuum_hours from 168 to 26280. Delta refuses a
+    delta.deletedFileRetentionDuration longer than delta.logRetentionDuration (30 days by
+    default), so a load recording vacuum_hours above 720 must raise the log retention to
+    vacuum_hours in the same commit; an initial and a follow-up load both succeed."""
+    spark = world.spark
+    world.create_source(SCHEMA, [(1, "a", 1), (2, "b", 2)])
+    world.load(load_type, vacuum_hours=hours)
+    world.insert(SCHEMA, [(3, "c", 3)])
+
+    world.load(load_type, vacuum_hours=hours)
+
+    rows = spark.table(world.tgt()).select("id", "name", "amount")
+    assert sorted(tuple(r) for r in rows.collect()) == [(1, "a", 1), (2, "b", 2), (3, "c", 3)]
+    props = properties(spark, world.tgt())
+    assert props[DELETED_RETENTION] == f"interval {hours} hours"
+    assert props[LOG_RETENTION] == f"interval {hours} hours"
+
+
+def test_a_longer_log_retention_is_not_shortened(world: World) -> None:
+    """Regression for the review of QA defect NEW-full-1 (fixed): a target whose
+    delta.logRetentionDuration is already longer than vacuum_hours keeps it."""
+    spark = world.spark
+    world.create_source(SCHEMA, [(1, "a", 1)])
+    world.load(FULL)
+    spark.sql(f"ALTER TABLE {world.tgt()} SET TBLPROPERTIES ('{LOG_RETENTION}' = '60 days')")
+    world.insert(SCHEMA, [(2, "b", 2)])
+
+    world.load(FULL, vacuum_hours=721)
+
+    props = properties(spark, world.tgt())
+    assert props[LOG_RETENTION] == "60 days"
+    assert props[DELETED_RETENTION] == "interval 721 hours"
+
+
+def test_a_longer_session_default_log_retention_is_kept_on_create(world: World) -> None:
+    """Regression for the review of QA defect NEW-full-1 (fixed): a target created by an
+    incremental load keeps Delta's longer session default delta.logRetentionDuration."""
+    spark = world.spark
+    key = "spark.databricks.delta.properties.defaults.logRetentionDuration"
+    world.create_source(SCHEMA, [(1, "a", 1)])
+    spark.conf.set(key, "interval 90 days")
+    try:
+        world.load(CDC, vacuum_hours=1000)
+    finally:
+        spark.conf.unset(key)
+
+    props = properties(spark, world.tgt())
+    assert props[LOG_RETENTION] == "interval 90 days"
+    assert props[DELETED_RETENTION] == "interval 1000 hours"

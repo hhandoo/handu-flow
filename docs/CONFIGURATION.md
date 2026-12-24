@@ -136,7 +136,7 @@ data_quality_checks:                   # required: at least one check group
 | Key | Required | Rule |
 |---|---|---|
 | `unique_identifier` | yes | Non-empty, unique across all feeds. |
-| `vacuum_hours` | yes | Integer from 168 (7 days) to 26280 (3 years); `VACUUM` retention for the target. Loads record it as the target's `delta.deletedFileRetentionDuration` (`interval <n> hours`), which Delta 4.5's `VACUUM` uses. |
+| `vacuum_hours` | yes | Integer from 168 (7 days) to 26280 (3 years); `VACUUM` retention for the target. Loads record it as the target's `delta.deletedFileRetentionDuration` (`interval <n> hours`), which Delta 4.5's `VACUUM` uses. Delta requires `delta.logRetentionDuration` to be at least that long, so when `vacuum_hours` is longer than the target's log retention (30 days unless set, or the `spark.databricks.delta.properties.defaults.logRetentionDuration` session default for a new target), the same commit raises `delta.logRetentionDuration` to `interval <n> hours`; a longer log retention is kept. A longer log retention keeps more `_delta_log` files and lets time travel reach further back. |
 | `pipeline` | no | Label for grouping feeds. |
 | `depends_on` | no | List of `unique_identifier`s that must finish before this feed loads. Unknown ids and cycles are rejected. |
 

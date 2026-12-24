@@ -42,7 +42,10 @@ Every load type, every run, follows the same steps in this order:
    vacuum with `feed_meta.vacuum_hours`. The load records `vacuum_hours` as the target's
    `delta.deletedFileRetentionDuration` together with its progress (Delta 4.5 ignores
    `VACUUM ... RETAIN n HOURS` and uses that property), so VACUUM keeps exactly
-   `vacuum_hours` of history. A failure of this step is raised as `PARTITIONING_FAILED`,
+   `vacuum_hours` of history. Delta requires `delta.logRetentionDuration` to be at least
+   as long, so a `vacuum_hours` above the target's log retention (30 days by default)
+   raises `delta.logRetentionDuration` to `vacuum_hours` in the same commit; a longer log
+   retention is kept. A failure of this step is raised as `PARTITIONING_FAILED`,
    `OPTIMIZE_FAILED` or `VACUUM_FAILED`; the data and progress are already committed.
    Two limits of partitioning (Delta's, not handu-flow's) apply:
    - A `STRING` partition value `''` is stored by Delta as the null partition, so it

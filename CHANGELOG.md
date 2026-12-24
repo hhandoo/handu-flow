@@ -57,7 +57,11 @@ starting a release, rename `Unreleased` to the version and date.
   Spark error. (QA C50)
 - `feed_meta.vacuum_hours` is applied: loads record it as the target's
   `delta.deletedFileRetentionDuration`, which Delta 4.5's `VACUUM` uses instead of
-  `RETAIN n HOURS`; before, VACUUM kept only Delta's default 7 days. (QA NEW-full-1)
+  `RETAIN n HOURS`; before, VACUUM kept only Delta's default 7 days. Delta requires
+  `delta.logRetentionDuration` to be at least as long, so a `vacuum_hours` above the
+  target's log retention (30 days by default) also raises `delta.logRetentionDuration`
+  to `vacuum_hours` in the same commit; a longer log retention is never shortened.
+  (QA NEW-full-1)
 - `custom_selection` runs only a single read-only query; a statement is refused before it
   runs with the new `CUSTOM_SELECTION_NOT_A_QUERY` (`HF-LOAD-024`) and no longer
   changes tables or overwrites a `FULL_LOAD` target with its result. (QA C16, the
