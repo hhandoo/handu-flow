@@ -30,6 +30,7 @@ from ..dataclass.enforce_schema import EnforceSchema
 from ..dataclass.load_manifest import LoadManifest
 from ..dataclass.load_result import LoadResult
 from ..dataclass.transfer_config import TransferConfig
+from .fencing import TargetFence
 
 # Delta's default minimum VACUUM retention (delta.deletedFileRetentionDuration).
 MIN_VACUUM_RETENTION_HOURS = 168
@@ -156,6 +157,10 @@ class LoadStrategy(ABC):
         self.spark_session: SparkSession = configuration_context.spark_config.spark
         #: Delta table id of the staging table this load wrote (see _write_staging).
         self.staging_table_id: str | None = None
+        #: The run's lease on the target (C30); inactive without run leases.
+        self._fence = TargetFence(
+            configuration_context, load_manifest.target_address.table_identifier
+        )
 
     @abstractmethod
     def execute(self) -> LoadResult:
@@ -201,6 +206,9 @@ class LoadStrategy(ABC):
 
         if self._read_delta_version(table) == -1:
             return False
+        if table.table_identifier == self.load_manifest.target_address.table_identifier:
+            # ALTER cannot be fenced: check the lease right before it (one statement).
+            self._fence.check_unfenced("progress")
 
         assignments = ", ".join(
             f"'{_sql_string(key)}' = '{_sql_string(value)}'" for key, value in properties.items()
@@ -536,6 +544,7 @@ class LoadStrategy(ABC):
         """
         vacuum_hours = self.load_manifest.feed_meta.vacuum_hours
         table_identifier = table_address.table_identifier
+        self._fence.check_unfenced("vacuum")
         try:
             self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
                 sqlQuery=f"VACUUM {table_identifier} RETAIN {vacuum_hours} HOURS"
@@ -675,6 +684,7 @@ class LoadStrategy(ABC):
 
             command += f" ZORDER BY ({columns})"
 
+        self._fence.check_unfenced("optimize")
         try:
             self.spark_session.sql(command)  # pyright: ignore[reportUnknownMemberType]
         except Exception as error:
@@ -727,7 +737,13 @@ class LoadStrategy(ABC):
         )
         if requested_partition_columns:
             writer = writer.partitionBy(*requested_partition_columns)
-        writer.saveAsTable(table_identifier)
+        if self._fence.lease is None:
+            writer.saveAsTable(table_identifier)
+        else:
+            self._fence.commit(
+                "partitioning",
+                lambda write: writer.options(**write.options).saveAsTable(table_identifier),
+            )
 
     # -------------------------------------------------------------- result
 
@@ -757,6 +773,7 @@ class LoadStrategy(ABC):
             source_version=source_version,
             target_version=target_version,
             load_mode=mode,
+            **self._fence.result_fields(),
         )
 
 
