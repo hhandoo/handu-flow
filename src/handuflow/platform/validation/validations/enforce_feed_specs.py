@@ -12,7 +12,16 @@ from ...exceptions.errors.validation import ValidationErrors
 from ...storage import StoragePath
 from ...storage.base import StorageProvider
 from ..dataclasses import ValidationResult
-from ._common import FeedConfigurationValidation, require_mapping
+from ._common import (
+    CUSTOM_SELECTION_KEYS,
+    ENFORCE_SCHEMA_KEYS,
+    FEED_SPECS_KEYS,
+    OPTIMIZE_COMMAND_KEYS,
+    SCHEMA_FIELD_KEYS,
+    FeedConfigurationValidation,
+    reject_unknown_keys,
+    require_mapping,
+)
 
 VALID_SCHEMA_TYPES: frozenset[str] = frozenset(
     {
@@ -38,8 +47,11 @@ VALID_SCHEMA_TYPES: frozenset[str] = frozenset(
 )
 
 DECIMAL_TYPE_PATTERN = re.compile(
-    r"^decimal\(\d+,\d+\)$",
+    r"^decimal\((\d+),(\d+)\)$",
 )
+
+# Spark's DecimalType.MAX_PRECISION.
+MAX_DECIMAL_PRECISION = 38
 
 
 class EnforceFeedSpecs(FeedConfigurationValidation):
@@ -126,6 +138,8 @@ class EnforceFeedSpecs(FeedConfigurationValidation):
                     yml_file,
                     logger,
                 )
+
+        reject_unknown_keys(feed_specs, FEED_SPECS_KEYS, "feed_specs", yml_file, logger)
 
         logger.info(
             "Feed specifications are valid: %s",
@@ -234,6 +248,14 @@ class EnforceFeedSpecs(FeedConfigurationValidation):
                 logger,
             )
 
+        reject_unknown_keys(
+            optimize_command,
+            OPTIMIZE_COMMAND_KEYS,
+            "feed_specs.optimize_command",
+            yml_file,
+            logger,
+        )
+
     def __validate_where(
         self,
         value: object,
@@ -330,20 +352,26 @@ class EnforceFeedSpecs(FeedConfigurationValidation):
                 ValidationErrors.FEED_SPECS_CUSTOM_SELECTION_ENABLED_INVALID,
             )
 
-        if not enabled:
-            return
+        if enabled:
+            sql_file = custom_selection.get("sql_file")
 
-        sql_file = custom_selection.get("sql_file")
+            if not isinstance(sql_file, str) or not sql_file.strip():
+                logger.warning(
+                    "feed_specs.custom_selection.sql_file is missing or invalid: %s",
+                    yml_file.uri,
+                )
 
-        if not isinstance(sql_file, str) or not sql_file.strip():
-            logger.warning(
-                "feed_specs.custom_selection.sql_file is missing or invalid: %s",
-                yml_file.uri,
-            )
+                self._raise_validation_error(
+                    ValidationErrors.FEED_SPECS_CUSTOM_SELECTION_SQL_FILE_MISSING,
+                )
 
-            self._raise_validation_error(
-                ValidationErrors.FEED_SPECS_CUSTOM_SELECTION_SQL_FILE_MISSING,
-            )
+        reject_unknown_keys(
+            custom_selection,
+            CUSTOM_SELECTION_KEYS,
+            "feed_specs.custom_selection",
+            yml_file,
+            logger,
+        )
 
     def __validate_enforce_schema(
         self,
@@ -383,20 +411,47 @@ class EnforceFeedSpecs(FeedConfigurationValidation):
                 ValidationErrors.FEED_SPECS_ENFORCE_SCHEMA_FIELDS_INVALID,
             )
 
+        # Spark resolves column names case-insensitively (spark.sql.caseSensitive
+        # is false by default), so ``id`` and ``ID`` select the same column.
+        field_names: dict[str, str] = {}
+
         for field_value in cast(list[object], fields_value):
-            self.__validate_schema_field(
+            name = self.__validate_schema_field(
                 field_value,
                 yml_file,
                 logger,
             )
+
+            folded = name.strip().casefold()
+            if folded in field_names:
+                logger.warning(
+                    "feed_specs.enforce_schema has the field '%s' twice ('%s'): %s",
+                    name,
+                    field_names[folded],
+                    yml_file.uri,
+                )
+
+                self._raise_validation_error(
+                    ValidationErrors.FEED_SPECS_SCHEMA_FIELD_NAME_DUPLICATE,
+                    detail=f"Field '{name.strip()}' is listed more than once.",
+                )
+            field_names[folded] = name
+
+        reject_unknown_keys(
+            enforce_schema,
+            ENFORCE_SCHEMA_KEYS,
+            "feed_specs.enforce_schema",
+            yml_file,
+            logger,
+        )
 
     def __validate_schema_field(
         self,
         value: object,
         yml_file: StoragePath,
         logger: logging.Logger,
-    ) -> None:
-        """Validate one enforce_schema field."""
+    ) -> str:
+        """Validate one enforce_schema field; return its name."""
 
         field = require_mapping(
             value,
@@ -451,6 +506,16 @@ class EnforceFeedSpecs(FeedConfigurationValidation):
                 ValidationErrors.FEED_SPECS_SCHEMA_FIELD_METADATA_INVALID,
             )
 
+        reject_unknown_keys(
+            field,
+            SCHEMA_FIELD_KEYS,
+            f"feed_specs.enforce_schema.fields[{name.strip()}]",
+            yml_file,
+            logger,
+        )
+
+        return name
+
     @staticmethod
     def __is_valid_schema_type(
         field_type: str,
@@ -462,4 +527,11 @@ class EnforceFeedSpecs(FeedConfigurationValidation):
         if normalized_type in VALID_SCHEMA_TYPES:
             return True
 
-        return DECIMAL_TYPE_PATTERN.fullmatch(normalized_type) is not None
+        match = DECIMAL_TYPE_PATTERN.fullmatch(normalized_type)
+
+        if match is None:
+            return False
+
+        # The decimals Spark can represent: 1 <= precision <= 38, 0 <= scale <= precision.
+        precision, scale = int(match.group(1)), int(match.group(2))
+        return 1 <= precision <= MAX_DECIMAL_PRECISION and scale <= precision

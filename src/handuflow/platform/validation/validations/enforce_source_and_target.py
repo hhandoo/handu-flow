@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
@@ -14,7 +15,12 @@ from ...exceptions.errors.validation import ValidationErrors
 from ...storage import StoragePath
 from ...storage.base import StorageProvider
 from ..dataclasses import ValidationResult
-from ._common import FeedConfigurationValidation, require_mapping
+from ._common import (
+    ADDRESS_KEYS,
+    FeedConfigurationValidation,
+    reject_unknown_keys,
+    require_mapping,
+)
 
 # Read the same way the load manager and the data quality manager read them:
 # catalog is optional, namespace is a list of names (or one name).
@@ -44,6 +50,10 @@ _IDENTIFIER_ERRORS: dict[str, ErrorDefinition] = {
 # Spark's built-in session catalog; also the default of spark.sql.defaultCatalog.
 SESSION_CATALOG = "spark_catalog"
 _CATALOG_CONF_PREFIX = "spark.sql.catalog."
+
+# The names Spark's session catalog accepts for a schema or table (SessionCatalog
+# validateName: ASCII letters, digits and underscores; INVALID_SCHEMA_OR_RELATION_NAME).
+SESSION_CATALOG_NAME_PATTERN = re.compile(r"[A-Za-z0-9_]+")
 
 # A table as Spark resolves it: (catalog, namespace, name), all lower case.
 TableIdentity = tuple[str, tuple[str, ...], str]
@@ -77,6 +87,9 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
         # Target table -> the feed file that writes it, for the cross-feed check.
         targets: dict[TableIdentity, StoragePath] = {}
         catalogs = _session_catalogs(configuration_context)
+        staging_catalog = (
+            normalize_catalog(configuration_context.staging_layer.catalog) or catalogs.current
+        ).lower()
 
         return self._run_feed_configuration_validation(
             configuration_context,
@@ -89,6 +102,7 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
                 logger,
                 targets,
                 catalogs,
+                staging_catalog,
             ),
         )
 
@@ -99,6 +113,7 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
         logger: logging.Logger,
         targets: dict[TableIdentity, StoragePath],
         catalogs: _Catalogs,
+        staging_catalog: str,
     ) -> None:
         """Validate source and target in one YAML file."""
 
@@ -134,6 +149,13 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
             )
             for section_name in ("source", "target")
         }
+
+        self.__validate_target_names(
+            identities["target"],
+            staging_catalog,
+            yml_file,
+            logger,
+        )
 
         if identities["source"] == identities["target"]:
             logger.warning(
@@ -202,6 +224,47 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
             return parts[0], tuple(parts[1:]), name
         return catalogs.current, tuple(parts), name
 
+    def __validate_target_names(
+        self,
+        identity: TableIdentity,
+        staging_catalog: str,
+        yml_file: StoragePath,
+        logger: logging.Logger,
+    ) -> None:
+        """Reject target names the session catalog cannot create.
+
+        A target in the session catalog needs a namespace and a name Spark's session
+        catalog accepts. The target name is also part of the staging table's name
+        (CONFIGURATION.md, [STAGING_LAYER]), so it needs the same characters when
+        the staging tables are in the session catalog. Other catalogs have their own
+        rules and are not checked here.
+        """
+
+        catalog, namespace, name = identity
+        names: tuple[str, ...] = ()
+
+        if catalog == SESSION_CATALOG:
+            names = (*namespace, name)
+        elif staging_catalog == SESSION_CATALOG:
+            names = (name,)
+
+        for part in names:
+            if SESSION_CATALOG_NAME_PATTERN.fullmatch(part):
+                continue
+
+            logger.warning(
+                "Target %s: '%s' is not a name the session catalog accepts "
+                "(letters, digits and underscores only): %s",
+                _display(identity),
+                part,
+                yml_file.uri,
+            )
+
+            self._raise_validation_error(
+                ValidationErrors.TARGET_NAME_INVALID,
+                detail=f"'{part}' in target {_display(identity)}.",
+            )
+
     def __validate_target_has_one_feed(
         self,
         identity: TableIdentity,
@@ -263,6 +326,8 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
                 yml_file,
                 logger,
             )
+
+        reject_unknown_keys(section, ADDRESS_KEYS, section_name, yml_file, logger)
 
     def __validate_field(
         self,

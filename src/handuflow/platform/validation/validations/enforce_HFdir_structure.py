@@ -140,9 +140,12 @@ class EnforceHFDirStructure(Validation):
             )
 
         try:
+            # utf-8-sig, as SystemConfigurator reads it: a leading byte order
+            # mark is accepted (and dropped) by both.
             content = self._read_text(
                 provider,
                 config_path,
+                encoding="utf-8-sig",
             )
         except UnicodeDecodeError:
             logger.warning(

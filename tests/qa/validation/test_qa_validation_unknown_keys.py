@@ -60,7 +60,7 @@ MISSPELLINGS = {
 def test_misspelled_optional_key_is_rejected(
     case: str, names: Names, tmp_path: Path, val_spark: SparkSession
 ) -> None:
-    """QA-DEFECT C09: unknown (misspelled) optional keys pass validation silently.
+    """Regression for QA defect C09 (fixed): unknown (misspelled) optional keys passed.
 
     CONFIGURATION.md lists every key of each section and states for checks that
     "Unknown parameters are rejected."; README: "every feed's keys [...] are validated"

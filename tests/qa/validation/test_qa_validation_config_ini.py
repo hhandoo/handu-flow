@@ -176,8 +176,8 @@ def test_config_ini_problem_changes_nothing(
     written." CONFIGURATION.md lists every key of the three sections as required (and
     LOGGING.type as standard/rotating). Asserted: the run is rejected (returns
     success=False or raises a HanduflowError) and no database, table, row, property or
-    Delta commit changed. (blank_staging_format: QA-DEFECT C07, STAGING_LAYER is never
-    validated, so an empty required value is not rejected at all.)
+    Delta commit changed. (blank_staging_format: Regression for QA defect C07 (fixed);
+    STAGING_LAYER was never validated, so an empty required value was not rejected.)
     """
     project = _project(names, tmp_path, case)
     before = capture_catalog(val_spark)
@@ -223,7 +223,7 @@ def test_config_ini_problem_stops_run_at_validation(
 def test_config_ini_with_utf8_bom_runs(
     names: Names, tmp_path: Path, val_spark: SparkSession
 ) -> None:
-    """QA-DEFECT C07 (BOM part): the configurator accepts a UTF-8 BOM, validation does not.
+    """Regression for QA defect C07 (fixed, BOM part): validation rejected a UTF-8 BOM.
 
     Invariant, not stated in docs: the configurator and validation must agree on whether
     a config.ini is readable. The configurator decodes config.ini as utf-8-sig (and the

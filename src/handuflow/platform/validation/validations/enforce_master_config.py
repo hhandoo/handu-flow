@@ -17,6 +17,19 @@ from ..dataclasses import ValidationResult
 from ._common import CONFIGURATION_FILE
 
 LOGGING_SECTION = "LOGGING"
+STAGING_LAYER_SECTION = "STAGING_LAYER"
+
+# Every key SystemConfigurator reads from [STAGING_LAYER]. catalog, table_prefix and
+# table_suffix may be blank (no catalog: the session's current catalog; no prefix or
+# suffix); the namespace and the format may not.
+STAGING_LAYER_KEYS = (
+    "catalog",
+    "namespace_comma_separated",
+    "table_prefix",
+    "table_suffix",
+    "format",
+)
+STAGING_LAYER_NON_BLANK_KEYS = frozenset({"namespace_comma_separated", "format"})
 
 LOGGING_TYPE_OPTIONS = frozenset(
     {
@@ -67,6 +80,11 @@ class EnforceMasterConfig(Validation):
             )
 
             self.__validate_default_section(
+                parser,
+                logger,
+            )
+
+            self.__validate_staging_layer_section(
                 parser,
                 logger,
             )
@@ -123,9 +141,12 @@ class EnforceMasterConfig(Validation):
             )
 
         try:
+            # utf-8-sig, as SystemConfigurator reads it: a leading byte order
+            # mark is accepted (and dropped) by both.
             content = self._read_text(
                 provider,
                 config_path,
+                encoding="utf-8-sig",
             )
         except UnicodeDecodeError:
             logger.warning(
@@ -196,6 +217,56 @@ class EnforceMasterConfig(Validation):
 
         logger.info(
             "DEFAULT configuration is valid.",
+        )
+
+    def __validate_staging_layer_section(
+        self,
+        parser: configparser.ConfigParser,
+        logger: logging.Logger,
+    ) -> None:
+        """Validate the STAGING_LAYER section."""
+
+        if not parser.has_section(STAGING_LAYER_SECTION):
+            logger.warning(
+                "STAGING_LAYER section is missing.",
+            )
+
+            self._raise_validation_error(
+                ValidationErrors.CONFIGURATION_STAGING_LAYER_MISSING,
+            )
+
+        staging_layer = parser[STAGING_LAYER_SECTION]
+
+        for key in STAGING_LAYER_KEYS:
+            if key not in staging_layer:
+                logger.warning(
+                    "STAGING_LAYER.%s is missing.",
+                    key,
+                )
+
+                self._raise_validation_error(
+                    ValidationErrors.CONFIGURATION_STAGING_LAYER_VALUE_INVALID,
+                    detail=f"STAGING_LAYER.{key} is missing.",
+                )
+
+        for key in sorted(STAGING_LAYER_NON_BLANK_KEYS):
+            value = staging_layer[key]
+            parts = value.split(",") if key == "namespace_comma_separated" else [value]
+
+            if any(not part.strip() for part in parts):
+                logger.warning(
+                    "STAGING_LAYER.%s is blank or has a blank part: %r",
+                    key,
+                    value,
+                )
+
+                self._raise_validation_error(
+                    ValidationErrors.CONFIGURATION_STAGING_LAYER_VALUE_INVALID,
+                    detail=f"STAGING_LAYER.{key} is blank or has a blank part.",
+                )
+
+        logger.info(
+            "STAGING_LAYER configuration is valid.",
         )
 
     def __validate_logging_section(

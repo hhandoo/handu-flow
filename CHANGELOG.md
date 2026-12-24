@@ -148,6 +148,45 @@ starting a release, rename `Unreleased` to the version and date.
   `logging.getLogger(system_name)`, but `ConfigurationContext.logging.logger` is no
   longer that same object.
 
+### Added
+
+- Validation errors `HF-VALIDATION-109` (`CONFIGURATION_STAGING_LAYER_MISSING`),
+  `HF-VALIDATION-110` (`CONFIGURATION_STAGING_LAYER_VALUE_INVALID`), `HF-VALIDATION-111`
+  (`FEED_CONFIGURATION_UNKNOWN_KEY`), `HF-VALIDATION-112` (`FEED_META_DEPENDS_ON_CYCLE`),
+  `HF-VALIDATION-113` (`TARGET_NAME_INVALID`) and `HF-VALIDATION-114`
+  (`FEED_SPECS_SCHEMA_FIELD_NAME_DUPLICATE`).
+- `ValidationError` accepts a `detail` context value that is appended to its message
+  (code and `error` unchanged); the new rules use it to name the offending key, cycle,
+  name or field.
+
+### Changed
+
+- A feed YAML key that is not part of its section (CONFIGURATION.md lists them) is
+  rejected with `HF-VALIDATION-111`, with the key, the file and the closest known key in
+  the message. Misspelled optional keys such as `depend_on`, `composit_key`,
+  `enforce_shema`, `parition_columns` or `target.catalogue` used to be dropped silently,
+  so the feed loaded without its dependency, key, schema or partitioning. (QA C09)
+- A feed YAML mapping that has the same key twice (two `target` blocks) is invalid YAML,
+  `HF-VALIDATION-065`; PyYAML kept the last block silently. (QA NEW-validation-1)
+
+### Fixed
+
+- `depends_on` cycles, a feed depending on itself included, are rejected by validation
+  (`HF-VALIDATION-112`, the message shows the cycle) instead of by the load planner after
+  the `PRE_LOAD` checks had run; `Orchestrator.run()` returns stage `VALIDATION`. (QA C06)
+- `[STAGING_LAYER]` is validated: a blank `format` or namespace part is rejected
+  (`HF-VALIDATION-110`) instead of loading. Validation reads `config.ini` as utf-8-sig,
+  like `SystemConfigurator`, so a file with a byte order mark is no longer rejected with
+  `HF-VALIDATION-007`. CONFIGURATION.md states which `config.ini` problems raise
+  `ConfigurationError` from the configurator before validation runs. (QA C07, partly)
+- Target namespaces and names that Spark's session catalog cannot create (dot, hyphen,
+  space, `!`, non-ASCII) are rejected with `HF-VALIDATION-113` instead of failing after
+  the staging schema was created. (QA NEW-validation-2)
+- `enforce_schema` `decimal(p,s)` needs `1 <= p <= 38` and `0 <= s <= p`
+  (`HF-VALIDATION-055`), and its field names must be unique, ignoring case
+  (`HF-VALIDATION-114`); both failed late at load time. (QA NEW-validation-3,
+  NEW-validation-4)
+
 ## [1.0.1] - 2026-12-22
 
 ### Fixed

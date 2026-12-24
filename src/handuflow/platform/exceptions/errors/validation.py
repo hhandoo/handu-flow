@@ -130,6 +130,20 @@ class ValidationErrors:
         message="Configuration value is invalid.",
     )
 
+    CONFIGURATION_STAGING_LAYER_MISSING = ErrorDefinition(
+        code="HF-VALIDATION-109",
+        message="STAGING_LAYER section is mandatory.",
+    )
+
+    CONFIGURATION_STAGING_LAYER_VALUE_INVALID = ErrorDefinition(
+        code="HF-VALIDATION-110",
+        message=(
+            "STAGING_LAYER needs catalog, namespace_comma_separated, table_prefix, "
+            "table_suffix and format; namespace_comma_separated must list non-blank parts "
+            "and format must not be blank."
+        ),
+    )
+
     FEED_CONFIGURATION_FILE_READ_FAILED = ErrorDefinition(
         code="HF-VALIDATION-064",
         message="Failed to read feed configuration YAML file.",
@@ -143,6 +157,11 @@ class ValidationErrors:
     FEED_CONFIGURATION_INVALID_ENCODING = ErrorDefinition(
         code="HF-VALIDATION-099",
         message="Feed configuration YAML file is not valid UTF-8.",
+    )
+
+    FEED_CONFIGURATION_UNKNOWN_KEY = ErrorDefinition(
+        code="HF-VALIDATION-111",
+        message="Feed configuration contains a key that is not part of its section.",
     )
 
     FEED_META_MISSING = ErrorDefinition(
@@ -193,6 +212,11 @@ class ValidationErrors:
     FEED_META_DEPENDS_ON_UNKNOWN = ErrorDefinition(
         code="HF-VALIDATION-101",
         message="feed_meta.depends_on must name the unique_identifier of an existing feed.",
+    )
+
+    FEED_META_DEPENDS_ON_CYCLE = ErrorDefinition(
+        code="HF-VALIDATION-112",
+        message="feed_meta.depends_on must not form a cycle.",
     )
 
     # ---------------------------------------------------------
@@ -297,6 +321,14 @@ class ValidationErrors:
         message="A feed's target table must not be its own source table.",
     )
 
+    TARGET_NAME_INVALID = ErrorDefinition(
+        code="HF-VALIDATION-113",
+        message=(
+            "target namespace and name must contain only letters, digits and underscores "
+            "when the table or its staging table is in the session catalog."
+        ),
+    )
+
     # ---------------------------------------------------------
     # Feed specifications
     # ---------------------------------------------------------
@@ -389,6 +421,11 @@ class ValidationErrors:
     FEED_SPECS_SCHEMA_FIELD_TYPE_INVALID = ErrorDefinition(
         code="HF-VALIDATION-055",
         message="Each enforce_schema field must have a valid Spark data type.",
+    )
+
+    FEED_SPECS_SCHEMA_FIELD_NAME_DUPLICATE = ErrorDefinition(
+        code="HF-VALIDATION-114",
+        message="enforce_schema field names must be unique (compared case-insensitively).",
     )
 
     FEED_SPECS_SCHEMA_FIELD_NULLABLE_INVALID = ErrorDefinition(

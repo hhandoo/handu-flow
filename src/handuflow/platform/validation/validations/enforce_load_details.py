@@ -10,7 +10,12 @@ from ...exceptions.errors.validation import ValidationErrors
 from ...storage import StoragePath
 from ...storage.base import StorageProvider
 from ..dataclasses import ValidationResult
-from ._common import FeedConfigurationValidation, require_mapping
+from ._common import (
+    LOAD_DETAILS_KEYS,
+    FeedConfigurationValidation,
+    reject_unknown_keys,
+    require_mapping,
+)
 
 # Only load types that have a registered load strategy are accepted.
 LOAD_TYPES = frozenset(
@@ -110,6 +115,8 @@ class EnforceLoadDetails(FeedConfigurationValidation):
                 yml_file,
                 logger,
             )
+
+        reject_unknown_keys(load_details, LOAD_DETAILS_KEYS, "load_details", yml_file, logger)
 
         logger.info(
             "Load details are valid: %s",

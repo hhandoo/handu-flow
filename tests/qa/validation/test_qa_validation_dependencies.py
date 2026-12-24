@@ -77,7 +77,7 @@ def test_dependency_cycle_is_rejected_at_validation(
     val_spark: SparkSession,
     dq_phases: list[str],
 ) -> None:
-    """QA-DEFECT C06: depends_on cycles and self-dependencies pass validation.
+    """Regression for QA defect C06 (fixed): depends_on cycles passed validation.
 
     CONFIGURATION.md, feed_meta: "Unknown ids and cycles are rejected." and introduction:
     every rule "is enforced by a validation [...]; a violation stops the run with stage

@@ -143,7 +143,7 @@ def test_tab_indented_value_is_not_a_yaml_error(
 def test_duplicate_yaml_keys_are_rejected(
     names: Names, tmp_path: Path, val_spark: SparkSession
 ) -> None:
-    """QA-DEFECT NEW-validation-1: duplicate mapping keys are silently resolved.
+    """Regression for QA defect NEW-validation-1 (fixed): duplicate mapping keys were resolved.
 
     YAML 1.2.2, 3.2.1.1: "The content of a mapping node is an unordered set of key/value
     node pairs, with the restriction that each of the keys is unique." A feed file with
