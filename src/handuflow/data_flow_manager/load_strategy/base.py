@@ -1061,14 +1061,26 @@ def _sql_string(value: str) -> str:
     return value.replace("\\", "\\\\").replace("'", "\\'")
 
 
+# Characters a plain '...' literal can hold with the same meaning under every parser
+# setting: no quote or backslash (escapes, spark.sql.parser.escapedStringLiterals) and
+# no $ (variable substitution, spark.sql.variable.substitute).
+_PLAIN_LITERAL = re.compile(r"[A-Za-z0-9 _.,:;/+\-=@#%&*()\[\]{}<>!?~^|]*")
+
+
 def _sql_literal(value: str) -> str:
     """A SQL string literal holding exactly ``value``.
 
-    The text is written as the hex of its UTF-8 bytes, cast to STRING: no quote,
-    backslash or comment in the value can end the literal, and the result does not
-    depend on spark.sql.parser.escapedStringLiterals.
+    A value made only of plain characters (letters, digits, space and common
+    punctuation, see _PLAIN_LITERAL) is written as ``'value'``, so the statement and
+    the predicate Delta records in the table history read as written. Any other value
+    is written as the hex of its UTF-8 bytes, cast to STRING: no quote, backslash,
+    ``$`` or control character in the value can end the literal or change its meaning,
+    whatever spark.sql.parser.escapedStringLiterals and spark.sql.variable.substitute
+    say.
     """
 
+    if _PLAIN_LITERAL.fullmatch(value):
+        return f"'{value}'"
     return f"CAST(X'{value.encode('utf-8').hex().upper()}' AS STRING)"
 
 

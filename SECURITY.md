@@ -53,8 +53,9 @@ system user can do, including:
   `[STAGING_LAYER]` `table_prefix`/`table_suffix` are placed into the SQL text handu-flow
   builds as identifiers. `optimize_command` `where` columns and `zorder_by` columns are
   quoted as identifiers (a backtick is doubled) and `where` values are written as string
-  literals from their bytes, so a quote, backslash, backtick or comment in them cannot
-  change the `OPTIMIZE` statement; validation accepts only single, bounded `where` values
+  literals (a value with a quote, backslash, `$` or other special character from its
+  bytes), so a quote, backslash, backtick or comment in them cannot change the
+  `OPTIMIZE` statement; validation accepts only single, bounded `where` values
   (no lists, mappings or YAML alias chains). Table properties handu-flow sets are
   escaped string literals. Treat a malicious name there like SQL injection by the
   author.

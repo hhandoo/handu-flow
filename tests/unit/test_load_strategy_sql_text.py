@@ -20,7 +20,7 @@ from handuflow.data_flow_manager.load_strategy.base import (
 
 @pytest.mark.parametrize(
     "value",
-    ["fr", "", "Cote d'Ivoire", "zz' OR '1'='1", "C:\\temp", "a -- b", "x */ y", "caf\u00e9"],
+    ["Cote d'Ivoire", "zz' OR '1'='1", "C:\\temp", "a\tb", "${x}", "caf\u00e9", "x\ny", "'"],
 )
 def test_sql_literal_is_hex_of_the_utf8_bytes(value: str) -> None:
     literal = _sql_literal(value)
@@ -28,6 +28,15 @@ def test_sql_literal_is_hex_of_the_utf8_bytes(value: str) -> None:
     inner = literal[len("CAST(X'") : -len("' AS STRING)")]
     assert all(ch in "0123456789ABCDEF" for ch in inner)
     assert bytes.fromhex(inner).decode("utf-8") == value
+
+
+@pytest.mark.parametrize(
+    "value", ["fr", "", "a", "2024-01-31", "EMEA-NEW", "a -- b", "x */ y", "a b/c.d"]
+)
+def test_sql_literal_of_a_plain_value_is_quoted_as_written(value: str) -> None:
+    """A plain value reads as written, in the statement and in the Delta history."""
+
+    assert _sql_literal(value) == f"'{value}'"
 
 
 @pytest.mark.parametrize(
