@@ -194,3 +194,36 @@ def test_status_of_a_missing_table(rig: LeaseRig) -> None:
     }
     with pytest.raises(ValueError):
         break_target_lease(rig.spark, rig.table(), " ")
+
+
+def test_a_heartbeat_that_fails_after_its_commit_landed_does_not_lose_the_lease(
+    rig: LeaseRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: the retry must not reuse the token of a heartbeat that committed."""
+    table = rig.table()
+    holder = lease(rig.spark, table, "holder")
+    holder.acquire()
+    assert holder.renew() is True
+
+    real_read_state = holder.read_state
+    calls = {"n": 0}
+
+    def read_state_failing_once():  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("transient failure after the heartbeat committed")
+        return real_read_state()
+
+    monkeypatch.setattr(holder, "read_state", read_state_failing_once)
+    before = len(lease_commits(rig.spark, table))
+    assert holder.renew() is False  # committed, then the read failed
+    assert len(lease_commits(rig.spark, table)) == before + 1
+    assert holder.heartbeat_failures == 1
+    assert not holder.lost
+
+    assert holder.renew() is True  # a fresh token: Delta does not skip it
+    assert holder.heartbeat_failures == 0
+    assert holder.held
+    assert not holder.lost
+    holder.check("append")
+    assert holder.release() is True

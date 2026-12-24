@@ -645,6 +645,10 @@ class _Validity:
     new_epoch: int | None = None
     heartbeat_failures: int = 0
     heartbeats: int = 0
+    # Every heartbeat attempt takes the next sequence, whether or not it succeeds:
+    # an attempt can commit and then fail (the history read after it), and its
+    # token must never be proposed again, or Delta would skip the retry.
+    heartbeat_seq: int = 0
 
 
 class TargetLease:
@@ -1208,7 +1212,8 @@ class TargetLease:
             if self.epoch is None or self.released or self._validity.lost:
                 return False
             epoch = self.epoch
-            beat = self._validity.heartbeats + 1
+            self._validity.heartbeat_seq += 1
+            beat = self._validity.heartbeat_seq
         sent = self._clock()
         try:
             version = commit_empty(
@@ -1239,7 +1244,7 @@ class TargetLease:
             return False
         with self._lock:
             self.commits += 1
-            self._validity.heartbeats = beat
+            self._validity.heartbeats += 1
             self._validity.heartbeat_failures = 0
         if state.epoch > epoch or (state.record is not None and state.record.op == OP_BREAK):
             self.mark_lost(f"another run holds epoch {state.epoch}", state.epoch)
