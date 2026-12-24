@@ -102,6 +102,11 @@ The full contract, with the conditions for each point, is in
 - **Configuration is trusted.** Feed files can contain SQL that reads anything your Spark
   session can read. Review them like code ([SECURITY.md](SECURITY.md)).
 - **No restore points.** They are [designed](docs/restore.md) but not implemented.
+- **Four known defects in rare cases.** The one to check first: an update between two text
+  values that are both invalid UTF-8 can be missed. The others concern the order of `MAP`
+  entries, dates in October 1582 with Spark's `LEGACY` time parser, and joins in
+  `custom_selection`
+  ([register](artifacts/enterprise-qa/DEFECT_REGISTER.md#open-defects)).
 
 It is a poor fit if you need streaming, a hosted service with a user interface, or
 ingestion from APIs and databases: handu-flow loads from tables Spark can already read.
@@ -154,6 +159,20 @@ Delta Lake decides which Spark versions it works with: delta-spark 4.5.0 needs P
 The title of each new [GitHub Release](https://github.com/hhandoo/handu-flow/releases)
 names the versions it was tested with, and a constraints file with all exact versions is
 attached.
+
+## Performance
+
+Measured on one PC (16 Spark threads, data in memory, one run each); a cluster or cloud
+storage will differ. "Next load" has 2 % changed rows.
+
+| Rows | First load | Next load | Nothing new |
+|---|---|---|---|
+| 1,000 | 15 to 18 s | 11 to 14 s | 3 to 7 s |
+| 1,000,000 | 16 to 17 s | 11 to 15 s | 3 to 4 s |
+| 10,000,000 | 23 to 29 s | 12 to 20 s | 3 to 4 s |
+
+The ranges cover the four load types. A fixed cost of some seconds per feed dominates small
+loads. Details: [performance report](artifacts/enterprise-qa/PERFORMANCE_REPORT.md).
 
 ## Installation
 

@@ -1,0 +1,25 @@
+env                                      recorded
+ruff check                               exit=0        0s  static/ruff_check.txt
+ruff format --check                      exit=0        0s  static/ruff_format.txt
+mypy                                     exit=0        0s  static/mypy.txt
+bandit                                   exit=0        1s  static/bandit.txt
+pip-audit                                exit=0        1s  static/pip_audit.txt
+warm Spark/Delta jar cache               exit=0        6s  env/warm_jar_cache.txt
+build wheel+sdist                        exit=0        4s  packaging/build.txt
+twine check                              exit=0        0s  packaging/twine.txt
+pytest packaging                         exit=0        4s  packaging/pytest.txt
+pytest existing (unit+integration)       exit=0      631s  functional/existing.txt
+pytest QA (tests/qa)                     exit=0     1788s  functional/qa.txt
+install wheel (clean venv)               exit=0       61s  install/wheel.txt
+install sdist (clean venv)               exit=0       66s  install/sdist.txt
+scale                                    SKIPPED (HF_SKIP)
+bench                                    SKIPPED (HF_SKIP)
+
+pytest result lines:
+  functional/coverage_all.txt  
+  functional/coverage_combine.txt 
+  functional/coverage_existing.txt 
+  functional/existing.txt      ================ 1283 passed, 12 warnings in 610.96s (0:10:10) =================
+  functional/qa.txt            ===== 809 passed, 2 skipped, 8 xfailed, 49 warnings in 1728.63s (0:28:48) ======
+  packaging/pytest.txt         ======================== 26 passed, 1 skipped in 3.19s =========================
+  coverage (all suites): TOTAL                                                                           6582    322   1684    161    94%

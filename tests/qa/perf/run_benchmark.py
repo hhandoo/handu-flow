@@ -73,6 +73,7 @@ def main() -> int:
     results_file = out / "benchmark_results.jsonl"
     env_info = environment(args)
     (out / "benchmark_environment.json").write_text(json.dumps(env_info, indent=2))
+    failed: list[str] = []
     for rows in args.rows:
         for load_type in args.load_types:
             work = Path(tempfile.mkdtemp(prefix=f"hfbench_{load_type}_{rows}_"))
@@ -114,8 +115,25 @@ def main() -> int:
             with open(results_file, "a") as handle:
                 handle.write(json.dumps(record) + "\n")
             print(json.dumps(summary_line(record)), flush=True)
+            if not passed(record):
+                failed.append(f"{load_type} {rows}")
             shutil.rmtree(work, ignore_errors=True)
-    return 0
+    if failed:
+        print(f"FAILED (a run or its data check): {', '.join(failed)}", flush=True)
+    return 1 if failed else 0
+
+
+def passed(record: dict[str, Any]) -> bool:
+    """All three runs succeeded and both data checks found no difference."""
+
+    runs = record.get("runs", [])
+    checks = [run["oracle"]["ok"] for run in runs if "oracle" in run]
+    return (
+        record.get("exit_code") == 0
+        and len(runs) == 3
+        and all(run.get("success") for run in runs)
+        and checks == [True, True]
+    )
 
 
 def summary_line(record: dict[str, Any]) -> dict[str, Any]:
@@ -485,8 +503,9 @@ def oracle(
             f"SELECT {cols} FROM ({generator_sql(rows, rows + inserts, 'v2')})"
         )
     actual_sql = f"SELECT {cols} FROM {target}"
-    missing = spark.sql(f"{expected_sql} EXCEPT ALL {actual_sql}").count()
-    extra = spark.sql(f"{actual_sql} EXCEPT ALL {expected_sql}").count()
+    # Brackets: UNION ALL and EXCEPT ALL have the same precedence, read left to right.
+    missing = spark.sql(f"({expected_sql}) EXCEPT ALL ({actual_sql})").count()
+    extra = spark.sql(f"({actual_sql}) EXCEPT ALL ({expected_sql})").count()
     return {
         "missing": missing,
         "unexpected": extra,
