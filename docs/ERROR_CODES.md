@@ -106,7 +106,7 @@ Raised as `ValidationError`.
 | `HF-VALIDATION-042` | `FEED_SPECS_COLUMN_LIST_INVALID` | Feed specification column list must be a non-empty list of non-blank strings. |
 | `HF-VALIDATION-043` | `FEED_SPECS_OPTIMIZE_COMMAND_INVALID` | feed_specs.optimize_command must be a mapping. |
 | `HF-VALIDATION-044` | `FEED_SPECS_OPTIMIZE_ENABLED_INVALID` | feed_specs.optimize_command.enabled must be a boolean. |
-| `HF-VALIDATION-045` | `FEED_SPECS_OPTIMIZE_WHERE_INVALID` | feed_specs.optimize_command.where must be a non-empty mapping of column names to values. |
+| `HF-VALIDATION-045` | `FEED_SPECS_OPTIMIZE_WHERE_INVALID` | feed_specs.optimize_command.where must be a non-empty mapping of column names to values; each value is one text, number, boolean or date of at most 1024 characters (not a list, mapping or null). |
 | `HF-VALIDATION-046` | `FEED_SPECS_ZORDER_BY_INVALID` | feed_specs.optimize_command.zorder_by must be a non-empty list of column names. |
 | `HF-VALIDATION-047` | `FEED_SPECS_CUSTOM_SELECTION_INVALID` | feed_specs.custom_selection must be a mapping. |
 | `HF-VALIDATION-048` | `FEED_SPECS_CUSTOM_SELECTION_ENABLED_INVALID` | feed_specs.custom_selection.enabled must be a boolean. |
@@ -248,3 +248,6 @@ Raised as `DataFlowError`.
 | `HF-LOAD-024` | `TARGET_LEASE_LOST` | This run lost its lease on the target table (it expired, another run took it over, or an operator broke it). No data commit of this run landed after the loss; the target's recorded progress may be lower than its data, and the next run re-applies that range safely. Run the load again. |
 | `HF-LOAD-025` | `TARGET_LEASE_UNSUPPORTED` | The target table cannot hold a handu-flow lease: it sets delta.setTransactionRetentionDuration (Delta would forget the lease), or a lease commit cannot be written to it. Nothing was written. Unset the property or fix the table's permissions, or set [LOAD_LEASE] enabled = false. |
 | `HF-LOAD-026` | `SOURCE_CHANGED_SINCE_CHECKS` | The source changed after this run pinned the version its PRE_LOAD checks checked: the source table was replaced (its Delta table id changed), or feed_specs.custom_selection would read or read a different source version than the pinned one. Nothing was written. Run the load again. |
+| `HF-LOAD-027` | `PARTITIONING_FAILED` | Applying feed_specs.partition_columns to the target table failed (for example a partition column the target does not have). The load's data and progress were already committed; fix partition_columns, and the next run that loads a source change partitions the target. |
+| `HF-LOAD-028` | `CUSTOM_SELECTION_NOT_A_QUERY` | The custom selection SQL file holds a statement, not a read-only query: it must hold exactly one query (SELECT, WITH, VALUES, TABLE or FROM ... SELECT). Statements such as INSERT, DELETE, DROP, CREATE or SET are refused before anything runs. |
+| `HF-LOAD-029` | `LOAD_TIME_NOT_AFTER_TARGET` | The load time (the driver's clock, UTC) is not later than the newest validity time already in the SCD_TYPE_2 target, so the new versions would break the target's history. Nothing was written. Check the driver's clock and run the load again. |

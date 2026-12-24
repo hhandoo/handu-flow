@@ -42,7 +42,25 @@ Every load type, every run, follows the same steps in this order:
 7. **Record progress.** Set the target properties `handuflow.sourceVersion = V` and
    `handuflow.loadType`.
 8. **Maintain.** Apply `partition_columns`, run `optimize_command` when enabled, and run
-   vacuum with `feed_meta.vacuum_hours`.
+   vacuum with `feed_meta.vacuum_hours`. The load records `vacuum_hours` as the target's
+   `delta.deletedFileRetentionDuration` together with its progress (Delta 4.5 ignores
+   `VACUUM ... RETAIN n HOURS` and uses that property), so VACUUM keeps exactly
+   `vacuum_hours` of history. Delta requires `delta.logRetentionDuration` to be at least
+   as long, so a `vacuum_hours` above the target's log retention (30 days by default)
+   raises `delta.logRetentionDuration` to `vacuum_hours` in the same commit; a longer log
+   retention is kept. A failure of this step is raised as `PARTITIONING_FAILED`,
+   `OPTIMIZE_FAILED` or `VACUUM_FAILED`; the data and progress are already committed.
+   Two limits of partitioning (Delta's, not handu-flow's) apply:
+   - A `STRING` partition value `''` is stored by Delta as the null partition, so it
+     reads back as `NULL`, and the stored `__x_row_hash` (computed on `''`) no longer
+     matches the row. Do not partition on a column that can hold `''`, or map `''` to
+     another value in the source first.
+   - Changing `partition_columns` of an existing target rewrites the whole table. A
+     consumer that reads the target's change feed (an `APPEND_LOAD`, `INCREMENTAL_CDC`
+     or `SCD_TYPE_2` feed whose source is this target) cannot read across that rewrite
+     and fails with `CHANGE_FEED_UNAVAILABLE`; see "Recovering from
+     CHANGE_FEED_UNAVAILABLE". Choose the partition columns of a chained target when it
+     is created.
 9. **Report.** Return a `LoadResult` with the rows read, inserted, updated, deleted and
    written.
 
@@ -155,6 +173,26 @@ the business columns in **sorted column-name order**, serialized with `to_json`.
 
 - Reordering source columns never looks like a change.
 - A newly added column that is null does not change existing hashes.
+- The hash does not depend on session settings: `to_json` runs with the time zone UTC,
+  microsecond timestamps and `ignoreNullFields = true` passed explicitly, and `DATE` and
+  `TIMESTAMP` values are written as the default formatter writes them
+  (`yyyy-MM-dd`, `yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'` in UTC), from the proleptic Gregorian
+  calendar, whatever `spark.sql.legacy.timeParserPolicy` says.
+- Values whose `to_json` text would not identify them are written so that it does,
+  without changing the text, and so the hash, of any other value: a `STRING` that is not
+  valid UTF-8 is written as its repaired text followed by U+FFFD and the hex of its
+  bytes (to_json alone writes every invalid byte as U+FFFD, so different values
+  collided), and a `MAP` whose keys are `BINARY`, `ARRAY` or `STRUCT` is written as the
+  array of its entries sorted by key (to_json alone wrote such a key as a JVM object
+  identity, different on every read).
+- A `MAP` with other keys is written in the order Spark stores its entries, so the same
+  entries stored in another order give another hash.
+
+Delta's change feed itself returns some values differently from the table: in Delta
+4.5 a `STRING` that is not valid UTF-8 comes back with U+FFFD, and a `DATE` from
+1582-10-05 to 1582-10-14 comes back as 1582-10-15. The incremental load types read
+changes from the change feed, so the target stores those values as the change feed
+returns them.
 
 Staging rows for `INCREMENTAL_CDC` and `SCD_TYPE_2` also carry `__x_change`
 (`upsert` or `delete`). It is never written to the target.
@@ -169,7 +207,10 @@ Staging rows for `INCREMENTAL_CDC` and `SCD_TYPE_2` also carry `__x_change`
 | `__x_is_deleted` | `true` on the version that was closed because the key was deleted |
 
 The load time is captured once per load, so every row a load writes has the same
-timestamp.
+timestamp. An `SCD_TYPE_2` load whose load time (the driver's clock) is not later than
+every `__x_valid_from` and `__x_valid_to` already in the target fails with
+`LOAD_TIME_NOT_AFTER_TARGET` before the target is written, so a driver clock that is
+behind never closes a version before it started.
 
 ## When the change feed cannot be trusted
 
@@ -236,6 +277,16 @@ most one change per key:
 
 The target is overwritten with the staging rows in one commit, schema included. Added
 source columns appear, dropped ones disappear and type changes apply.
+
+With `custom_selection`, the SQL file's query replaces the source read. Spark resolves
+each table the query names when the query runs, so the query reads the latest snapshot
+of each of them, not the source at `V`: a source commit that lands while the load runs
+can be loaded under the version `V` (for a feed with `PRE_LOAD` checks the run
+snapshot guard refuses that case with `SOURCE_CHANGED_SINCE_CHECKS`, see "The run
+snapshot and its limits"). Change detection only follows the declared source:
+when only another table the query reads changes, the next run is `UNCHANGED` and the
+target follows that change at the next commit of the source. Point `source` at the
+table that changes, or make sure the source gets a commit when the other tables change.
 
 ### APPEND_LOAD
 
@@ -342,7 +393,11 @@ become a single new version.
     them.
 
 `feed_specs.enforce_schema`, when set, selects and casts the change set to its fields
-before staging. It works the same way for every load type.
+before staging. It works the same way for every load type. A non-null value that its
+type cannot hold (`'x'` or `3000000000` as an `integer`, `99999999999.99` as
+`decimal(10,2)`) fails the load with `ENFORCE_SCHEMA_MISMATCH` before the target is
+written, whatever `spark.sql.ansi.enabled` says; it is never loaded as `NULL` or as a
+wrapped number.
 
 ## Re-runs
 
@@ -591,6 +646,9 @@ as described above; otherwise only the later inserts are appended.
 | `TARGET_LEASE_LOST` (this run's lease expired, was taken over or broken; recoverable) | `HF-LOAD-024` |
 | `TARGET_LEASE_UNSUPPORTED` (the target cannot hold a lease) | `HF-LOAD-025` |
 | `SOURCE_CHANGED_SINCE_CHECKS` (the source changed after the `PRE_LOAD` checks pinned it; recoverable) | `HF-LOAD-026` |
+| `PARTITIONING_FAILED` (applying `partition_columns` in step 8 failed, after the data and progress commits) | `HF-LOAD-027` |
+| `CUSTOM_SELECTION_NOT_A_QUERY` (the custom selection SQL file is not one read-only query; nothing ran) | `HF-LOAD-028` |
+| `LOAD_TIME_NOT_AFTER_TARGET` (`SCD_TYPE_2`: the driver's clock is not later than the target's newest validity time; recoverable) | `HF-LOAD-029` |
 
 The validation errors are `LOAD_TYPE_REQUIRES_DELTA` (`HF-VALIDATION-103`),
 `LOAD_TYPE_CUSTOM_SELECTION_UNSUPPORTED` (`HF-VALIDATION-104`) and

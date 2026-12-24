@@ -56,7 +56,7 @@ def _assert_untouched(
 def test_c29_ignore_null_fields_false_does_not_change_hashes(
     world: World, set_conf: SetConf, load_type: str
 ) -> None:
-    """QA-DEFECT C29 (ignoreNullFields). Docs quoted in the module docstring: the hash leaves
+    """Regression for QA defect C29 (fixed) (ignoreNullFields). Docs quoted in the module docstring: the hash leaves
     null fields out, and an upsert with the same hash does nothing.
 
     Load 1 runs with Spark's default (spark.sql.jsonGenerator.ignoreNullFields=true). The

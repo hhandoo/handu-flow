@@ -64,6 +64,47 @@ starting a release, rename `Unreleased` to the version and date.
 
 ### Fixed
 
+- `__x_row_hash` no longer depends on session settings: `ignoreNullFields` is passed to
+  `to_json` explicitly, and `DATE`/`TIMESTAMP` values are formatted from their calendar
+  fields, so `spark.sql.jsonGenerator.ignoreNullFields` and
+  `spark.sql.legacy.timeParserPolicy=LEGACY` no longer create spurious updates and SCD2
+  versions or hide date updates. The stored hash of every existing row is unchanged
+  (pinned by `tests/integration/data_flow_manager/row_hash`), except for rows the hash
+  could not identify before (below). (QA C29, NEW-adversarial-3)
+- A `MAP` with `BINARY`, `ARRAY` or `STRUCT` keys hashes by value (its entries sorted by
+  key); before, every read gave a new hash and every load a new SCD2 version. Strings
+  that are not valid UTF-8 hash by their bytes, so an update between two such values is
+  no longer lost in the hash comparison. Rows holding such values get a new hash once.
+  (QA NEW-adversarial-1, NEW-adversarial-2)
+- `feed_specs.enforce_schema`: a value its type cannot hold fails the load with
+  `ENFORCE_SCHEMA_MISMATCH` (`HF-LOAD-005`) before the target is written, with ANSI mode
+  on or off; before, it was loaded as `NULL` or as a wrapped number, or failed with a raw
+  Spark error. (QA C50)
+- `feed_meta.vacuum_hours` is applied: loads record it as the target's
+  `delta.deletedFileRetentionDuration`, which Delta 4.5's `VACUUM` uses instead of
+  `RETAIN n HOURS`; before, VACUUM kept only Delta's default 7 days. Delta requires
+  `delta.logRetentionDuration` to be at least as long, so a `vacuum_hours` above the
+  target's log retention (30 days by default) also raises `delta.logRetentionDuration`
+  to `vacuum_hours` in the same commit; a longer log retention is never shortened.
+  (QA NEW-full-1)
+- `custom_selection` runs only a single read-only query; a statement is refused before it
+  runs with the new `CUSTOM_SELECTION_NOT_A_QUERY` (`HF-LOAD-028`) and no longer
+  changes tables or overwrites a `FULL_LOAD` target with its result. (QA C16, the
+  `custom_selection` part)
+- `optimize_command`: `where` columns and `zorder_by` columns are quoted identifiers and
+  `where` values exact string literals, so a quote, backslash or comment can neither
+  break the load nor widen the `OPTIMIZE` predicate; validation rejects `where` values
+  that are not a single bounded scalar (YAML alias chains). (QA C47, C62, C10 for the
+  `OPTIMIZE` and table-property SQL)
+- A failure while applying `partition_columns` is raised as the new `PARTITIONING_FAILED`
+  (`HF-LOAD-027`) with the feed and target, not as a raw Spark error. (QA NEW-failure-2)
+- `FULL_LOAD` with a `target.format` other than `delta` records its progress (the target
+  is always written as Delta), so an unchanged re-run writes nothing; the format is
+  logged as a warning. (QA C39)
+- `SCD_TYPE_2`: a load whose load time is not later than the target's newest validity
+  time fails with the new recoverable `LOAD_TIME_NOT_AFTER_TARGET` (`HF-LOAD-029`) before
+  the target is written, instead of writing versions that end before they start.
+  (QA C34)
 - `APPEND_LOAD`, `INCREMENTAL_CDC`, `SCD_TYPE_2`: only change data that really does not
   exist (vacuumed, not recorded, not readable across a schema change) is reported as
   `CHANGE_FEED_UNAVAILABLE` (`HF-LOAD-012`). Any other failure while reading the change
@@ -263,6 +304,14 @@ starting a release, rename `Unreleased` to the version and date.
   `<tmp>/handuflow`. It uses a private per-process directory made by `tempfile.mkdtemp`
   (mode 0700, current user) and raises the new error `HF-STORAGE-011` if that directory
   is not private any more (QA defect C60).
+
+### Documentation
+
+- docs/load-types.md states the limits that remain: a `custom_selection` query reads
+  the latest snapshot of every table it names, and `FULL_LOAD` only follows the declared
+  source (QA C40); an empty `STRING` partition value is stored as `NULL` (QA
+  NEW-adversarial-7); changing `partition_columns` of a target whose change feed another
+  feed reads breaks that feed (QA C48).
 
 ## [1.0.1] - 2026-12-22
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import logging
 import re
 from collections.abc import Callable
@@ -45,6 +46,12 @@ VALID_SCHEMA_TYPES: frozenset[str] = frozenset(
         # plain type strings, they need a nested JSON type definition.
     }
 )
+
+# The YAML scalars an optimize_command.where value may be (bool is an int).
+WHERE_VALUE_TYPES: tuple[type, ...] = (str, int, float, datetime.date)
+
+# The longest optimize_command.where value, in characters.
+MAX_WHERE_VALUE_LENGTH = 1024
 
 DECIMAL_TYPE_PATTERN = re.compile(
     r"^decimal\((\d+),(\d+)\)$",
@@ -276,10 +283,28 @@ class EnforceFeedSpecs(FeedConfigurationValidation):
 
         where = cast(dict[str, object], value)
 
-        for column_name in where:
+        for column_name, column_value in where.items():
             if not isinstance(column_name, str) or not column_name.strip():
                 logger.warning(
                     "feed_specs.optimize_command.where contains an invalid column: %s",
+                    yml_file.uri,
+                )
+
+                self._raise_validation_error(
+                    ValidationErrors.FEED_SPECS_OPTIMIZE_WHERE_INVALID,
+                )
+
+            # A value is one partition value: a scalar of bounded length. A list or
+            # mapping (for example a YAML alias chain, which str() would expand to
+            # megabytes) or a null is not a value.
+            if not isinstance(column_value, WHERE_VALUE_TYPES) or (
+                len(str(column_value)) > MAX_WHERE_VALUE_LENGTH
+            ):
+                logger.warning(
+                    "feed_specs.optimize_command.where value of %r must be a single value "
+                    "(text, number, boolean or date) of at most %d characters: %s",
+                    column_name,
+                    MAX_WHERE_VALUE_LENGTH,
                     yml_file.uri,
                 )
 

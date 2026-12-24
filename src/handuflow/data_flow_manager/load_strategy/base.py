@@ -8,9 +8,11 @@ the metadata columns, the staging table, recording progress, maintenance
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -19,11 +21,22 @@ from delta.tables import DeltaTable
 from pyspark.errors import AnalysisException
 from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql.types import StructType
+from pyspark.sql.types import (
+    ArrayType,
+    BinaryType,
+    CharType,
+    DataType,
+    DateType,
+    MapType,
+    StringType,
+    StructType,
+    TimestampType,
+    VarcharType,
+)
 
 from ...dataclasses.address import Address
 from ...platform.configurator import ConfigurationContext
-from ...platform.exceptions import DataFlowError, LoadErrors
+from ...platform.exceptions import DataFlowError, HanduflowError, LoadErrors
 from ...platform.storage.path import StoragePath
 from ...platform.storage.providers.local import LocalStorageProvider
 from ..dataclass.enforce_schema import EnforceSchema
@@ -46,6 +59,14 @@ _NOT_FOUND_CONDITIONS = ("TABLE_OR_VIEW_NOT_FOUND", "SCHEMA_NOT_FOUND")
 LOAD_TYPE_PROPERTY = "handuflow.loadType"
 SOURCE_VERSION_PROPERTY = "handuflow.sourceVersion"
 SOURCE_TABLE_ID_PROPERTY = "handuflow.sourceTableId"
+# The Delta property VACUUM's retention comes from (see _enforce_vacuum_on_table).
+DELETED_FILE_RETENTION_PROPERTY = "delta.deletedFileRetentionDuration"
+# Delta requires deletedFileRetentionDuration <= logRetentionDuration.
+LOG_RETENTION_PROPERTY = "delta.logRetentionDuration"
+# Delta's default delta.logRetentionDuration (30 days), used when a table does not set it.
+DEFAULT_LOG_RETENTION_HOURS = 720
+# Session defaults Delta applies to the properties of a table it creates.
+_DELTA_PROPERTY_DEFAULTS_PREFIX = "spark.databricks.delta.properties.defaults."
 
 # Metadata columns carried by staging rows and kept in the target.
 RUN_ID_COLUMN = "__x_run_id"
@@ -67,11 +88,16 @@ CHANGE_FEED_COLUMNS = ("_change_type", "_commit_version", "_commit_timestamp")
 
 # The row hash serializes timestamps with microseconds and in UTC, so the hash
 # neither misses a sub-millisecond change nor depends on the session time zone.
+# ignoreNullFields is pinned to Spark's default (true) so that the session
+# setting spark.sql.jsonGenerator.ignoreNullFields cannot change the hash.
 _HASH_JSON_OPTIONS = {
     "timeZone": "UTC",
     "timestampFormat": "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX",
     "timestampNTZFormat": "yyyy-MM-dd'T'HH:mm:ss.SSSSSS",
+    "ignoreNullFields": "true",
 }
+
+_MICROS_PER_DAY = 86_400_000_000
 
 # LoadResult.load_mode values.
 MODE_INITIAL = "INITIAL"
@@ -100,15 +126,169 @@ def is_reserved_column(name: str) -> bool:
     return lowered.startswith(RESERVED_PREFIX) or lowered in CHANGE_FEED_COLUMNS
 
 
-def row_hash(columns: list[str]) -> Column:
+def row_hash(columns: list[str], schema: StructType) -> Column:
     """SHA-256 of the business columns, in sorted column-name order, as JSON.
 
     Sorting makes the hash independent of the column order, and to_json leaves
     out null fields, so a newly added column that is null does not change it.
+
+    ``schema`` is the schema of the frame the columns come from. Values whose
+    to_json text would depend on session settings or on JVM object identity are
+    first rewritten (see ``_hash_value``) into values whose text does not; for
+    every other value the text, and therefore the hash, is what to_json writes
+    with Spark's default settings.
     """
 
-    ordered = sorted(columns)
-    return F.sha2(F.to_json(F.struct(*[col(name) for name in ordered]), _HASH_JSON_OPTIONS), 256)
+    by_name = {field.name: field.dataType for field in schema.fields}
+    lowered = {field.name.lower(): field.dataType for field in schema.fields}
+    values: list[Column] = []
+    for name in sorted(columns):
+        data_type = by_name.get(name, lowered.get(name.lower()))
+        value = col(name)
+        canonical = None if data_type is None else _hash_value(value, data_type)
+        values.append(value if canonical is None else canonical.alias(name))
+    return F.sha2(F.to_json(F.struct(*values), _HASH_JSON_OPTIONS), 256)
+
+
+def _hash_value(value: Column, data_type: DataType) -> Column | None:
+    """A rewrite of ``value`` whose to_json text is a function of the value alone.
+
+    Returns None when to_json already writes ``value`` deterministically and
+    independently of the session, so the expression (and the hash) is unchanged.
+    The rewrites keep the text to_json writes with Spark's default settings for
+    every valid value, so existing hashes do not change:
+
+    * DATE and TIMESTAMP become the text the default (CORRECTED) formatter
+      writes, built from the proleptic Gregorian calendar fields, so
+      spark.sql.legacy.timeParserPolicy=LEGACY cannot change it.
+    * A STRING that is not valid UTF-8 (to_json would replace every invalid
+      byte with U+FFFD, so different byte strings would collide) becomes its
+      repaired text followed by U+FFFD and the hex of its bytes. Valid strings
+      are unchanged.
+    * A MAP whose keys are BINARY, ARRAY or STRUCT (to_json would write the
+      JVM object's identity, which differs on every read) becomes the array of
+      its entries, sorted by key. Other maps keep their shape; their keys and
+      values are rewritten as above where needed.
+    """
+
+    if isinstance(data_type, (StringType, CharType, VarcharType)):
+        return F.when(F.is_valid_utf8(value), value).otherwise(
+            F.concat(F.make_valid_utf8(value), F.lit("\ufffd"), F.hex(value.cast("binary")))
+        )
+    # format_string writes a null argument as "null": keep null values null.
+    if isinstance(data_type, DateType):
+        return F.when(value.isNotNull(), _date_text(value))
+    if isinstance(data_type, TimestampType):
+        return F.when(value.isNotNull(), _timestamp_text(value))
+    if isinstance(data_type, ArrayType):
+        element_type = data_type.elementType
+        if not _needs_rewrite(element_type):
+            return None
+        return F.transform(value, lambda item: _rewritten(item, element_type))
+    if isinstance(data_type, StructType):
+        if not _needs_rewrite(data_type):
+            return None
+        fields = [
+            _rewritten(value.getField(field.name), field.dataType).alias(field.name)
+            for field in data_type.fields
+        ]
+        return F.when(value.isNotNull(), F.struct(*fields))
+    if isinstance(data_type, MapType):
+        key_type, value_type = data_type.keyType, data_type.valueType
+        if isinstance(key_type, (BinaryType, ArrayType, StructType)):
+            entries = F.array_sort(
+                F.map_entries(value),
+                lambda left, right: (
+                    F.when(left["key"] < right["key"], F.lit(-1))
+                    .when(left["key"] > right["key"], F.lit(1))
+                    .otherwise(F.lit(0))
+                ),
+            )
+            return F.transform(
+                entries,
+                lambda entry: F.struct(
+                    _rewritten(entry["key"], key_type).alias("key"),
+                    _rewritten(entry["value"], value_type).alias("value"),
+                ),
+            )
+        if not _needs_rewrite(data_type):
+            return None
+        rewritten = value
+        if _needs_rewrite(key_type):
+            rewritten = F.transform_keys(rewritten, lambda key, _: _rewritten(key, key_type))
+        if _needs_rewrite(value_type):
+            rewritten = F.transform_values(rewritten, lambda _, item: _rewritten(item, value_type))
+        return rewritten
+    return None
+
+
+def _needs_rewrite(data_type: DataType) -> bool:
+    """Whether ``_hash_value`` rewrites values of this type (a function of the type only).
+
+    Map keys of other atomic types (numbers, DATE, TIMESTAMP, ...) are written by
+    to_json from their internal value, which is deterministic, so they are kept.
+    """
+
+    if isinstance(data_type, (StringType, CharType, VarcharType, DateType, TimestampType)):
+        return True
+    if isinstance(data_type, ArrayType):
+        return _needs_rewrite(data_type.elementType)
+    if isinstance(data_type, StructType):
+        return any(_needs_rewrite(field.dataType) for field in data_type.fields)
+    if isinstance(data_type, MapType):
+        key_type = data_type.keyType
+        if isinstance(key_type, (BinaryType, ArrayType, StructType)):
+            return True
+        return isinstance(key_type, (StringType, CharType, VarcharType)) or _needs_rewrite(
+            data_type.valueType
+        )
+    return False
+
+
+def _rewritten(value: Column, data_type: DataType) -> Column:
+    canonical = _hash_value(value, data_type)
+    return value if canonical is None else canonical
+
+
+def _year_text(year: Column) -> Column:
+    """A year as the default formatter writes it: 0000-9999, +10000, -0001."""
+
+    return (
+        F.when(year > 9999, F.concat(F.lit("+"), F.format_string("%d", year)))
+        .when(year < 0, F.concat(F.lit("-"), F.format_string("%04d", -year)))
+        .otherwise(F.format_string("%04d", year))
+    )
+
+
+def _date_text(value: Column) -> Column:
+    """yyyy-MM-dd of a DATE, from its proleptic Gregorian fields."""
+
+    return F.concat(
+        _year_text(F.year(value)),
+        F.format_string("-%02d-%02d", F.month(value), F.dayofmonth(value)),
+    )
+
+
+def _timestamp_text(value: Column) -> Column:
+    """yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z' of a TIMESTAMP in UTC, from its epoch microseconds."""
+
+    micros = F.unix_micros(value)
+    day_length = F.lit(_MICROS_PER_DAY)
+    of_day = F.pmod(micros, day_length)
+    # Floor division without overflow or floating point: div truncates towards zero.
+    days = F.call_function("div", micros, day_length) - F.when(
+        (micros < 0) & (of_day != 0), F.lit(1)
+    ).otherwise(F.lit(0))
+    return F.concat(
+        _date_text(F.date_from_unix_date(days.cast("int"))),
+        F.format_string(
+            "T%02d:%02d:%02d.%06dZ",
+            F.call_function("div", of_day, F.lit(3_600_000_000)),
+            F.pmod(F.call_function("div", of_day, F.lit(60_000_000)), F.lit(60)),
+            F.pmod(F.call_function("div", of_day, F.lit(1_000_000)), F.lit(60)),
+            F.pmod(of_day, F.lit(1_000_000)),
+        ),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,9 +342,42 @@ class LoadStrategy(ABC):
             configuration_context, load_manifest.target_address.table_identifier
         )
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Make every strategy's execute() report enforce_schema value failures.
+
+        A value that enforce_schema cannot cast fails the first Spark job that reads
+        it (see ``_apply_enforce_schema``), wherever in the load sequence that job
+        is. The wrapper turns such a failure into ENFORCE_SCHEMA_MISMATCH.
+        """
+
+        super().__init_subclass__(**kwargs)
+        execute = cls.__dict__.get("execute")
+        if execute is not None and not getattr(execute, "_hf_reports_enforce_schema", False):
+            setattr(cls, "execute", _reporting_enforce_schema(execute))  # noqa: B010
+
     @abstractmethod
     def execute(self) -> LoadResult:
         raise NotImplementedError
+
+    def _enforce_schema_error(self, error: Exception) -> DataFlowError | None:
+        """ENFORCE_SCHEMA_MISMATCH for a failure caused by an enforce_schema value check."""
+
+        if (
+            isinstance(error, HanduflowError)
+            and error.code == LoadErrors.ENFORCE_SCHEMA_MISMATCH.code
+        ):
+            return None
+        text = _error_chain_text(error)
+        if _ENFORCE_SCHEMA_VALUE_MARKER not in text:
+            return None
+        columns = sorted(set(_ENFORCE_SCHEMA_VALUE_PATTERN.findall(text)))
+        return DataFlowError(
+            LoadErrors.ENFORCE_SCHEMA_MISMATCH,
+            cause=error,
+            feed=self.feed_id,
+            reason="a source value cannot be cast to its enforce_schema type",
+            columns=columns,
+        )
 
     # ------------------------------------------------------------ identity
 
@@ -229,7 +442,7 @@ class LoadStrategy(ABC):
             return None
 
         properties_df = self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
-            f"SHOW TBLPROPERTIES {table.table_identifier} ('{key}')"
+            f"SHOW TBLPROPERTIES {table.table_identifier} ('{_sql_string(key)}')"
         )
 
         row = properties_df.first()
@@ -367,8 +580,34 @@ class LoadStrategy(ABC):
                 sql_file=path.uri,
             ) from error
 
+        body = _strip_statement_end(query)
+        if _starts_like_a_statement(body):
+            raise DataFlowError(
+                LoadErrors.CUSTOM_SELECTION_NOT_A_QUERY,
+                feed=feed,
+                sql_file=path.uri,
+                starts_with=_first_word(body).upper(),
+            )
+        # spark.sql() runs a statement (INSERT, DROP, CREATE VIEW, ...) as soon as
+        # it is called. Parsed as a subquery, the text can only be one query: any
+        # statement, or a second statement after a semicolon, is a parse error
+        # (CUSTOM_SELECTION_QUERY_FAILED) and nothing runs. A query only builds a
+        # lazy plan here. The check above only names the common statements early.
         try:
-            return self.spark_session.sql(query)  # pyright: ignore[reportUnknownMemberType]
+            try:
+                return self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
+                    f"SELECT * FROM (\n{body}\n) AS {_CUSTOM_SELECTION_ALIAS}"
+                )
+            except Exception:
+                # 'SELECT ...; -- note' ends with a comment after its semicolon. Text
+                # after the last ';' could also be inside a string literal, so the
+                # text without it is only tried when the text as written fails.
+                shorter = _strip_comments_after_statement_end(body)
+                if shorter is None:
+                    raise
+                return self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
+                    f"SELECT * FROM (\n{shorter}\n) AS {_CUSTOM_SELECTION_ALIAS}"
+                )
         except Exception as error:
             raise DataFlowError(
                 LoadErrors.CUSTOM_SELECTION_QUERY_FAILED,
@@ -386,11 +625,16 @@ class LoadStrategy(ABC):
         """Select the schema's fields, in its order, cast to the schema's types.
 
         Columns named in ``keep`` (such as the change feed columns) follow unchanged.
+        A value that cannot be cast to its type ('x' or 3000000000 as an integer,
+        99999999999.99 as decimal(10,2)) is never loaded as NULL or as a wrapped
+        number, whatever spark.sql.ansi.enabled says: the Spark job that first reads
+        it fails, and execute() reports ENFORCE_SCHEMA_MISMATCH.
         """
 
         struct = StructType.fromJson(self._to_spark_schema_json(schema))
         columns = [
-            col(field.name).cast(field.dataType).alias(field.name) for field in struct.fields
+            self._enforced_value(source_df, field.name, field.dataType).alias(field.name)
+            for field in struct.fields
         ]
         try:
             return source_df.select(*columns, *[col(name) for name in keep])
@@ -402,6 +646,29 @@ class LoadStrategy(ABC):
                 expected=[field.name for field in struct.fields],
                 found=source_df.columns,
             ) from error
+
+    def _enforced_value(self, source_df: DataFrame, name: str, data_type: DataType) -> Column:
+        """The column cast to ``data_type``; a non-null value the cast turns into NULL fails.
+
+        try_cast gives NULL instead of an error or a wrapped number for a value the
+        type cannot hold. A cast that try_cast does not allow at all (only allowed
+        with spark.sql.ansi.enabled=false) keeps the plain cast; it too fails when a
+        non-null value becomes NULL.
+        """
+
+        source = col(name)
+        cast_value = source.try_cast(data_type)
+        try:
+            source_df.select(cast_value).schema  # noqa: B018 - analysis only, no job
+        except AnalysisException:
+            cast_value = source.cast(data_type)
+        message = (
+            f"{_ENFORCE_SCHEMA_VALUE_MARKER} column {name!r}: a value cannot be cast to "
+            f"{data_type.simpleString()}"
+        )
+        return F.when(
+            source.isNotNull() & cast_value.isNull(), F.raise_error(F.lit(message))
+        ).otherwise(cast_value)
 
     def _check_reserved_columns(self, columns: list[str]) -> None:
         """Raise RESERVED_COLUMN when a source column uses a reserved name."""
@@ -485,7 +752,7 @@ class LoadStrategy(ABC):
         return frame.select(
             *[col(name) for name in business_columns],
             F.lit(self.configuration_context.run_id).cast("string").alias(RUN_ID_COLUMN),
-            row_hash(business_columns).alias(ROW_HASH_COLUMN),
+            row_hash(business_columns, frame.schema).alias(ROW_HASH_COLUMN),
             F.lit(self.LOAD_TYPE).alias(LOAD_TYPE_COLUMN),
             F.lit(load_time).cast("timestamp").alias(INGESTION_DATE_COLUMN),
             source_version.cast("bigint").alias(SOURCE_VERSION_COLUMN),
@@ -546,9 +813,26 @@ class LoadStrategy(ABC):
         table_identifier = table_address.table_identifier
         self._fence.check_unfenced("vacuum")
         try:
+            # Delta 4.5 ignores RETAIN n HOURS for n != 0 by default
+            # (spark.databricks.delta.vacuum.retentionWindowIgnore.enabled) and uses
+            # the table's delta.deletedFileRetentionDuration instead. The load records
+            # vacuum_hours there with its progress (vacuum_retention_properties); a
+            # table that does not hold it yet gets it here, so VACUUM keeps exactly
+            # vacuum_hours of history with any Delta version.
+            state = self._describe_table(table_address)
+            wanted = self.vacuum_retention_properties(state)
+            if state is not None and any(
+                state.properties.get(key) != value for key, value in wanted.items()
+            ):
+                # An ALTER on the target: _set_table_properties checks the run's
+                # lease right before it, like the progress ALTER (C30).
+                self._set_table_properties(table_address, wanted)
             self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
-                sqlQuery=f"VACUUM {table_identifier} RETAIN {vacuum_hours} HOURS"
+                sqlQuery=f"VACUUM {table_identifier} RETAIN {int(vacuum_hours)} HOURS"
             )
+        except HanduflowError:
+            # A lost lease (HF-LOAD-024) keeps its code; it is not a VACUUM failure.
+            raise
         except Exception as error:
             raise DataFlowError(
                 LoadErrors.VACUUM_FAILED,
@@ -557,6 +841,54 @@ class LoadStrategy(ABC):
                 target=table_identifier,
                 vacuum_hours=vacuum_hours,
             ) from error
+
+    def vacuum_retention_properties(self, state: TableState | None = None) -> dict[str, str]:
+        """The Delta table properties that make VACUUM keep feed_meta.vacuum_hours of history.
+
+        Strategies record them on the target together with their progress properties
+        (in the same commit), so they cost no extra commit. Delta refuses a
+        delta.deletedFileRetentionDuration longer than delta.logRetentionDuration
+        (30 days unless the table sets it), so when vacuum_hours is longer than the
+        target's log retention, delta.logRetentionDuration is raised to vacuum_hours
+        in the same commit. A longer log retention is never shortened; it is restated
+        in the same commit, because Delta 4.5 checks the pair only within one command.
+
+        ``state`` is the target's DESCRIBE DETAIL; without it the target is described
+        here (None when it does not exist yet).
+        """
+
+        hours = int(self.load_manifest.feed_meta.vacuum_hours)
+        properties = {DELETED_FILE_RETENTION_PROPERTY: f"interval {hours} hours"}
+        if state is None:
+            state = self._describe_table(self.load_manifest.target_address)
+        if state is not None:
+            current = state.properties.get(LOG_RETENTION_PROPERTY)
+        else:
+            # A table created by this load gets Delta's session default, if one is set.
+            current = self._session_conf(_DELTA_PROPERTY_DEFAULTS_PREFIX + "logRetentionDuration")
+        log_hours = DEFAULT_LOG_RETENTION_HOURS if current is None else _interval_hours(current)
+        if log_hours is None:
+            # Not an interval this code reads: leave it to Delta, which checks it.
+            self.configuration_context.logging.logger.warning(
+                "Feed %s: cannot read %s = %r; it is left unchanged.",
+                self.feed_id,
+                LOG_RETENTION_PROPERTY,
+                current,
+            )
+        elif log_hours < hours:
+            properties[LOG_RETENTION_PROPERTY] = f"interval {hours} hours"
+        elif current is not None:
+            # Delta 4.5 checks a deletedFileRetentionDuration being set against the
+            # logRetentionDuration set in the same command, or the 30-day default,
+            # not against the table's own value, so that value is restated here.
+            properties[LOG_RETENTION_PROPERTY] = current
+        return properties
+
+    def _session_conf(self, key: str) -> str | None:
+        """A Spark session setting, or None when it is not set."""
+
+        value = self.spark_session.conf.get(key, None)  # pyright: ignore[reportUnknownMemberType]
+        return None if value is None else str(value)
 
     def _check_vacuum_retention(self) -> None:
         """Fail before loading when vacuum_hours is below Delta's safe minimum."""
@@ -670,9 +1002,11 @@ class LoadStrategy(ABC):
 
         command = f"OPTIMIZE {table.table_identifier}"
 
+        # Every column is one quoted identifier and every value one string literal
+        # (see _sql_literal), so no configured text can change the statement.
         if optimize_command.where:
             conditions = [
-                f"`{column}` = '{value}'"
+                f"{quote(str(column))} = {_sql_literal(str(value))}"
                 for condition in optimize_command.where
                 for column, value in condition.items()
             ]
@@ -680,7 +1014,7 @@ class LoadStrategy(ABC):
             command += f" WHERE {' AND '.join(conditions)}"
 
         if optimize_command.zorder_by:
-            columns = ", ".join(f"`{column}`" for column in optimize_command.zorder_by)
+            columns = ", ".join(quote(str(column)) for column in optimize_command.zorder_by)
 
             command += f" ZORDER BY ({columns})"
 
@@ -700,8 +1034,25 @@ class LoadStrategy(ABC):
 
         A change of partitioning rewrites the table with an overwrite that keeps
         its Delta table id and its table properties (CREATE OR REPLACE would
-        drop both, and with them handuflow.sourceVersion).
+        drop both, and with them handuflow.sourceVersion). Any failure is raised
+        as PARTITIONING_FAILED, with the feed, the target and the columns.
         """
+
+        try:
+            self._apply_partitioning(table)
+        except HanduflowError:
+            raise
+        except Exception as error:
+            raise DataFlowError(
+                LoadErrors.PARTITIONING_FAILED,
+                cause=error,
+                feed=self.feed_id,
+                target=table.table_identifier,
+                partition_columns=list(self.load_manifest.feed_specs.partition_columns),
+            ) from error
+
+    def _apply_partitioning(self, table: Address) -> None:
+        """Rewrite the table with feed_specs.partition_columns when its partitioning differs."""
 
         if table.format.strip().lower() != "delta":
             raise ValueError(
@@ -785,3 +1136,172 @@ def load_timestamp() -> datetime:
 
 def _sql_string(value: str) -> str:
     return value.replace("\\", "\\\\").replace("'", "\\'")
+
+
+# Characters a plain '...' literal can hold with the same meaning under every parser
+# setting: no quote or backslash (escapes, spark.sql.parser.escapedStringLiterals) and
+# no $ (variable substitution, spark.sql.variable.substitute).
+_INTERVAL_PART = re.compile(r"\s*([+-]?\d+(?:\.\d+)?)\s*([A-Za-z]+)")
+_INTERVAL_UNIT_HOURS = {
+    "week": 168.0,
+    "day": 24.0,
+    "hour": 1.0,
+    "minute": 1 / 60,
+    "second": 1 / 3600,
+    "millisecond": 1 / 3_600_000,
+    "microsecond": 1 / 3_600_000_000,
+}
+
+
+def _interval_hours(text: str) -> float | None:
+    """Hours in a Delta duration property such as 'interval 30 days', or None if unreadable.
+
+    Delta reads these properties as 'interval <n> <unit> ...' (the 'interval'
+    keyword is optional) with units from weeks down to microseconds; months and
+    years are not allowed there.
+    """
+
+    rest = text.strip()
+    if rest.lower().startswith("interval"):
+        rest = rest[len("interval") :]
+    total = 0.0
+    position = 0
+    rest = rest.rstrip()
+    if not rest.strip():
+        return None
+    while position < len(rest):
+        match = _INTERVAL_PART.match(rest, position)
+        if match is None:
+            return None
+        unit = match.group(2).lower()
+        if unit.endswith("s"):
+            unit = unit[:-1]
+        if unit not in _INTERVAL_UNIT_HOURS:
+            return None
+        total += float(match.group(1)) * _INTERVAL_UNIT_HOURS[unit]
+        position = match.end()
+    return total
+
+
+_PLAIN_LITERAL = re.compile(r"[A-Za-z0-9 _.,:;/+\-=@#%&*()\[\]{}<>!?~^|]*")
+
+
+def _sql_literal(value: str) -> str:
+    """A SQL string literal holding exactly ``value``.
+
+    A value made only of plain characters (letters, digits, space and common
+    punctuation, see _PLAIN_LITERAL) is written as ``'value'``, so the statement and
+    the predicate Delta records in the table history read as written. Any other value
+    is written as the hex of its UTF-8 bytes, cast to STRING: no quote, backslash,
+    ``$`` or control character in the value can end the literal or change its meaning,
+    whatever spark.sql.parser.escapedStringLiterals and spark.sql.variable.substitute
+    say.
+    """
+
+    if _PLAIN_LITERAL.fullmatch(value):
+        return f"'{value}'"
+    return f"CAST(X'{value.encode('utf-8').hex().upper()}' AS STRING)"
+
+
+# The message of the Spark error an enforce_schema value check raises; execute()
+# turns any failure carrying it into ENFORCE_SCHEMA_MISMATCH.
+_ENFORCE_SCHEMA_VALUE_MARKER = "HF_ENFORCE_SCHEMA_VALUE"
+_ENFORCE_SCHEMA_VALUE_PATTERN = re.compile(_ENFORCE_SCHEMA_VALUE_MARKER + r" column '([^']*)'")
+
+
+def _reporting_enforce_schema(execute: Callable[[Any], LoadResult]) -> Callable[[Any], LoadResult]:
+    """Wrap a strategy's execute() so an enforce_schema value failure is reported as such."""
+
+    @functools.wraps(execute)
+    def wrapper(self: LoadStrategy) -> LoadResult:
+        try:
+            return execute(self)
+        except Exception as error:
+            reported = self._enforce_schema_error(error)
+            if reported is None:
+                raise
+            raise reported from error
+
+    setattr(wrapper, "_hf_reports_enforce_schema", True)  # noqa: B010 - a function attribute
+    return wrapper
+
+
+def _error_chain_text(error: BaseException) -> str:
+    """The text of an exception and of every exception it was raised from."""
+
+    parts: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        parts.append(str(current))
+        cause = getattr(current, "cause", None)
+        if isinstance(cause, BaseException) and id(cause) not in seen:
+            parts.append(str(cause))
+        current = current.__cause__ or current.__context__
+    return "\n".join(parts)
+
+
+# The alias of the subquery a custom selection query is parsed as.
+_CUSTOM_SELECTION_ALIAS = "hf_custom_selection"
+
+# The first words of Spark SQL statements that are not queries (DDL, DML, commands).
+# A custom selection starting with one is CUSTOM_SELECTION_NOT_A_QUERY; any other
+# text that is not a single query fails to parse as a subquery.
+_STATEMENT_KEYWORDS = frozenset(
+    {
+        "add", "alter", "analyze", "begin", "cache", "call", "clear", "clone", "comment",
+        "convert", "create", "declare", "delete", "desc", "describe", "drop", "execute",
+        "explain", "fsck", "generate", "grant", "insert", "list", "load", "merge", "msck",
+        "optimize", "refresh", "reorg", "repair", "replace", "reset", "restore", "revoke",
+        "set", "show", "truncate", "uncache", "update", "use", "vacuum",
+    }
+)  # fmt: skip
+_SQL_SKIP = re.compile(r"(\s+|--[^\n]*(\n|$)|/\*.*?\*/|\()", re.DOTALL)
+_SQL_WORD = re.compile(r"[A-Za-z_]+")
+
+
+def _strip_statement_end(query: str) -> str:
+    """The query without surrounding blanks and trailing semicolons."""
+
+    body = query.strip()
+    while body.endswith(";"):
+        body = body[:-1].rstrip()
+    return body
+
+
+_COMMENTS_AFTER_STATEMENT_END = re.compile(r";(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/)*\Z", re.DOTALL)
+
+
+def _strip_comments_after_statement_end(query: str) -> str | None:
+    """The query without a last ';' that only blanks and comments follow, or None if none.
+
+    Further trailing semicolons and comments before it are removed too.
+    """
+
+    body = query
+    changed = False
+    while True:
+        match = _COMMENTS_AFTER_STATEMENT_END.search(body)
+        if match is None:
+            break
+        body = _strip_statement_end(body[: match.start()])
+        changed = True
+    return body if changed and body else None
+
+
+def _first_word(query: str) -> str:
+    """The first word of a query, after blanks, comments and opening parentheses."""
+
+    position = 0
+    while True:
+        skipped = _SQL_SKIP.match(query, position)
+        if skipped is None or skipped.end() == position:
+            break
+        position = skipped.end()
+    word = _SQL_WORD.match(query, position)
+    return word.group(0) if word else ""
+
+
+def _starts_like_a_statement(query: str) -> bool:
+    return _first_word(query).lower() in _STATEMENT_KEYWORDS

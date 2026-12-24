@@ -169,7 +169,7 @@ class LoadErrors:
         recoverable=True,
     )
 
-    # C30/C18 lease and run snapshot (numbers may be renumbered at merge)
+    # C30/C18 lease and run snapshot
     TARGET_LEASE_HELD = ErrorDefinition(
         code="HF-LOAD-023",
         message=(
@@ -209,6 +209,37 @@ class LoadErrors:
             "checked: the source table was replaced (its Delta table id changed), or "
             "feed_specs.custom_selection would read or read a different source version "
             "than the pinned one. Nothing was written. Run the load again."
+        ),
+        recoverable=True,
+    )
+
+    PARTITIONING_FAILED = ErrorDefinition(
+        code="HF-LOAD-027",
+        message=(
+            "Applying feed_specs.partition_columns to the target table failed (for example a "
+            "partition column the target does not have). The load's data and progress were "
+            "already committed; fix partition_columns, and the next run that loads a source "
+            "change partitions the target."
+        ),
+    )
+
+    CUSTOM_SELECTION_NOT_A_QUERY = ErrorDefinition(
+        code="HF-LOAD-028",
+        message=(
+            "The custom selection SQL file holds a statement, not a read-only query: it "
+            "must hold exactly one query (SELECT, WITH, VALUES, TABLE or FROM ... SELECT). "
+            "Statements such as INSERT, DELETE, DROP, CREATE or SET are refused before "
+            "anything runs."
+        ),
+    )
+
+    LOAD_TIME_NOT_AFTER_TARGET = ErrorDefinition(
+        code="HF-LOAD-029",
+        message=(
+            "The load time (the driver's clock, UTC) is not later than the newest validity "
+            "time already in the SCD_TYPE_2 target, so the new versions would break the "
+            "target's history. Nothing was written. Check the driver's clock and run the "
+            "load again."
         ),
         recoverable=True,
     )
