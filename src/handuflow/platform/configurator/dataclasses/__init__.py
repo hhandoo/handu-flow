@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from .context import ConfigurationContext
 from .default import DefaultConfiguration
+from .load_lease import LoadLeaseConfiguration
 from .logging import LoggingConfiguration
 from .spark import SparkConfiguration
 
@@ -14,5 +15,6 @@ __all__ = [
     "ConfigurationContext",
     "LoggingConfiguration",
     "DefaultConfiguration",
+    "LoadLeaseConfiguration",
     "SparkConfiguration",
 ]

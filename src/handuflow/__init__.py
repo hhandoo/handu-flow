@@ -35,6 +35,7 @@ except ModuleNotFoundError:  # pragma: no cover - source checkout that was never
     except PackageNotFoundError:
         __version__ = "0.0.0+unknown"
 
+from .data_flow_manager.lease import break_target_lease, lease_status
 from .data_quality import DataQualityManager
 from .orchestrator import Orchestrator, RunResult, RunStage
 from .platform.configurator import ConfigurationContext, SystemConfigurator
@@ -88,4 +89,6 @@ __all__ = [
     "PlanningErrors",
     "ValidationError",
     "ValidationErrors",
+    "break_target_lease",
+    "lease_status",
 ]

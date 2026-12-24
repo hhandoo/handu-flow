@@ -23,9 +23,11 @@ from ..storage import StorageManager, StoragePath, StorageProvider
 from .dataclasses import (
     ConfigurationContext,
     DefaultConfiguration,
+    LoadLeaseConfiguration,
     LoggingConfiguration,
     SparkConfiguration,
 )
+from .dataclasses.load_lease import LOAD_LEASE_SECTION, parse_load_lease_section
 from .feed_files import discover_feed_files
 
 CONFIG_FILE_NAME = "config.ini"
@@ -152,6 +154,17 @@ class SystemConfigurator:
             storage_manager=self._storage_manager,
             spark_config=self._build_spark_configuration(),
             list_of_feed_ymls=self._read_list_of_feed_ymls(),
+            load_lease=self._build_load_lease_configuration(),
+        )
+
+    def _build_load_lease_configuration(self) -> LoadLeaseConfiguration:
+        """The optional [LOAD_LEASE] section; defaults when config.ini has none."""
+
+        if not self._config.has_section(LOAD_LEASE_SECTION):
+            return parse_load_lease_section(None)
+        return parse_load_lease_section(
+            self._config[LOAD_LEASE_SECTION],
+            ignored_keys=self._config.defaults().keys(),
         )
 
     def _build_spark_configuration(self):
