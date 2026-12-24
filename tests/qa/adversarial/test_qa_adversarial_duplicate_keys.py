@@ -77,7 +77,7 @@ def test_duplicate_composite_key_is_refused_but_near_duplicates_load(
 def test_duplicate_key_with_extreme_timestamp_is_reported_as_duplicate_key(
     world: World, load_type: str, phase: str
 ) -> None:
-    """QA-DEFECT NEW-adversarial-5. docs/load-types.md "Keys": "The same key twice in an
+    """Regression for QA defect NEW-adversarial-5 (fixed). docs/load-types.md "Keys": "The same key twice in an
     initial-load snapshot, or twice in one source commit: DUPLICATE_KEY"; ERROR_CODES.md
     HF-LOAD-018.
 

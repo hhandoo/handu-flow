@@ -55,8 +55,8 @@ def _database_exists(world: World, database: str) -> bool:
 
 
 def test_table_identifier_escapes_a_backtick_inside_a_name() -> None:
-    """QA-DEFECT C10. A name part is quoted as one identifier: a backtick inside it must
-    be doubled (Spark SQL quoting rule), so that the part cannot end the quoted
+    """Regression for QA defect C10 (fixed). A name part is quoted as one identifier: a
+    backtick inside it must be doubled (Spark SQL quoting rule), so that the part cannot end the quoted
     identifier early. Invariant, not stated in docs (the docs only say identifiers are
     normalised); handu-flow even ships quote() doing exactly this, unused here.
     """
@@ -66,7 +66,7 @@ def test_table_identifier_escapes_a_backtick_inside_a_name() -> None:
 
 
 def test_staging_identifier_escapes_a_backtick_in_prefix_and_suffix() -> None:
-    """QA-DEFECT C10. The staging table name is one identifier
+    """Regression for QA defect C10 (fixed). The staging table name is one identifier
     (CONFIGURATION.md [STAGING_LAYER]: ``<table_prefix><target namespace>_<hash>__<target
     name><table_suffix>``), so backticks in table_prefix / table_suffix must be escaped.
     Invariant, not stated in docs.
@@ -87,8 +87,8 @@ def test_staging_identifier_escapes_a_backtick_in_prefix_and_suffix() -> None:
 def test_staging_prefix_with_backtick_and_comment_does_not_drop_an_unrelated_table(
     world: World,
 ) -> None:
-    """QA-DEFECT C10. Invariant, not stated in docs: a load only ever drops its own
-    staging table (load-types.md step 5: "The staging table (one per target ...) is
+    """Regression for QA defect C10 (fixed). Invariant, not stated in docs: a load only
+    ever drops its own staging table (load-types.md step 5: "The staging table (one per target ...) is
     dropped and rewritten").
 
     config.ini [STAGING_LAYER] table_prefix = "victim` --" (never validated). The staging
@@ -121,8 +121,8 @@ def test_target_name_with_comment_cannot_bypass_the_one_writer_per_target_rule(
     world: World, tmp_path: Path
 ) -> None:
     """Regression for QA defect NEW-security-3 (fixed); validation now rejects a name with
-    a backtick inside it (HF-VALIDATION-107). The identifier-escaping part of C10 is
-    tracked separately. CONFIGURATION.md load_details: "no two feeds may write the same
+    a backtick inside it (HF-VALIDATION-107); the identifier-escaping part of C10 is
+    fixed too. CONFIGURATION.md load_details: "no two feeds may write the same
     target table". Feed f1 writes ``tgt``; feed f2 (depends_on f1, so it runs second)
     names its target ``tgt` --x``. Validation compares the names as different, and the
     SQL / DataFrameWriter treat ``\\`db\\`.\\`tgt\\` --x\\``` as ``db.tgt``: f2 overwrites
@@ -171,8 +171,8 @@ def test_target_name_with_comment_cannot_bypass_the_one_writer_per_target_rule(
 
 
 def test_backticked_names_are_normalised_as_documented(world: World, tmp_path: Path) -> None:
-    """QA-DEFECT C10. CONFIGURATION.md "source and target": "Identifiers are normalised
-    (backticks removed, compared case-insensitively)." A feed whose target name is written
+    """Regression for QA defect C10 (fixed). CONFIGURATION.md "source and target":
+    "Identifiers are normalised (backticks removed, compared case-insensitively)." A feed whose target name is written
     ``"`tgt`"`` must therefore load into ``tgt``, exactly like ``tgt``.
     """
     world.create_source(SCHEMA, ROWS_A)

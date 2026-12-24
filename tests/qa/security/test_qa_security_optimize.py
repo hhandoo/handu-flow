@@ -71,7 +71,7 @@ def _load(world: World, optimize: OptimizeCommand) -> tuple[Any, BaseException |
 def test_where_value_with_a_quote_optimizes_that_partition(
     world: World, one_row_per_file: None
 ) -> None:
-    """QA-DEFECT C47. CONFIGURATION.md: where is a "map of column -> value"; the feed
+    """Regression for QA defect C47 (fixed). CONFIGURATION.md: where is a "map of column -> value"; the feed
     loads and OPTIMIZE runs after the load. A country value "Cote d'Ivoire" is an
     ordinary partition value.
 
@@ -136,7 +136,7 @@ def test_control_plain_where_value_optimizes_only_that_partition(
 def test_where_entry_cannot_widen_the_optimize_predicate(
     world: World, one_row_per_file: None, label: str, where: dict[str, str]
 ) -> None:
-    """QA-DEFECT C47. CONFIGURATION.md: where is a map of column -> value. Neither
+    """Regression for QA defect C47 (fixed). CONFIGURATION.md: where is a map of column -> value. Neither
     entry names an existing (column, value) partition: the value ``zz' OR '1'='1`` is
     not a country in the data, and ``country` = 'zz' OR `country`` is not a column.
 
@@ -158,7 +158,7 @@ def test_where_entry_cannot_widen_the_optimize_predicate(
 def test_where_value_with_a_backslash_is_compared_literally(
     world: World, one_row_per_file: None
 ) -> None:
-    """QA-DEFECT C47. CONFIGURATION.md: where is a map of column -> value. The value
+    """Regression for QA defect C47 (fixed). CONFIGURATION.md: where is a map of column -> value. The value
     ``C:\\temp`` (backslash + 't') must select the partition holding exactly that value.
 
     Current code puts it in a SQL string literal unescaped, where ``\\t`` is a TAB: the
@@ -180,7 +180,7 @@ def test_where_value_with_a_backslash_is_compared_literally(
 def test_zorder_column_cannot_comment_out_the_rest_of_the_statement(
     world: World, one_row_per_file: None
 ) -> None:
-    """QA-DEFECT C47. CONFIGURATION.md: zorder_by is a list of columns. ``v`) --`` is
+    """Regression for QA defect C47 (fixed). CONFIGURATION.md: zorder_by is a list of columns. ``v`) --`` is
     not a column of the table.
 
     Expected: the configuration is rejected or OPTIMIZE fails (OPTIMIZE_FAILED,

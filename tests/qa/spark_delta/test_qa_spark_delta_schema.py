@@ -71,7 +71,7 @@ def test_removed_source_column_stays_in_the_target_with_nulls(world: World, load
     loaded after the removal have NULL there." A Delta source can only drop a column
     with column mapping (delta.columnMapping.mode = name) and ALTER TABLE DROP COLUMN.
 
-    QA-DEFECT NEW-spark_delta-2: the change-feed read over the drop fails in Delta
+    Regression for QA defect NEW-spark_delta-2 (fixed): the change-feed read over the drop fails in Delta
     (DELTA_CHANGE_DATA_FEED_INCOMPATIBLE_DATA_SCHEMA) and handu-flow reports
     HF-LOAD-012 CHANGE_FEED_UNAVAILABLE, telling the user to drop the target.
     """

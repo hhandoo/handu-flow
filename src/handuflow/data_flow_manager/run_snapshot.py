@@ -48,7 +48,13 @@ from delta.tables import DeltaTable
 from pyspark.errors import AnalysisException
 from pyspark.sql import SparkSession
 
-from ..dataclasses.address import Address, TableIdentity, table_identity
+from ..dataclasses.address import (
+    Address,
+    TableIdentity,
+    quote_identifier,
+    split_table_identifier,
+    table_identity,
+)
 from ..dataclasses.run_snapshot import (
     FeedSource,
     PinnedTable,
@@ -165,15 +171,17 @@ def _namespace_of(table_identifier: str) -> str:
     """The namespace identifier of a backtick-quoted table identifier, or "".
 
     For example ```c`.`db`.`t``` gives ```c`.`db```. An identifier that is not
-    fully backtick-quoted (as ``Address.table_identifier`` writes it) gives "".
+    fully backtick-quoted (as ``Address.table_identifier`` writes it, inner
+    backticks doubled) gives "".
     """
 
-    if not (table_identifier.startswith("`") and table_identifier.endswith("`")):
+    try:
+        parts = split_table_identifier(table_identifier)
+    except ValueError:
         return ""
-    parts = table_identifier[1:-1].split("`.`")
-    if len(parts) < 2 or any("`" in part for part in parts):
+    if len(parts) < 2 or ".".join(quote_identifier(part) for part in parts) != table_identifier:
         return ""
-    return ".".join(f"`{part}`" for part in parts[:-1])
+    return ".".join(quote_identifier(part) for part in parts[:-1])
 
 
 def _is_missing(spark: SparkSession, table_identifier: str, error: BaseException) -> bool:

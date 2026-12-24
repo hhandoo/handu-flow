@@ -16,7 +16,11 @@ Orchestrator.run() -> RunResult
 Runs the full lifecycle on a project directory ([ARCHITECTURE.md](ARCHITECTURE.md)).
 Validation and data quality failures are returned as `RunResult(success=False, …)`. A
 load failure is logged and raised as `DataFlowError` (`HF-DISPATCH-002`) with the
-failing feed's exception as `__cause__`.
+failing feed's exception as `__cause__`; a strategy that does not return a `LoadResult`
+is a failed feed (cause: `TypeError`). A data quality check that cannot run is not a
+failed check: it raises a `HanduflowError`, and any unexpected error (for example a
+Spark task failure) is raised as `DataQualityError` (`HF-DATA-QUALITY-013`) with that
+error as `__cause__`. Loads committed before a post-load check are not undone.
 
 ### RunResult, RunStage
 

@@ -95,7 +95,7 @@ def test_vacuumed_change_data_is_unavailable(
 def test_c35_ignore_missing_files_does_not_hide_vacuumed_change_data(
     world: World, set_conf: Callable[[str, str], None]
 ) -> None:
-    """QA-DEFECT C35. docs/load-types.md, "Preconditions": "Change data exists
+    """Regression for QA defect C35 (fixed). docs/load-types.md, "Preconditions": "Change data exists
     for every version L+1 … V (not vacuumed, enabled in time)", else
     CHANGE_FEED_UNAVAILABLE; and "After every load, the target's business columns hold
     exactly the source snapshot at V." With spark.sql.files.ignoreMissingFiles=true the

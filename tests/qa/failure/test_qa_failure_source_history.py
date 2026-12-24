@@ -87,7 +87,7 @@ def _snapshot_comparison_source(world: World) -> tuple[int, list[int]]:
 
 
 def test_partly_vacuumed_old_snapshot_fails_with_change_feed_unavailable(world: World) -> None:
-    """QA-DEFECT C46: a snapshot at L missing one data file is reported as unreadable.
+    """Regression for QA defect C46 (fixed): a snapshot at L missing one data file is reported as unreadable.
 
     docs "When the change feed cannot be trusted": "If either snapshot is no longer
     readable, the load fails with CHANGE_FEED_UNAVAILABLE" (whose message tells the
@@ -111,10 +111,26 @@ def test_partly_vacuumed_old_snapshot_fails_with_change_feed_unavailable(world: 
     assert len(small_files) == 1
     for path in small_files:
         path.unlink()
-    # The probe handu-flow runs (one row of the snapshot at L) still succeeds:
-    assert (
-        world.spark.read.format("delta").option("versionAsOf", last).table(src).limit(1).collect()
-    )
+    # The probe handu-flow ran before the fix (one row of the snapshot at L) still succeeds.
+    # Delta's limit pushdown (part of stats-based data skipping) would pick the one file
+    # it reads in the snapshot state's order, which varies between runs, so the probe is
+    # made with it off: Spark then reads the largest file first (see the helper above).
+    skipping = "spark.databricks.delta.stats.skipping"
+    previous = world.spark.conf.get(skipping, None)
+    world.spark.conf.set(skipping, "false")
+    try:
+        assert (
+            world.spark.read.format("delta")
+            .option("versionAsOf", last)
+            .table(src)
+            .limit(1)
+            .collect()
+        )
+    finally:
+        if previous is None:
+            world.spark.conf.unset(skipping)
+        else:
+            world.spark.conf.set(skipping, previous)
     before = rig.state()
 
     error = outcome(lambda: rig.load(RETRY_RUN))
@@ -132,7 +148,7 @@ def test_partly_vacuumed_old_snapshot_fails_with_change_feed_unavailable(world: 
 def test_old_snapshot_without_its_commit_log_fails_with_change_feed_unavailable(
     world: World,
 ) -> None:
-    """QA-DEFECT C46: a snapshot at L whose log was cleaned up is CHANGE_FEED_UNAVAILABLE.
+    """Regression for QA defect C46 (fixed): a snapshot at L whose log was cleaned up is CHANGE_FEED_UNAVAILABLE.
 
     docs: "If either snapshot is no longer readable, the load fails with
     CHANGE_FEED_UNAVAILABLE" (HF-LOAD-012, "... or no longer readable. To recover, drop

@@ -218,7 +218,7 @@ data_quality_checks:                   # required: at least one check group
 | Key | Required | Rule |
 |---|---|---|
 | `unique_identifier` | yes | Non-empty, unique across all feeds. |
-| `vacuum_hours` | yes | Integer from 168 (7 days) to 26280 (3 years); `VACUUM` retention for the target. |
+| `vacuum_hours` | yes | Integer from 168 (7 days) to 26280 (3 years); `VACUUM` retention for the target. Loads record it as the target's `delta.deletedFileRetentionDuration` (`interval <n> hours`), which Delta 4.5's `VACUUM` uses. Delta requires `delta.logRetentionDuration` to be at least that long, so when `vacuum_hours` is longer than the target's log retention (30 days unless set, or the `spark.databricks.delta.properties.defaults.logRetentionDuration` session default for a new target), the same commit raises `delta.logRetentionDuration` to `interval <n> hours`; a longer log retention is kept. A longer log retention keeps more `_delta_log` files and lets time travel reach further back. |
 | `pipeline` | no | Label for grouping feeds. |
 | `depends_on` | no | List of `unique_identifier`s that must finish before this feed loads. Unknown ids are rejected (`HF-VALIDATION-101`), and so are cycles, a feed depending on itself included (`HF-VALIDATION-112`, the message shows the cycle, for example `Cycle: feed_a -> feed_b -> feed_a.`), before any data quality check runs. |
 | `lease_wait_seconds` | no | Number of seconds from 0 to 86400. How long a run waits in total for target leases another run holds ([LOAD_LEASE] `wait_seconds` when absent). A run waits for the largest value among its feeds, then fails with `HF-LOAD-023`. |
@@ -236,8 +236,9 @@ data_quality_checks:                   # required: at least one check group
 ### source and target
 
 `catalog` (optional), `namespace` (list of parts) and `name` identify the table;
-`format` is the table format. Identifiers are normalised (surrounding blanks and one pair
-of backticks around a name removed, compared case-insensitively); a name with any other
+`format` is the table format (a `FULL_LOAD` target is always written as a Delta table:
+another `target.format` is logged as a warning and the target is tracked as Delta).
+Identifiers are normalised (surrounding blanks and one pair of backticks around a name removed, compared case-insensitively); a name with any other
 backtick is rejected (`HF-VALIDATION-106` source, `HF-VALIDATION-107` target). Tables are
 compared as Spark resolves them: an omitted or blank `catalog` is the session's current
 catalog (normally `spark_catalog`), and a namespace whose first part is a catalog of the
@@ -260,9 +261,9 @@ follow that catalog's own rules and are not checked here.
 |---|---|
 | `primary_key` | Required column name. |
 | `composite_key` | Optional list of columns. When given it is the business key instead of `primary_key`. |
-| `partition_columns` | Optional list; the target is partitioned by these columns. |
-| `optimize_command` | Optional: `enabled` (bool), `where` (map of column → value), `zorder_by` (list). Runs `OPTIMIZE` after the load. |
-| `custom_selection` | Optional: `enabled` (bool) and `sql_file`. The SQL file's query replaces reading the source table. A relative path is relative to the project directory. `FULL_LOAD` only. |
+| `partition_columns` | Optional list; the target is partitioned by these columns. A `STRING` partition value `''` is stored as `NULL`, and changing the list on a target whose change feed another feed reads breaks that feed (docs/load-types.md, step 8). |
+| `optimize_command` | Optional: `enabled` (bool), `where` (map of column → value), `zorder_by` (list). Runs `OPTIMIZE` after the load. Each `where` value is one text, number, boolean or date of at most 1024 characters (a list, mapping or null is rejected, `HF-VALIDATION-045`). Columns are quoted as identifiers and values as string literals, so a quote, backslash or comment in them is compared literally; a column the target does not have fails the load with `OPTIMIZE_FAILED`. |
+| `custom_selection` | Optional: `enabled` (bool) and `sql_file`. The SQL file's query replaces reading the source table. The file must hold exactly one read-only query (`SELECT`, `WITH`, `VALUES`, `TABLE` or `FROM ... SELECT`; a trailing `;` is allowed). A statement (`INSERT`, `DELETE`, `DROP`, `CREATE`, `SET`, ...) is refused before it runs with `CUSTOM_SELECTION_NOT_A_QUERY`; text that does not parse as one query (for example a second statement after a `;`) fails with `CUSTOM_SELECTION_QUERY_FAILED`, and nothing runs either. The query reads the latest snapshot of each table it names, not the source at the pinned version, and a change of a table other than `source` is only loaded at the next source commit (docs/load-types.md, "FULL_LOAD"). A relative path is relative to the project directory. `FULL_LOAD` only. |
 | `enforce_schema` | Optional Spark struct: `type: struct` and `fields` with `name`, `type`, `nullable`, `metadata`. Types: `string`, `binary`, `boolean`, `byte`, `short`, `integer`, `long`, `float`, `double`, `date`, `timestamp`, `timestamp_ntz`, `interval` and `decimal(p,s)` with `1 <= p <= 38` and `0 <= s <= p` (otherwise `HF-VALIDATION-055`). Field names must be unique, compared case-insensitively as Spark resolves columns (`HF-VALIDATION-114`). |
 
 ### data_quality_checks

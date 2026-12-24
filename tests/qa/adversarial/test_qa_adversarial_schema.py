@@ -208,7 +208,7 @@ def test_added_null_columns_of_complex_types_change_no_hash(world: World, load_t
 
 @pytest.mark.parametrize("load_type", CHANGE_FEED_TYPES)
 def test_added_timestamp_ntz_column_is_added_to_the_target(world: World, load_type: str) -> None:
-    """QA-DEFECT NEW-adversarial-4. docs/load-types.md "Schema changes in the source":
+    """Regression for QA defect NEW-adversarial-4 (fixed). docs/load-types.md "Schema changes in the source":
     "APPEND_LOAD, INCREMENTAL_CDC and SCD_TYPE_2: An added column is added to the target.
     Rows loaded before it have NULL there." CONFIGURATION.md lists timestamp_ntz among the
     supported types.

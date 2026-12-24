@@ -61,7 +61,7 @@ def test_target_replaced_by_a_parquet_table(make_rig: Callable[..., Rig], load_t
 def test_parquet_target_carrying_handuflow_properties_is_not_reported_as_loaded(
     make_rig: Callable[..., Rig],
 ) -> None:
-    """QA-DEFECT NEW-failure-3: a parquet target with copied properties is "loaded".
+    """Regression for QA defect NEW-failure-3 (fixed): a parquet target with copied properties is "loaded".
 
     docs load-types.md, LoadResult: "target_version | The target's Delta version after the
     load and its maintenance". Invariant, not stated in docs: a load never reports success for a target that is not

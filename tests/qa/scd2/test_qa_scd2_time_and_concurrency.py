@@ -30,7 +30,7 @@ ROWS = [(1, "a"), (2, "b"), (3, "c")]
 def test_load_time_behind_the_current_versions_never_breaks_the_intervals(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """QA-DEFECT C34.
+    """Regression for QA defect C34 (fixed).
 
     docs/load-types.md "SCD_TYPE_2": "These rules hold after every load: ... A key's
     versions never overlap in time. Each closed version ends exactly when the next

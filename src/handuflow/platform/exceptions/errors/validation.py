@@ -375,7 +375,8 @@ class ValidationErrors:
         code="HF-VALIDATION-045",
         message=(
             "feed_specs.optimize_command.where must be a non-empty mapping of column names "
-            "to values."
+            "to values; each value is one text, number, boolean or date of at most 1024 "
+            "characters (not a list, mapping or null)."
         ),
     )
 

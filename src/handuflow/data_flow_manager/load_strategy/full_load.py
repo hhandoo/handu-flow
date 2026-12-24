@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
+from ...dataclasses.address import Address
 from ...platform.configurator import ConfigurationContext
 from ...platform.exceptions import DataFlowError, LoadErrors
 from ..dataclass.load_manifest import LoadManifest
@@ -26,6 +28,7 @@ from .base import (
     SOURCE_VERSION_PROPERTY,
     LoadStrategy,
     TableState,
+    col,
     load_timestamp,
 )
 from .fencing import CreateRaced, check_pin_table_id, pin_version, snapshot_pin
@@ -73,7 +76,7 @@ class FullLoadStrategy(LoadStrategy):
         load_time = load_timestamp()
         logger = self.configuration_context.logging.logger
         source = self.load_manifest.source_address
-        target = self.load_manifest.target_address
+        target = self._delta_target()
 
         self._check_vacuum_retention()
         self._fence.start_attempt()
@@ -153,7 +156,26 @@ class FullLoadStrategy(LoadStrategy):
             source.table_identifier,
             target.table_identifier,
         )
+        properties = {
+            LOAD_TYPE_PROPERTY: self.LOAD_TYPE,
+            SOURCE_VERSION_PROPERTY: str(source_version),
+            **self.vacuum_retention_properties(),
+        }
+        if source_table_id is not None:
+            properties[SOURCE_TABLE_ID_PROPERTY] = source_table_id
         partition_columns = self.load_manifest.feed_specs.partition_columns
+
+        def create(frame: DataFrame, options: dict[str, str]) -> None:
+            # Initial load of a new target (C38): data, schema, partitioning and the
+            # progress properties in its one creating commit (7. is part of 6.).
+            creator = frame.writeTo(target.table_identifier).using("delta")
+            for key, value in properties.items():
+                creator = creator.tableProperty(key, value)
+            for key, value in options.items():
+                creator = creator.option(key, value)
+            if partition_columns:
+                creator = creator.partitionedBy(*[col(name) for name in partition_columns])
+            creator.create()
 
         def overwrite(frame: DataFrame, options: dict[str, str]) -> None:
             writer = frame.write.format("delta").mode("overwrite").option("overwriteSchema", "true")
@@ -162,28 +184,32 @@ class FullLoadStrategy(LoadStrategy):
             writer.options(**options).saveAsTable(target.table_identifier)
 
         if self._fence.lease is None:
-            overwrite(staged, {})
+            if target_state is None:
+                create(staged, {})
+            else:
+                overwrite(staged, {})
+                # 7. Record progress.
+                self._set_table_properties(target, properties)
         elif self._fence.deferred:
-            # First create: the creating commit is the acquire. The frame must be
-            # read in the write's own session, whose conf carries the record.
+            # First create: the creating commit is the acquire (lease.confirm). The
+            # frame must be read in the write's own session, whose conf carries the
+            # record; the txn id goes in the writer options (create() ignores the
+            # session's txn confs). A target another run created meanwhile makes
+            # create() fail as a create race: the load is planned again.
             staging = self.staging_identifier
             self._fence.create(
                 "create",
-                lambda write: overwrite(write.session().table(staging), write.options),
+                lambda write: create(
+                    write.session().table(staging),
+                    {key: value for key, value in write.options.items() if key != "userMetadata"},
+                ),
             )
         else:
             # saveAsTable overwrite (not createOrReplace) keeps the table's
             # properties, such as delta.enableChangeDataFeed.
             self._fence.commit("overwrite", lambda write: overwrite(staged, write.options))
-
-        # 7. Record progress.
-        properties = {
-            LOAD_TYPE_PROPERTY: self.LOAD_TYPE,
-            SOURCE_VERSION_PROPERTY: str(source_version),
-        }
-        if source_table_id is not None:
-            properties[SOURCE_TABLE_ID_PROPERTY] = source_table_id
-        self._set_table_properties(target, properties)
+            # 7. Record progress (ALTER, checked against the lease right before it).
+            self._set_table_properties(target, properties)
 
         # 8. Maintain.
         self._optimize_table(target)
@@ -202,6 +228,26 @@ class FullLoadStrategy(LoadStrategy):
             written=records,
         )
 
+    def _delta_target(self) -> Address:
+        """The target address, as the Delta table FULL_LOAD always writes.
+
+        The target is written with format("delta") whatever target.format says, so
+        its version and handuflow.* properties are read and recorded as Delta's.
+        A target.format other than delta is reported once per load as a warning.
+        """
+
+        target = self.load_manifest.target_address
+        if target.format.strip().lower() == "delta":
+            return target
+        self.configuration_context.logging.logger.warning(
+            "Feed %s: target.format is %r, but FULL_LOAD always writes a Delta table; "
+            "%s is written and tracked as a Delta table.",
+            self.feed_id,
+            target.format,
+            target.table_identifier,
+        )
+        return replace(target, format="delta")
+
     def _decide(
         self,
         target_state: TableState | None,
@@ -218,6 +264,15 @@ class FullLoadStrategy(LoadStrategy):
         if source_version < 0:
             # A source without a Delta version cannot be compared: always reload.
             return MODE_RELOAD
+        recorded_id = target_state.source_table_id
+        if (
+            recorded_id is not None
+            and source_table_id is not None
+            and recorded_id != source_table_id
+        ):
+            # The source was recreated: its versions say nothing about the target, even
+            # when they restart below the recorded one.
+            return MODE_RELOAD
         if last_version > source_version:
             if self._superseded(target_state, source_version, source_table_id):
                 raise superseded_error(
@@ -233,13 +288,16 @@ class FullLoadStrategy(LoadStrategy):
                 source_version=source_version,
                 last_loaded_version=last_version,
             )
-        recorded_id = target_state.source_table_id
-        if (
-            recorded_id is not None
-            and source_table_id is not None
-            and recorded_id != source_table_id
-        ):
-            # The source was recreated: its versions say nothing about the target.
+        if recorded_id is not None and source_table_id is None:
+            # Without the source's id a recreated source cannot be ruled out, so the
+            # target is reloaded rather than reported unchanged (a reload is always
+            # correct for FULL_LOAD).
+            self.configuration_context.logging.logger.warning(
+                "Feed %s: the Delta table id of source %s could not be read, so it cannot be "
+                "told whether the source was recreated; the target is reloaded.",
+                self.feed_id,
+                self.load_manifest.source_address.table_identifier,
+            )
             return MODE_RELOAD
         if last_version == source_version:
             return MODE_UNCHANGED
@@ -270,8 +328,17 @@ class FullLoadStrategy(LoadStrategy):
         return verdict is ProgressAhead.SUPERSEDED
 
     def _source_table_id(self) -> str | None:
+        """The source's Delta table id; None (logged) when it cannot be read."""
+
         try:
             state = self._describe_table(self.load_manifest.source_address)
-        except Exception:  # noqa: BLE001 - the id is only an extra safety check
+        except Exception as error:  # noqa: BLE001 - logged; _decide treats it as unknown
+            self.configuration_context.logging.logger.warning(
+                "Feed %s: DESCRIBE DETAIL of source %s failed (%s: %s); its table id is unknown.",
+                self.feed_id,
+                self.load_manifest.source_address.table_identifier,
+                type(error).__name__,
+                error,
+            )
             return None
         return state.table_id if state is not None else None

@@ -64,6 +64,47 @@ starting a release, rename `Unreleased` to the version and date.
 
 ### Fixed
 
+- `__x_row_hash` no longer depends on session settings: `ignoreNullFields` is passed to
+  `to_json` explicitly, and `DATE`/`TIMESTAMP` values are formatted from their calendar
+  fields, so `spark.sql.jsonGenerator.ignoreNullFields` and
+  `spark.sql.legacy.timeParserPolicy=LEGACY` no longer create spurious updates and SCD2
+  versions or hide date updates. The stored hash of every existing row is unchanged
+  (pinned by `tests/integration/data_flow_manager/row_hash`), except for rows the hash
+  could not identify before (below). (QA C29, NEW-adversarial-3)
+- A `MAP` with `BINARY`, `ARRAY` or `STRUCT` keys hashes by value (its entries sorted by
+  key); before, every read gave a new hash and every load a new SCD2 version. Strings
+  that are not valid UTF-8 hash by their bytes, so an update between two such values is
+  no longer lost in the hash comparison. Rows holding such values get a new hash once.
+  (QA NEW-adversarial-1, NEW-adversarial-2)
+- `feed_specs.enforce_schema`: a value its type cannot hold fails the load with
+  `ENFORCE_SCHEMA_MISMATCH` (`HF-LOAD-005`) before the target is written, with ANSI mode
+  on or off; before, it was loaded as `NULL` or as a wrapped number, or failed with a raw
+  Spark error. (QA C50)
+- `feed_meta.vacuum_hours` is applied: loads record it as the target's
+  `delta.deletedFileRetentionDuration`, which Delta 4.5's `VACUUM` uses instead of
+  `RETAIN n HOURS`; before, VACUUM kept only Delta's default 7 days. Delta requires
+  `delta.logRetentionDuration` to be at least as long, so a `vacuum_hours` above the
+  target's log retention (30 days by default) also raises `delta.logRetentionDuration`
+  to `vacuum_hours` in the same commit; a longer log retention is never shortened.
+  (QA NEW-full-1)
+- `custom_selection` runs only a single read-only query; a statement is refused before it
+  runs with the new `CUSTOM_SELECTION_NOT_A_QUERY` (`HF-LOAD-028`) and no longer
+  changes tables or overwrites a `FULL_LOAD` target with its result. (QA C16, the
+  `custom_selection` part)
+- `optimize_command`: `where` columns and `zorder_by` columns are quoted identifiers and
+  `where` values exact string literals, so a quote, backslash or comment can neither
+  break the load nor widen the `OPTIMIZE` predicate; validation rejects `where` values
+  that are not a single bounded scalar (YAML alias chains). (QA C47, C62, C10 for the
+  `OPTIMIZE` and table-property SQL)
+- A failure while applying `partition_columns` is raised as the new `PARTITIONING_FAILED`
+  (`HF-LOAD-027`) with the feed and target, not as a raw Spark error. (QA NEW-failure-2)
+- `FULL_LOAD` with a `target.format` other than `delta` records its progress (the target
+  is always written as Delta), so an unchanged re-run writes nothing; the format is
+  logged as a warning. (QA C39)
+- `SCD_TYPE_2`: a load whose load time is not later than the target's newest validity
+  time fails with the new recoverable `LOAD_TIME_NOT_AFTER_TARGET` (`HF-LOAD-029`) before
+  the target is written, instead of writing versions that end before they start.
+  (QA C34)
 - `APPEND_LOAD`, `INCREMENTAL_CDC`, `SCD_TYPE_2`: only change data that really does not
   exist (vacuumed, not recorded, not readable across a schema change) is reported as
   `CHANGE_FEED_UNAVAILABLE` (`HF-LOAD-012`). Any other failure while reading the change
@@ -177,6 +218,75 @@ starting a release, rename `Unreleased` to the version and date.
   `SOURCE_CHANGED_DURING_CHECK` (`HF-DATA-QUALITY-017`); a source recreated, or a
   `custom_selection` that read another version than the checks, fails the load with
   `SOURCE_CHANGED_SINCE_CHECKS` (`HF-LOAD-026`). Nothing is written in either case.
+- Two different targets no longer share a staging table. The `<hash>` in the staging
+  name `<table_prefix><target namespace>_<hash>__<target name><table_suffix>` now covers
+  the catalog, the namespace parts and the table name (16 hex digits), and the readable
+  namespace part never contains `__`, so the first `__` always ends the hash. Before,
+  crafted names such as `sales.x_<h>__b` and `sales_<h>__x.b` staged in one table and
+  one feed's rows were loaded into the other feed's target (QA defect C56). Every
+  target gets a new staging table name; staging tables are rewritten on each load, so
+  the old ones are only left behind and can be dropped.
+- Catalog, namespace and table names are quoted with inner backticks doubled, and the
+  staging `table_prefix` and `table_suffix` are quoted as part of one identifier: a
+  backtick plus a comment can no longer end the identifier early and make
+  `DROP TABLE`, DDL or a `saveAsTable` hit another table. One pair of backticks around a
+  name is removed, as documented, so a target written `` `tgt` `` loads into `tgt`
+  (QA defect C10).
+- A load strategy whose `execute()` does not return a `LoadResult` is a failed feed: the
+  wave raises `HF-DISPATCH-002` (with a `TypeError` as cause) and later waves do not
+  start. Before, it was logged as a warning and counted as a successful load (QA defect
+  C53).
+- Feeds of a parallel wave run with the calling thread's Spark local properties
+  (scheduler pool, job group, job description) and session tags, like the feed of a
+  one-feed wave, so fair-scheduler pools apply and cancelling the job group also cancels
+  their Spark jobs (QA defect C54).
+- `Orchestrator.run()` raises any unexpected error while data quality checks run as
+  `DataQualityError` `HF-DATA-QUALITY-013` with the error as cause, never as a raw
+  exception; a `HanduflowError` raised by a check is re-raised unchanged (QA defect
+  NEW-failure-4).
+- `APPEND_LOAD`, `INCREMENTAL_CDC`, `SCD_TYPE_2`: a change range that Delta cannot read
+  with one schema (a column dropped or renamed through column mapping, or an overwrite
+  with `overwriteSchema`, after an earlier commit of the range) is read in segments of
+  one schema each and aligned onto the schema at `V`, instead of failing every run with
+  `CHANGE_FEED_UNAVAILABLE`. A removed column stays in the target, `NULL` for the rows
+  loaded after the removal, as documented. (QA C26, NEW-spark_delta-2)
+- `INCREMENTAL_CDC`, `SCD_TYPE_2`: a source column renamed, or dropped and added again,
+  in the range is refused with `SCHEMA_CHANGE_INCOMPATIBLE` (`HF-LOAD-019`) before
+  anything is written, instead of loading the column as `NULL` (or stale) for every key
+  the change feed does not show. The error names the recovery
+  (`handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON'`). (QA NEW-cdc-1)
+- A `TIMESTAMP_NTZ` column added to the source no longer fails every later load with
+  Delta's `DELTA_FEATURES_REQUIRE_MANUAL_ENABLEMENT`: the load enables the target's
+  `timestampNtz` table feature right before its data commit. (QA NEW-adversarial-4)
+- `APPEND_LOAD` snapshot comparison keeps `EXCEPT ALL`'s row equality but appends the
+  snapshot's own rows (`-0.0` stays `-0.0`), and compares `MAP` and `VARIANT` columns by
+  the row hash of those columns instead of failing with a raw `AnalysisException`. The
+  snapshot at `L` is aligned onto the schema at `V` before `enforce_schema`, so an
+  enforce_schema field added with a source column loads.
+  (QA C44, NEW-adversarial-6, C43)
+- `DUPLICATE_KEY` is raised (not a Python `ValueError`) when the duplicated key holds a
+  value Python cannot represent, such as a TIMESTAMP in year 1; the key values are
+  reported as strings. A key column named `count` no longer fails with
+  `AMBIGUOUS_REFERENCE`. (QA NEW-adversarial-5, C32)
+- Internal working columns use reserved `__x_` names, so source columns named like the
+  old `__hf_*` working columns load their own values. (QA C31)
+- The change feed and the older snapshot of a snapshot comparison are read with Spark's
+  `ignoreMissingFiles` / `ignoreCorruptFiles` off, so vacuumed change data is
+  `CHANGE_FEED_UNAVAILABLE` instead of silently lost updates. (QA C35)
+- A snapshot at `L` with a vacuumed data file, or whose commit log was cleaned up, is
+  `CHANGE_FEED_UNAVAILABLE` before anything is written, instead of a raw Spark error or
+  `SOURCE_UNREADABLE`. (QA C46)
+- A target that is not a Delta table is `TARGET_NOT_MANAGED`, even when it carries
+  copied `handuflow.*` properties (it was reported loaded with `target_version` -1).
+  (QA NEW-failure-3)
+- `FULL_LOAD` reloads a recreated source (its `handuflow.sourceTableId` changed) also
+  when its version restarted below `L` (it failed with `SOURCE_VERSION_REGRESSED`), and
+  reloads instead of reporting `UNCHANGED` when the source's table id cannot be read.
+  `HF-LOAD-010`'s message says which load types it covers. (QA C37)
+- An initial `FULL_LOAD` creates the target with its `handuflow.*` properties in the
+  data commit, as documented, instead of a separate `SET TBLPROPERTIES` commit. (QA C38)
+- Incremental loads read only the source history of their range
+  (`DeltaTable.history(n)`), not the whole retained history. (QA C51)
 
 ### Security
 
@@ -194,6 +304,14 @@ starting a release, rename `Unreleased` to the version and date.
   `<tmp>/handuflow`. It uses a private per-process directory made by `tempfile.mkdtemp`
   (mode 0700, current user) and raises the new error `HF-STORAGE-011` if that directory
   is not private any more (QA defect C60).
+
+### Documentation
+
+- docs/load-types.md states the limits that remain: a `custom_selection` query reads
+  the latest snapshot of every table it names, and `FULL_LOAD` only follows the declared
+  source (QA C40); an empty `STRING` partition value is stored as `NULL` (QA
+  NEW-adversarial-7); changing `partition_columns` of a target whose change feed another
+  feed reads breaks that feed (QA C48).
 
 ## [1.0.1] - 2026-12-22
 

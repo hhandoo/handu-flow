@@ -30,7 +30,10 @@ Every load type, every run, follows the same steps in this order:
      `FULL_LOAD` reloads the snapshot at `V`.
    - `L > V`: the source went back in time (it was recreated or restored). The load
      fails with `SOURCE_VERSION_REGRESSED`. To recover, drop the target and run again
-     (initial load).
+     (initial load). Exception: when `handuflow.sourceTableId` shows that the source was
+     recreated, `FULL_LOAD` reloads the snapshot at `V` whatever the version numbers (see
+     "Table properties"). When `FULL_LOAD` cannot read the source's table id, it reloads
+     rather than report the target unchanged.
 5. **Write the staging table.** The staging table (one per target, named by the staging
    layer settings) is dropped and rewritten with this load's change set plus the
    metadata columns. Staging is always complete before the target is touched.
@@ -39,7 +42,25 @@ Every load type, every run, follows the same steps in this order:
 7. **Record progress.** Set the target properties `handuflow.sourceVersion = V` and
    `handuflow.loadType`.
 8. **Maintain.** Apply `partition_columns`, run `optimize_command` when enabled, and run
-   vacuum with `feed_meta.vacuum_hours`.
+   vacuum with `feed_meta.vacuum_hours`. The load records `vacuum_hours` as the target's
+   `delta.deletedFileRetentionDuration` together with its progress (Delta 4.5 ignores
+   `VACUUM ... RETAIN n HOURS` and uses that property), so VACUUM keeps exactly
+   `vacuum_hours` of history. Delta requires `delta.logRetentionDuration` to be at least
+   as long, so a `vacuum_hours` above the target's log retention (30 days by default)
+   raises `delta.logRetentionDuration` to `vacuum_hours` in the same commit; a longer log
+   retention is kept. A failure of this step is raised as `PARTITIONING_FAILED`,
+   `OPTIMIZE_FAILED` or `VACUUM_FAILED`; the data and progress are already committed.
+   Two limits of partitioning (Delta's, not handu-flow's) apply:
+   - A `STRING` partition value `''` is stored by Delta as the null partition, so it
+     reads back as `NULL`, and the stored `__x_row_hash` (computed on `''`) no longer
+     matches the row. Do not partition on a column that can hold `''`, or map `''` to
+     another value in the source first.
+   - Changing `partition_columns` of an existing target rewrites the whole table. A
+     consumer that reads the target's change feed (an `APPEND_LOAD`, `INCREMENTAL_CDC`
+     or `SCD_TYPE_2` feed whose source is this target) cannot read across that rewrite
+     and fails with `CHANGE_FEED_UNAVAILABLE`; see "Recovering from
+     CHANGE_FEED_UNAVAILABLE". Choose the partition columns of a chained target when it
+     is created.
 9. **Report.** Return a `LoadResult` with the rows read, inserted, updated, deleted and
    written.
 
@@ -66,7 +87,10 @@ The business key is `feed_specs.composite_key` when that list is given, otherwis
 - A null in any key column of the change set: `NULL_KEY`.
 - The same key twice in an initial-load snapshot, twice in one source commit, or twice
   in the source snapshot at `V` for a key whose changes in `L+1 … V` show it was held
-  twice (see "Turning the change feed into one change per key"): `DUPLICATE_KEY`.
+  twice (see "Turning the change feed into one change per key"): `DUPLICATE_KEY`. The
+  error's `value` holds the key's values as strings (any value, such as a timestamp in
+  year 1, can be reported). A key column may have any non-reserved name, `count`
+  included.
 
 `APPEND_LOAD` does not match on keys.
 
@@ -82,6 +106,7 @@ The business key is `feed_specs.composite_key` when that list is given, otherwis
 | Change data (or the older snapshot of a snapshot comparison) can be read | incremental loads | load | `CHANGE_FEED_READ_FAILED` |
 | An existing target was loaded by the same load type (`handuflow.loadType`) | all | load | `LOAD_TYPE_MISMATCH` |
 | An existing target without `handuflow.loadType` is not reused | `APPEND_LOAD`, `INCREMENTAL_CDC`, `SCD_TYPE_2` | load | `TARGET_NOT_MANAGED` |
+| An existing target is a Delta table (copied `handuflow.*` properties on another format do not count) | `APPEND_LOAD`, `INCREMENTAL_CDC`, `SCD_TYPE_2` | load | `TARGET_NOT_MANAGED` |
 | No source column starts with `__x_` or is named `_change_type`, `_commit_version` or `_commit_timestamp` | all | load | `RESERVED_COLUMN` |
 
 `FULL_LOAD` still replaces an existing target that has no `handuflow.loadType`, as it
@@ -94,6 +119,13 @@ history no longer holds the versions, or the change feed cannot be read across a
 change. Any other failure while reading it (a network or storage error, a lost executor)
 is `CHANGE_FEED_READ_FAILED`. Nothing has been written then and the change data may
 still exist: run the load again, and do not drop the target.
+
+The change feed and the older snapshot of a snapshot comparison are never read with
+Spark's `spark.sql.files.ignoreMissingFiles` or `spark.sql.files.ignoreCorruptFiles`
+on, since those would silently skip vacuumed change data. When the session has either
+set to `true`, the load switches both off while it reads them (for the whole
+SparkSession, so reads of other feeds running at that moment are strict too), keeps the
+change rows it read for the rest of the load, and puts the settings back.
 
 ### Recovering from CHANGE_FEED_UNAVAILABLE
 
@@ -141,6 +173,26 @@ the business columns in **sorted column-name order**, serialized with `to_json`.
 
 - Reordering source columns never looks like a change.
 - A newly added column that is null does not change existing hashes.
+- The hash does not depend on session settings: `to_json` runs with the time zone UTC,
+  microsecond timestamps and `ignoreNullFields = true` passed explicitly, and `DATE` and
+  `TIMESTAMP` values are written as the default formatter writes them
+  (`yyyy-MM-dd`, `yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'` in UTC), from the proleptic Gregorian
+  calendar, whatever `spark.sql.legacy.timeParserPolicy` says.
+- Values whose `to_json` text would not identify them are written so that it does,
+  without changing the text, and so the hash, of any other value: a `STRING` that is not
+  valid UTF-8 is written as its repaired text followed by U+FFFD and the hex of its
+  bytes (to_json alone writes every invalid byte as U+FFFD, so different values
+  collided), and a `MAP` whose keys are `BINARY`, `ARRAY` or `STRUCT` is written as the
+  array of its entries sorted by key (to_json alone wrote such a key as a JVM object
+  identity, different on every read).
+- A `MAP` with other keys is written in the order Spark stores its entries, so the same
+  entries stored in another order give another hash.
+
+Delta's change feed itself returns some values differently from the table: in Delta
+4.5 a `STRING` that is not valid UTF-8 comes back with U+FFFD, and a `DATE` from
+1582-10-05 to 1582-10-14 comes back as 1582-10-15. The incremental load types read
+changes from the change feed, so the target stores those values as the change feed
+returns them.
 
 Staging rows for `INCREMENTAL_CDC` and `SCD_TYPE_2` also carry `__x_change`
 (`upsert` or `delete`). It is never written to the target.
@@ -155,7 +207,10 @@ Staging rows for `INCREMENTAL_CDC` and `SCD_TYPE_2` also carry `__x_change`
 | `__x_is_deleted` | `true` on the version that was closed because the key was deleted |
 
 The load time is captured once per load, so every row a load writes has the same
-timestamp.
+timestamp. An `SCD_TYPE_2` load whose load time (the driver's clock) is not later than
+every `__x_valid_from` and `__x_valid_to` already in the target fails with
+`LOAD_TIME_NOT_AFTER_TARGET` before the target is written, so a driver clock that is
+behind never closes a version before it started.
 
 ## When the change feed cannot be trusted
 
@@ -175,11 +230,18 @@ reading the change feed:
   with the source snapshot at `L`, keeps the result right after a run that stopped
   between steps 6 and 7: such a target already holds changes after `L`.
 - **`APPEND_LOAD`:** rows present at `V` and not at `L` (`EXCEPT ALL` on the business
-  columns) are appended.
+  columns) are appended. Rows are compared as `EXCEPT ALL` compares them, counting how
+  often each occurs, but the appended rows are the snapshot's own rows, value for value
+  (`-0.0` stays `-0.0`). `MAP` and `VARIANT` columns (also nested), which Spark cannot
+  compare, are compared by the row hash (below) of just those columns. The snapshot at `L` is
+  aligned onto the schema at `V` before `feed_specs.enforce_schema` is applied, as on
+  the change feed path: a column added since `L` is `NULL` there.
 
 The load logs at WARNING that it used a snapshot comparison, and why. The source snapshot
-at `L` must be readable for every load type; if either snapshot does not exist any more,
-the load fails with `CHANGE_FEED_UNAVAILABLE` (a read that fails for another reason is
+at `L` must be readable for every load type: every data file of it is checked before
+anything is written. If either snapshot does not exist any more (a data file was
+vacuumed, or its commit log was cleaned up), the load fails with
+`CHANGE_FEED_UNAVAILABLE` (a read that fails for another reason is
 `CHANGE_FEED_READ_FAILED`).
 
 ## Turning the change feed into one change per key
@@ -215,6 +277,16 @@ most one change per key:
 
 The target is overwritten with the staging rows in one commit, schema included. Added
 source columns appear, dropped ones disappear and type changes apply.
+
+With `custom_selection`, the SQL file's query replaces the source read. Spark resolves
+each table the query names when the query runs, so the query reads the latest snapshot
+of each of them, not the source at `V`: a source commit that lands while the load runs
+can be loaded under the version `V` (for a feed with `PRE_LOAD` checks the run
+snapshot guard refuses that case with `SOURCE_CHANGED_SINCE_CHECKS`, see "The run
+snapshot and its limits"). Change detection only follows the declared source:
+when only another table the query reads changes, the next run is `UNCHANGED` and the
+target follows that change at the next commit of the source. Point `source` at the
+table that changes, or make sure the source gets a commit when the other tables change.
 
 ### APPEND_LOAD
 
@@ -291,9 +363,41 @@ become a single new version.
     there.
   - A **type change** of an existing column fails the load with
     `SCHEMA_CHANGE_INCOMPATIBLE` before anything is written to the target.
+  - A column added with a type that needs a Delta table feature the target does not
+    have yet: for `TIMESTAMP_NTZ` (also inside a struct, array or map) the load enables
+    the target's `timestampNtz` feature in one `ALTER TABLE` commit right before the
+    data commit.
+
+  Delta reads a change feed range with a single schema and refuses a range across a
+  non-additive schema change (a column dropped or renamed through column mapping, or
+  an overwrite with `overwriteSchema`) after an earlier commit of the range. The load
+  then reads the range in segments, each starting at such a change and read with its
+  own schema, and aligns every segment onto the schema at `V`: a column renamed later
+  in the range takes its new name, a column removed later is `NULL` for those rows (as
+  for any row loaded after the removal), and a column whose type differs from its type
+  at `V` is `SCHEMA_CHANGE_INCOMPATIBLE`. The load logs the segments at WARNING.
+
+  **Renamed columns** (column mapping, `ALTER TABLE ... RENAME COLUMN`):
+  - `APPEND_LOAD`: the new name is an added column and the old name a removed one.
+    Rows already in the target keep their value under the old name; the rows a load
+    appends after the rename (including rows inserted before it within the range being
+    loaded) have it under the new name.
+  - `INCREMENTAL_CDC` and `SCD_TYPE_2`: the change feed only holds the rows that
+    changed, but a rename gives every row a value under the new name. The load fails
+    with `SCHEMA_CHANGE_INCOMPATIBLE` before anything is written, and so does a column
+    dropped and added again under the same name (every row is then `NULL` there, which
+    the change feed does not show either). To recover, set
+    `handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON'` on the target: the next run
+    compares the source snapshot at `V` with the target, so every key whose row changed
+    is loaded again (for `SCD_TYPE_2` a new version) and the old column is `NULL` for
+    them.
 
 `feed_specs.enforce_schema`, when set, selects and casts the change set to its fields
-before staging. It works the same way for every load type.
+before staging. It works the same way for every load type. A non-null value that its
+type cannot hold (`'x'` or `3000000000` as an `integer`, `99999999999.99` as
+`decimal(10,2)`) fails the load with `ENFORCE_SCHEMA_MISMATCH` before the target is
+written, whatever `spark.sql.ansi.enabled` says; it is never loaded as `NULL` or as a
+wrapped number.
 
 ## Re-runs
 
@@ -493,7 +597,10 @@ with `CHANGE_FEED_UNAVAILABLE`; see "Recovering from CHANGE_FEED_UNAVAILABLE".
 | `handuflow.nextLoadMode` | target, by an operator | `SNAPSHOT_COMPARISON`: the next incremental load uses a snapshot comparison instead of the change feed, then removes the property. Other values are ignored with a WARNING. |
 
 An initial load creates the target with these properties in the same commit as its
-data. Later loads set them in one `ALTER TABLE` commit right after the data commit.
+data (for every load type, `FULL_LOAD` included). Later loads set them in one
+`ALTER TABLE` commit right after the data commit. A `FULL_LOAD` that replaces an
+existing target without `handuflow.loadType` overwrites it and then sets the properties
+in that `ALTER TABLE` commit.
 
 ### APPEND_LOAD re-runs when the source moved on
 
@@ -539,6 +646,9 @@ as described above; otherwise only the later inserts are appended.
 | `TARGET_LEASE_LOST` (this run's lease expired, was taken over or broken; recoverable) | `HF-LOAD-024` |
 | `TARGET_LEASE_UNSUPPORTED` (the target cannot hold a lease) | `HF-LOAD-025` |
 | `SOURCE_CHANGED_SINCE_CHECKS` (the source changed after the `PRE_LOAD` checks pinned it; recoverable) | `HF-LOAD-026` |
+| `PARTITIONING_FAILED` (applying `partition_columns` in step 8 failed, after the data and progress commits) | `HF-LOAD-027` |
+| `CUSTOM_SELECTION_NOT_A_QUERY` (the custom selection SQL file is not one read-only query; nothing ran) | `HF-LOAD-028` |
+| `LOAD_TIME_NOT_AFTER_TARGET` (`SCD_TYPE_2`: the driver's clock is not later than the target's newest validity time; recoverable) | `HF-LOAD-029` |
 
 The validation errors are `LOAD_TYPE_REQUIRES_DELTA` (`HF-VALIDATION-103`),
 `LOAD_TYPE_CUSTOM_SELECTION_UNSUPPORTED` (`HF-VALIDATION-104`) and

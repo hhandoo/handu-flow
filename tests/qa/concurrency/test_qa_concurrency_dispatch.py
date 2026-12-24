@@ -67,7 +67,7 @@ def _pre_load_check(feed_id: str) -> list[dict]:
 def test_a_strategy_that_returns_no_load_result_does_not_count_as_a_successful_load(
     world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """QA-DEFECT C53.
+    """Regression for QA defect C53 (fixed).
 
     docs/API_REFERENCE.md lower-level API: "Strategy(load_manifest, context).execute()
     -> LoadResult loads one feed"; docs/ARCHITECTURE.md "Load strategies": "6. Return a
@@ -121,7 +121,7 @@ def test_a_strategy_that_returns_no_load_result_does_not_count_as_a_successful_l
 def test_parallel_feeds_run_with_the_callers_spark_local_properties(
     world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """QA-DEFECT C54.
+    """Regression for QA defect C54 (fixed).
 
     docs/ARCHITECTURE.md: "Feeds in the same wave share one SparkSession and run in
     parallel threads"; handu-flow "runs inside your Spark driver process and uses the
@@ -270,7 +270,7 @@ def _colliding_targets(base: str) -> tuple[tuple[str, str], tuple[str, str]]:
 
 
 def test_two_different_targets_never_share_a_staging_table_name() -> None:
-    """QA-DEFECT C56.
+    """Regression for QA defect C56 (fixed).
 
     docs/load-types.md step 5: "The staging table (one per target, named by the staging
     layer settings) is dropped and rewritten with this load's change set". docs/
@@ -304,7 +304,7 @@ def test_two_different_targets_never_share_a_staging_table_name() -> None:
 def test_colliding_staging_names_do_not_load_one_feeds_rows_into_another_target(
     world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """QA-DEFECT C56 (data impact).
+    """Regression for QA defect C56 (fixed) (data impact).
 
     Same documents as above, plus docs/load-types.md "FULL_LOAD": "An exact copy of the
     source" and "6. Load the target from staging, and only from staging".

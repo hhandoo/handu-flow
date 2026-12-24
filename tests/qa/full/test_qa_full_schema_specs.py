@@ -215,9 +215,10 @@ def test_optimize_command_runs_where_and_zorder_after_the_load(world: World) -> 
     """docs/CONFIGURATION.md optimize_command: "enabled (bool), where (map of column ->
     value), zorder_by (list). Runs OPTIMIZE after the load."; docs/load-types.md step 8 and
     "target_version: The target's Delta version after the load and its maintenance". The
-    OPTIMIZE commit follows the data and property commits, has the WHERE predicate and the
-    ZORDER BY columns, rewrites only the p = 'a' partition, changes no data; the target
-    still equals the snapshot."""
+    OPTIMIZE commit follows the data commit (which, for this initial load, also carries the
+    properties: "Table properties", QA defect C38), has the WHERE predicate and the ZORDER
+    BY columns, rewrites only the p = 'a' partition, changes no data; the target still
+    equals the snapshot."""
     spark = world.spark
     schema = "id INT, p STRING, v INT"
     world.create_source(schema, [(i, "a" if i % 2 else "b", 100 - i) for i in range(1, 21)])
@@ -230,9 +231,9 @@ def test_optimize_command_runs_where_and_zorder_after_the_load(world: World) -> 
     operations = history(spark, world.tgt())
     names = [op for _, op, _ in operations]
     optimize_at = names.index("OPTIMIZE")
-    assert optimize_at == 2, names
+    assert optimize_at == 1, names
     assert names[0] in ("CREATE TABLE AS SELECT", "CREATE OR REPLACE TABLE AS SELECT"), names
-    assert names[1] == "SET TBLPROPERTIES", names
+    assert "SET TBLPROPERTIES" not in names, names
     parameters = operations[optimize_at][2]
     assert parameters["zOrderBy"] == '["v"]'
     assert re.search(r"\bp\b\s*=\s*'?a'?", parameters["predicate"]), parameters

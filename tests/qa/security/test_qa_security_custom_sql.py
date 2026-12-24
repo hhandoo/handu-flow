@@ -64,7 +64,7 @@ def _victim_exists(world: World) -> bool:
 def test_custom_selection_statement_is_not_executed_and_target_is_kept(
     world: World, tmp_path: Path, statement: str
 ) -> None:
-    """QA-DEFECT C16. CONFIGURATION.md: "The SQL file's query replaces reading the
+    """Regression for QA defect C16 (fixed, custom_selection part). CONFIGURATION.md: "The SQL file's query replaces reading the
     source table". The first load uses a SELECT and fills the target; then the SQL file
     is changed to a statement and the source gets a new commit (FULL_LOAD reloads).
 
@@ -163,6 +163,30 @@ def test_custom_selection_select_still_loads_the_query_result(world: World, tmp_
     version = latest_version(world.spark, world.src())
     sql_file = tmp_path / "selection.sql"
     sql_file.write_text(f"SELECT id, name FROM {world.src()} WHERE id % 2 = 1", "utf-8")
+
+    result = world.load(
+        "FULL_LOAD", custom_selection=CustomSelection(enabled=True, sql_file=str(sql_file))
+    )
+
+    assert result.success
+    expected = [r for r in snapshot(world.spark, world.src(), version) if r["id"] % 2 == 1]
+    actual = table_rows(world.spark, world.tgt())
+    assert_same_rows(expected, actual, business_columns(actual[0]))
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [";", "; -- trailing note", ";\n/* end of file */\n", "\n-- note, no semicolon\n"],
+)
+def test_custom_selection_query_with_a_trailing_comment_still_loads(
+    world: World, tmp_path: Path, ending: str
+) -> None:
+    """Regression for the review of QA defect C16 (fixed): a single query ending with a
+    semicolon and a comment after it (allowed before the fix) still loads its result."""
+    world.create_source(SCHEMA, ROWS)
+    version = latest_version(world.spark, world.src())
+    sql_file = tmp_path / "selection.sql"
+    sql_file.write_text(f"SELECT id, name FROM {world.src()} WHERE id % 2 = 1{ending}", "utf-8")
 
     result = world.load(
         "FULL_LOAD", custom_selection=CustomSelection(enabled=True, sql_file=str(sql_file))

@@ -60,8 +60,9 @@ class LoadErrors:
         code="HF-LOAD-010",
         message=(
             "The source went back in time: its Delta version is older than the version the "
-            "target was last loaded from, or the source table was recreated. To recover, drop "
-            "the target table so the next run does an initial load."
+            "target was last loaded from, or (APPEND_LOAD, INCREMENTAL_CDC, SCD_TYPE_2) the "
+            "source table was recreated. FULL_LOAD reloads a recreated source instead. To "
+            "recover, drop the target table so the next run does an initial load."
         ),
     )
 
@@ -97,7 +98,8 @@ class LoadErrors:
         code="HF-LOAD-014",
         message=(
             "The target exists but was not created by this handu-flow load type "
-            "(handuflow.loadType or handuflow.sourceVersion is missing); it is not reused."
+            "(handuflow.loadType or handuflow.sourceVersion is missing, or it is not a Delta "
+            "table); it is not reused."
         ),
     )
 
@@ -131,7 +133,13 @@ class LoadErrors:
 
     SCHEMA_CHANGE_INCOMPATIBLE = ErrorDefinition(
         code="HF-LOAD-019",
-        message="The type of an existing column changed in the source; the target was not changed.",
+        message=(
+            "The type of an existing column changed in the source, or (INCREMENTAL_CDC, "
+            "SCD_TYPE_2) a source column was renamed, or dropped and added again, within the "
+            "versions to load; the target was not changed. For a rename or a drop and re-add, "
+            "set the target table property handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON' so "
+            "the next run compares the source snapshot with the target."
+        ),
     )
 
     CUSTOM_SELECTION_NOT_SUPPORTED = ErrorDefinition(
@@ -161,7 +169,7 @@ class LoadErrors:
         recoverable=True,
     )
 
-    # C30/C18 lease and run snapshot (numbers may be renumbered at merge)
+    # C30/C18 lease and run snapshot
     TARGET_LEASE_HELD = ErrorDefinition(
         code="HF-LOAD-023",
         message=(
@@ -201,6 +209,37 @@ class LoadErrors:
             "checked: the source table was replaced (its Delta table id changed), or "
             "feed_specs.custom_selection would read or read a different source version "
             "than the pinned one. Nothing was written. Run the load again."
+        ),
+        recoverable=True,
+    )
+
+    PARTITIONING_FAILED = ErrorDefinition(
+        code="HF-LOAD-027",
+        message=(
+            "Applying feed_specs.partition_columns to the target table failed (for example a "
+            "partition column the target does not have). The load's data and progress were "
+            "already committed; fix partition_columns, and the next run that loads a source "
+            "change partitions the target."
+        ),
+    )
+
+    CUSTOM_SELECTION_NOT_A_QUERY = ErrorDefinition(
+        code="HF-LOAD-028",
+        message=(
+            "The custom selection SQL file holds a statement, not a read-only query: it "
+            "must hold exactly one query (SELECT, WITH, VALUES, TABLE or FROM ... SELECT). "
+            "Statements such as INSERT, DELETE, DROP, CREATE or SET are refused before "
+            "anything runs."
+        ),
+    )
+
+    LOAD_TIME_NOT_AFTER_TARGET = ErrorDefinition(
+        code="HF-LOAD-029",
+        message=(
+            "The load time (the driver's clock, UTC) is not later than the newest validity "
+            "time already in the SCD_TYPE_2 target, so the new versions would break the "
+            "target's history. Nothing was written. Check the driver's clock and run the "
+            "load again."
         ),
         recoverable=True,
     )
