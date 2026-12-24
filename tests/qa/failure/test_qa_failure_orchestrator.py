@@ -190,15 +190,16 @@ def test_failed_post_load_check_reports_the_stage_and_keeps_the_loads(
 def test_post_load_check_that_cannot_execute_is_reported_as_a_handuflow_error(
     world: World, tmp_path: Path, task_fault: TaskFault
 ) -> None:
-    """QA-DEFECT NEW-failure-4: a Spark failure inside a POST_LOAD check escapes raw.
+    """Regression for QA defect NEW-failure-4 (fixed): a Spark failure inside a POST_LOAD
+    check used to escape raw.
 
     README "Errors and logging": "All handu-flow errors are HanduflowError subclasses with
     a stable code"; ERROR_CODES.md defines HF-DATA-QUALITY-013 CHECK_EXECUTION_FAILED
     ("The data quality check execution failed.") and HF-DATA-QUALITY-999 UNKNOWN. The
     null_check's count job fails in a task (as an executor loss or a storage error would).
     Expected: RunResult(success=False, stage=POST_LOAD_CHECKS) or a HanduflowError with a
-    code; the load stays committed either way. Actual: the raw pyspark exception
-    propagates out of Orchestrator.run.
+    code; the load stays committed either way. Was: the raw pyspark exception
+    propagated out of Orchestrator.run.
     """
 
     world.create_source(SCHEMA, BASE_ROWS)

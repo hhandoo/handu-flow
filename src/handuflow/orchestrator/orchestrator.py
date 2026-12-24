@@ -6,6 +6,7 @@ from ..data_quality import DataQualityManager
 from ..data_quality.dataclass.result import CheckResult
 from ..platform.configurator import SystemConfigurator
 from ..platform.configurator.dataclasses.context import ConfigurationContext
+from ..platform.exceptions import DataQualityError, DataQualityErrors, HanduflowError
 from ..platform.validation import ValidationResult, ValidationRunner
 from .run_result import RunResult, RunStage
 
@@ -23,6 +24,8 @@ class Orchestrator:
         reported in the returned RunResult; nothing is loaded after a failed
         validation or pre-load check, and loads are not undone after a failed
         post-load check. An error raised while loading is logged and re-raised.
+        A check that cannot run raises a HanduflowError: an unexpected error is
+        raised as DataQualityError HF-DATA-QUALITY-013 with the error as its cause.
         """
         config_context = self.__get_configuration_context()
         logger = config_context.logging.logger
@@ -102,9 +105,26 @@ class Orchestrator:
     def __enforce_data_quality(
         configuration_context: ConfigurationContext, run_type: str
     ) -> list[CheckResult]:
-        """Run the run_type checks; log each failed one at ERROR and return them."""
+        """Run the run_type checks; log each failed one at ERROR and return them.
+
+        A check that cannot run is not a failed check: its HanduflowError is
+        re-raised, and any other error (for example a Spark task failure) is raised
+        as DataQualityError CHECK_EXECUTION_FAILED with the error as its cause.
+        """
         logger = configuration_context.logging.logger
-        results = DataQualityManager(configuration_context).run(run_type)
+        try:
+            results = DataQualityManager(configuration_context).run(run_type)
+        except HanduflowError:
+            raise
+        except Exception as error:
+            logger.exception(
+                "[%s] data quality checks could not run, terminating workflow: %s",
+                run_type,
+                error,
+            )
+            raise DataQualityError(
+                DataQualityErrors.CHECK_EXECUTION_FAILED, cause=error, run_type=run_type
+            ) from error
 
         failed_checks = [result for result in results if not result.is_passed]
         for result in failed_checks:

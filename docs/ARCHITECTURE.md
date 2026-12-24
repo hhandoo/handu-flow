@@ -39,13 +39,17 @@ Orchestrator(spark, directory).run()
 ├─ 5. Plan           LoadPlanner orders feeds by depends_on into waves
 │                    (Kahn's algorithm; cycles are rejected).
 ├─ 6. Dispatch       LoadDispatcher runs the waves in order; the feeds of one wave run
-│                    in a thread pool (one thread per feed). A failed feed stops the
-│                    later waves and raises DataFlowError (HF-DISPATCH-002).
+│                    in a thread pool (one thread per feed) with the caller's Spark
+│                    local properties. A failed feed (an exception, a LoadResult with
+│                    success=False, or no LoadResult at all) stops the later waves
+│                    and raises DataFlowError (HF-DISPATCH-002).
 ├─ 7. Load           Per feed, the strategy for its load type (below).
 │
 └─ 8. Post-load DQ   DataQualityManager.run("POST_LOAD") on the targets.
                      Any failed check → RunResult(success=False, stage=POST_LOAD_CHECKS);
-                     otherwise RunResult(success=True, stage=COMPLETED).
+                     otherwise RunResult(success=True, stage=COMPLETED). A check that
+                     cannot run raises a HanduflowError (unexpected errors:
+                     DataQualityError HF-DATA-QUALITY-013, cause attached).
 ```
 
 ## Load strategies
@@ -68,7 +72,16 @@ behaviour each type guarantees is specified in [load-types.md](load-types.md).
 
 ## Concurrency and consistency
 
-- Feeds in the same wave share one `SparkSession` and run in parallel threads.
+- Feeds in the same wave share one `SparkSession` and run in parallel threads. Each
+  thread starts with the calling thread's Spark local properties (scheduler pool, job
+  group, job description) and session tags, through `pyspark.inheritable_thread_target`,
+  so fair-scheduler pools and job-group cancellation apply to every feed.
+- Each target has its own staging table: the name's hash covers the target's catalog,
+  namespace and name, and the readable part before it never contains `__`, so two
+  different targets cannot map to the same staging name.
+- Every identifier part is back-quoted with inner backticks doubled; one pair of
+  backticks around a configured name is removed first (`Address`,
+  `StagingLayerConfiguration`).
 - Each feed's target is written in a single Delta commit, so a target is never left
   half-written. There is **no** atomicity across tables: if a wave fails, feeds that
   already committed stay committed.
