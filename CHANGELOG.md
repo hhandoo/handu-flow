@@ -28,6 +28,15 @@ starting a release, rename `Unreleased` to the version and date.
 
 - `SECURITY.md` states what feed and configuration authors can do (configuration is
   trusted code).
+
+### Documentation
+
+- docs/load-types.md states the limits that remain: a `custom_selection` query reads
+  the latest snapshot of every table it names, and `FULL_LOAD` only follows the declared
+  source (QA C40); an empty `STRING` partition value is stored as `NULL` (QA
+  NEW-adversarial-7); changing `partition_columns` of a target whose change feed another
+  feed reads breaks that feed (QA C48).
+
 ### Fixed
 
 - `__x_row_hash` no longer depends on session settings: `ignoreNullFields` is passed to

@@ -44,6 +44,17 @@ Every load type, every run, follows the same steps in this order:
    `VACUUM ... RETAIN n HOURS` and uses that property), so VACUUM keeps exactly
    `vacuum_hours` of history. A failure of this step is raised as `PARTITIONING_FAILED`,
    `OPTIMIZE_FAILED` or `VACUUM_FAILED`; the data and progress are already committed.
+   Two limits of partitioning (Delta's, not handu-flow's) apply:
+   - A `STRING` partition value `''` is stored by Delta as the null partition, so it
+     reads back as `NULL`, and the stored `__x_row_hash` (computed on `''`) no longer
+     matches the row. Do not partition on a column that can hold `''`, or map `''` to
+     another value in the source first.
+   - Changing `partition_columns` of an existing target rewrites the whole table. A
+     consumer that reads the target's change feed (an `APPEND_LOAD`, `INCREMENTAL_CDC`
+     or `SCD_TYPE_2` feed whose source is this target) cannot read across that rewrite
+     and fails with `CHANGE_FEED_UNAVAILABLE`; see "Recovering from
+     CHANGE_FEED_UNAVAILABLE". Choose the partition columns of a chained target when it
+     is created.
 9. **Report.** Return a `LoadResult` with the rows read, inserted, updated, deleted and
    written.
 
@@ -240,6 +251,14 @@ most one change per key:
 
 The target is overwritten with the staging rows in one commit, schema included. Added
 source columns appear, dropped ones disappear and type changes apply.
+
+With `custom_selection`, the SQL file's query replaces the source read. Spark resolves
+each table the query names when the query runs, so the query reads the latest snapshot
+of each of them, not the source at `V`: a source commit that lands while the load runs
+can be loaded under the version `V`. Change detection only follows the declared source:
+when only another table the query reads changes, the next run is `UNCHANGED` and the
+target follows that change at the next commit of the source. Point `source` at the
+table that changes, or make sure the source gets a commit when the other tables change.
 
 ### APPEND_LOAD
 
