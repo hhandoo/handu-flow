@@ -368,3 +368,43 @@ def test_a_full_load_upstream_that_repartitions_stops_the_append_load(world: Wor
         _append(world, cur, mart, "qa-run-2")
     assert caught.value.code == "HF-LOAD-012"
     assert table_rows(world.spark, ".".join(mart)) == before
+
+
+@pytest.mark.parametrize("new_column", [False, True])
+@pytest.mark.parametrize("position", ["first", "last", "only"])
+def test_a_repartition_is_noticed_anywhere_in_the_range(
+    world: World, position: str, new_column: bool
+) -> None:
+    """A source overwritten by hand with another partitioning, at any place of the range and
+    together with a new column too, must not have its rows appended again."""
+
+    world.create_source("id INT, region STRING", [(1, "a"), (2, "b")])
+    assert world.load("APPEND_LOAD", run_id="qa-run-1").success
+    before = table_rows(world.spark, world.tgt())
+    if position == "last":
+        world.sql(f"INSERT INTO {world.src()} VALUES (3, 'c')")
+    frame = world.spark.table(world.src())
+    if new_column:
+        frame = frame.selectExpr("*", "1 AS extra")
+    (
+        frame.write.format("delta")
+        .mode("overwrite")
+        .option("overwriteSchema", "true")
+        .partitionBy("region")
+        .saveAsTable(world.src())
+    )
+    if position == "first":
+        world.sql(f"INSERT INTO {world.src()} (id, region) VALUES (3, 'c')")
+    with pytest.raises(DataFlowError) as caught:
+        world.load("APPEND_LOAD", run_id="qa-run-2")
+    assert caught.value.code == "HF-LOAD-012"
+    assert table_rows(world.spark, world.tgt()) == before
+
+
+def test_an_overwrite_with_the_same_partitioning_is_still_appended(world: World) -> None:
+    """docs/load-types.md "APPEND_LOAD": the rows of an overwrite are appended again."""
+
+    world.create_source("id INT, region STRING", [(1, "a")], partitioned_by=["region"])
+    assert world.load("APPEND_LOAD", run_id="qa-run-1").success
+    world.sql(f"INSERT OVERWRITE {world.src()} VALUES (2, 'b'), (1, 'a')")
+    assert world.load("APPEND_LOAD", run_id="qa-run-2").records_inserted == 2

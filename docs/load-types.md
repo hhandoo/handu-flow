@@ -65,12 +65,12 @@ Every load type, every run, follows the same steps in this order:
      that reads the target as its source is not affected: `APPEND_LOAD` skips a marked
      commit, and for `INCREMENTAL_CDC` and `SCD_TYPE_2` the rows are unchanged.
    - A `FULL_LOAD` target gets its new partitioning in the same commit as its new rows, so
-     that commit is not marked. An `APPEND_LOAD` that has to read across it, or across a
-     partitioning change made by something else, fails with `CHANGE_FEED_UNAVAILABLE`
+     that commit is not marked. An `APPEND_LOAD` with such a commit in its range, or one
+     where something else repartitioned the source, fails with `CHANGE_FEED_UNAVAILABLE`
      instead of appending every row again; see "Recovering from CHANGE_FEED_UNAVAILABLE".
-     This is not noticed, and every row is appended again as for any overwrite (see
-     `APPEND_LOAD` below), when the load's range starts at that commit or when the commit
-     changed the columns too. Do not repartition a source of an `APPEND_LOAD` by hand.
+     For this the load compares the partition columns before and after every commit of
+     the range that overwrote the source. Where Spark does not say what they were (a
+     Spark Connect session), a range with an overwrite fails the same way.
      Other consumers of the change feed see the rewrite.
 9. **Report.** Return a `LoadResult` with the rows read, inserted, updated, deleted and
    written.
@@ -214,14 +214,38 @@ the business columns in **sorted column-name order**, serialized with `to_json`.
   collided), and a `MAP` whose keys are `BINARY`, `ARRAY` or `STRUCT` is written as the
   array of its entries sorted by key (to_json alone wrote such a key as a JVM object
   identity, different on every read).
-- A `MAP` with other keys is written in the order Spark stores its entries, so the same
-  entries stored in another order give another hash.
+- A `MAP` with other keys is written with its entries sorted by key, since a map has no
+  order: the same entries stored in another order give the same hash. (A map that holds a
+  key twice, which Spark never writes, is written in its stored order.)
 
-Delta's change feed itself returns some values differently from the table: in Delta
-4.5 a `STRING` that is not valid UTF-8 comes back with U+FFFD, and a `DATE` from
-1582-10-05 to 1582-10-14 comes back as 1582-10-15. The incremental load types read
-changes from the change feed, so the target stores those values as the change feed
-returns them.
+Releases up to 1.0.1 wrote a map in its stored order, so a row with a map can get another
+hash after an upgrade although nothing in it changed. A snapshot comparison compares the
+values too and does not count that as a change. When the change feed delivers such a row
+again with the same values, it is loaded once more (`SCD_TYPE_2`: one extra version).
+
+### Values the change feed alters
+
+Delta's change feed returns some values differently from the table. In Delta 4.5 a `STRING`
+that is not valid UTF-8 comes back with U+FFFD for the invalid bytes, and a `DATE` or
+`TIMESTAMP` from 1582-10-05 to 1582-10-14 comes back on 1582-10-15. The incremental load
+types recognise such rows, also when the value is inside an array, map or struct, and
+take them from the source table, so the target holds the exact value:
+
+- `INCREMENTAL_CDC` and `SCD_TYPE_2` take the row of such a key from the source snapshot at
+  `V`. When the key itself holds such a value, the whole change set comes from comparing
+  that snapshot with the target.
+- `APPEND_LOAD` takes the inserted rows from the data files their commit added. When one
+  commit both updated and inserted rows that look the same in the change feed but are
+  not, the load fails with `CHANGE_FEED_UNAVAILABLE` rather than guess; see "Recovering
+  from CHANGE_FEED_UNAVAILABLE".
+
+Delta itself can also miss such a text in a filter (`WHERE name = <text>` finds nothing,
+because of its data skipping); `hex(name) = '...'` finds it. handu-flow matches keys with
+joins, which are not affected.
+
+Text that really contains U+FFFD is read from the table in the same way. Rows that releases
+up to 1.0.1 loaded with altered values are corrected when their key changes again, or for
+all keys by one snapshot comparison (`handuflow.nextLoadMode`, above).
 
 Staging rows for `INCREMENTAL_CDC` and `SCD_TYPE_2` also carry `__x_change`
 (`upsert` or `delete`). It is never written to the target.
@@ -298,7 +322,8 @@ most one change per key:
    `V` instead: held once at `V`, it is an upsert of that row; not held, a delete;
    held more than once, `DUPLICATE_KEY`. Such a key keeps the commit version of its
    last change as `__x_source_version`. Ordinary inserts, updates and deletes never
-   need the snapshot.
+   need the snapshot, unless the change feed altered their values (see "Values the change
+   feed alters").
 
 ## Loading the target from staging
 
@@ -307,15 +332,30 @@ most one change per key:
 The target is overwritten with the staging rows in one commit, schema included. Added
 source columns appear, dropped ones disappear and type changes apply.
 
-With `custom_selection`, the SQL file's query replaces the source read. Spark resolves
-each table the query names when the query runs, so the query reads the latest snapshot
-of each of them, not the source at `V`: a source commit that lands while the load runs
-can be loaded under the version `V` (for a feed with `PRE_LOAD` checks the run
-snapshot guard refuses that case with `SOURCE_CHANGED_SINCE_CHECKS`, see "The run
-snapshot and its limits"). Change detection only follows the declared source:
-when only another table the query reads changes, the next run is `UNCHANGED` and the
-target follows that change at the next commit of the source. Point `source` at the
-table that changes, or make sure the source gets a commit when the other tables change.
+With `custom_selection`, the SQL file's query replaces the source read. Every Delta table
+the query names is read at one version, noted when the load is planned: the declared source
+at `V`, any other table at its latest version. A commit to one of them while the load runs
+is loaded by the next run.
+
+The target is loaded again when any of these changed since the last load, even if the
+source did not: the text of the query, the version of a table it reads, the text of a view
+it reads, or whether `custom_selection` is enabled. The load records a fingerprint of them
+in the target property `handuflow.selectionFingerprint`. The first run after an upgrade from
+a release without it loads the target once.
+
+What this cannot cover:
+
+- A table read through a **view** cannot be read at a version. It is read at its latest
+  version when the query runs, so a commit during the load can already be included; the
+  next run then loads the target again. For a feed with `PRE_LOAD` checks, a source read
+  that way must not change during the load (`SOURCE_CHANGED_SINCE_CHECKS`, see "The run
+  snapshot and its limits").
+- When the query reads something without a version (a Parquet or JDBC table, a function
+  such as `table_changes`), or Spark does not say what the query reads (a Spark Connect
+  session), the target is loaded on every run.
+- A query that uses the clock (`current_date`, `now`, ...) is loaded again on every new day,
+  not at every moment. Other functions whose result varies (`rand`, `uuid`) and
+  user-defined functions do not start a load.
 
 ### APPEND_LOAD
 
@@ -560,7 +600,8 @@ runs your SQL, which always reads the latest version, so the run checks that the
 table is at `V` before and after the SQL; if it moved, the run pins again and re-runs
 only the affected check groups, up to three times, then fails with
 `SOURCE_CHANGED_DURING_CHECK` (`HF-DATA-QUALITY-017`). A `FULL_LOAD` `custom_selection`
-on a feed with `PRE_LOAD` checks gets the same guard and fails with
+reads the source at `V` itself; where that is not possible (the source is read through a
+view), a feed with `PRE_LOAD` checks gets the same guard and fails with
 `SOURCE_CHANGED_SINCE_CHECKS` (`HF-LOAD-026`); so does a source that was recreated after
 it was pinned. Nothing is written in either case. Limits:
 
@@ -570,9 +611,9 @@ it was pinned. Nothing is written in either case. Limits:
 - Views and non-Delta sources cannot be pinned; they behave as before (WARNING when
   the feed has `PRE_LOAD` checks).
 - The pins are per table, taken one after the other: not a consistent cut across
-  tables. SQL in `custom_check` / `custom_selection` is only guarded for the feed's own
-  table.
-- A busy source can make a `custom_check` or `custom_selection` fail repeatedly.
+  tables. SQL in `custom_check` is only guarded for the feed's own table.
+- A busy source can make a `custom_check` fail repeatedly, and a `custom_selection` that
+  reads it through a view.
 
 ### Without the lease
 
@@ -633,6 +674,7 @@ with `CHANGE_FEED_UNAVAILABLE`; see "Recovering from CHANGE_FEED_UNAVAILABLE".
 | `handuflow.loadType` | target | Load type that manages the target |
 | `handuflow.sourceVersion` | target | Source version `V` the target holds (`L` for the next run) |
 | `handuflow.sourceTableId` | target | Delta table id of the source. If it changes, the source was recreated: `FULL_LOAD` reloads, the other load types fail with `SOURCE_VERSION_REGRESSED`. |
+| `handuflow.selectionFingerprint` | target (`FULL_LOAD`) | SHA-256 of what a `custom_selection` result depends on (query, views, table versions). If it changes, the target is loaded again; `unknown`: load every time; empty: loaded without a `custom_selection` |
 | `handuflow.nextLoadMode` | target, by an operator | `SNAPSHOT_COMPARISON`: the next incremental load uses a snapshot comparison instead of the change feed, then removes the property. Other values are ignored with a WARNING. |
 
 An initial load creates the target with these properties in the same commit as its

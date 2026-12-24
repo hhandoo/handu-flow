@@ -79,6 +79,19 @@ starting a release, rename `Unreleased` to the version and date.
 
 ### Fixed
 
+- Changes between two texts that are not valid UTF-8, and between dates or timestamps on
+  1582-10-05 to 1582-10-14, were missed or loaded with a wrong value, because Delta's
+  change feed alters them. Such rows are now taken from the source table.
+- The same `MAP` entries in another order no longer count as a change. Delta's change feed
+  returns the entries of a map in another order than the table, so a load that compared
+  snapshots (after a `RESTORE`) recorded changes that were none. The row hash of a map
+  whose entries were not stored sorted by key differs from the one of earlier releases.
+- `custom_selection`: every Delta table the query names is read at one version, and the
+  target is loaded again when any of them, the query or a view it reads changed, not only
+  when the declared source did. The first run after the upgrade loads such a target once.
+- `APPEND_LOAD` fails with `CHANGE_FEED_UNAVAILABLE` for every commit that repartitioned
+  the source by hand. When it was the first commit of a range, or changed the columns too,
+  every row was appended again.
 - On native Windows, validation no longer checks the log folder as if it held feeds: its
   path was compared with other separators. (Windows itself stays untested; use WSL2.)
 - A `custom_selection` or `custom_check` text with many blanks after a `;` followed by

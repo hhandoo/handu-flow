@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 from hf_qa_full_helpers import (  # noqa: F401 - hf_qa_full_fast_listing is an autouse fixture
     FULL,
     P_LOAD_TYPE,
@@ -141,7 +140,10 @@ def test_custom_selection_sql_result_is_loaded_with_its_metadata(
     assert {r["__x_run_id"] for r in target} == {run.run_id}
     assert {r["__x_source_version"] for r in target} == {version}
     assert {r["__x_load_type"] for r in target} == {FULL}
-    assert handuflow_properties(spark, world.tgt()) == {
+    recorded = handuflow_properties(spark, world.tgt())
+    selection = recorded.pop("handuflow.selectionFingerprint")
+    assert len(selection) == 64 and int(selection, 16)  # a SHA-256
+    assert recorded == {
         P_LOAD_TYPE: FULL,
         P_SOURCE_VERSION: str(version),
         P_SOURCE_TABLE_ID: table_id(spark, world.src()),
@@ -153,11 +155,6 @@ def test_custom_selection_sql_result_is_loaded_with_its_metadata(
     assert fingerprint(spark, world.tgt()) == before
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="C40 (open by the owner's decision of 2026-12-24): custom_selection SQL reads the latest version",
-)
 def test_custom_selection_reads_the_pinned_source_version(
     world: World, tmp_path: Path, monkeypatch
 ) -> None:
@@ -199,11 +196,6 @@ def test_custom_selection_reads_the_pinned_source_version(
     assert_same_rows(expected, target, ["id", "name"], label="custom selection vs snapshot at V")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="C40 (open by the owner's decision of 2026-12-24): only the declared source triggers a load",
-)
 def test_custom_selection_target_follows_a_change_of_a_joined_table(
     world: World, tmp_path: Path
 ) -> None:

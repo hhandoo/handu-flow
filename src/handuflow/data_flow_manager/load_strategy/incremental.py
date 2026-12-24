@@ -56,10 +56,12 @@ from .base import (
     TableState,
     TargetMoved,
     col,
+    is_reserved_column,
     load_timestamp,
     quote,
     row_hash,
 )
+from .feed_values import any_altered
 from .fencing import CreateRaced, check_pin_table_id, creating, pin_version, snapshot_pin
 
 # Change feed columns used while building the change set.
@@ -79,6 +81,9 @@ _IS_UPSERT = "__x_hf_is_upsert"
 _COMPARE_HASH = "__x_hf_compare_hash"
 _RANK = "__x_hf_rank"
 _FILE = "__x_hf_file"
+# Whether the change feed may have altered a value of the row, or of its key (feed_values).
+ALTERED = "__x_hf_altered"
+ALTERED_KEY = "__x_hf_altered_key"
 # Working columns of the per-key consistency check.
 _NET = "__x_hf_net"
 _RUNNING = "__x_hf_running"
@@ -794,7 +799,38 @@ class IncrementalLoadStrategy(LoadStrategy):
             .option("endingVersion", end)
             .table(source)
         )
-        return self._business(frame, keep=(CHANGE_TYPE, COMMIT_VERSION))
+        return self._business_changes(frame)
+
+    def _business_changes(self, raw: DataFrame) -> DataFrame:
+        """Change rows with their business columns, change type and version, and whether the
+        feed may have altered them (``ALTERED``, ``ALTERED_KEY``)."""
+
+        # Asked of the raw values: a cast of enforce_schema could hide an altered one.
+        enforce_schema = self.load_manifest.feed_specs.enforce_schema
+        used = {field_.name.lower() for field_ in enforce_schema.fields} if enforce_schema else None
+        fields = [
+            field_
+            for field_ in raw.schema.fields
+            if field_.name.lower() not in CHANGE_FEED_COLUMNS
+            and (used is None or field_.name.lower() in used)
+        ]
+        key = {name.lower() for name in self.business_key_columns}
+        flagged = raw.withColumn(
+            ALTERED, any_altered([(col(field_.name), field_.dataType) for field_ in fields])
+        ).withColumn(
+            ALTERED_KEY,
+            any_altered(
+                [
+                    (col(field_.name), field_.dataType)
+                    for field_ in fields
+                    if field_.name.lower() in key
+                ]
+            ),
+        )
+        flags = (CHANGE_TYPE, COMMIT_VERSION, ALTERED, ALTERED_KEY)
+        if enforce_schema is not None:
+            return self._business(flagged, keep=flags)
+        return flagged.select(*[col(field_.name) for field_ in fields], *flags)
 
     def _range_history(self, start: int, end: int) -> list[Row]:
         """The source's history rows for versions start..end.
@@ -902,6 +938,8 @@ class IncrementalLoadStrategy(LoadStrategy):
             .agg(
                 F.count(F.lit(1)).alias("rows"),
                 F.sum(F.when(null_key, 1).otherwise(0)).alias("null_keys"),
+                F.sum(F.when(F.col(ALTERED), 1).otherwise(0)).alias("altered"),
+                F.sum(F.when(F.col(ALTERED_KEY), 1).otherwise(0)).alias("altered_keys"),
             )
             .collect()
         )
@@ -940,7 +978,10 @@ class IncrementalLoadStrategy(LoadStrategy):
             ", ".join(f"{first}..{last}" for first, last, _frame in segments),
         )
         union = reduce(lambda left, right: left.unionByName(right), aligned)
-        return self._business(union, keep=(CHANGE_TYPE, COMMIT_VERSION))
+        return self._business_changes(union)
+
+    def _check_layout(self) -> None:
+        """Refuse commits of the range whose rows cannot be told from new ones (APPEND_LOAD)."""
 
     def _check_segments(self, boundaries: list[int]) -> None:
         """Refuse commits the change feed was split at. Keyed loads converge on any of them."""
@@ -1154,6 +1195,7 @@ class IncrementalLoadStrategy(LoadStrategy):
 
         if self.KEYED:
             self._check_column_identity(context.source_version)
+        self._check_layout()
         changes, probe = self._probe_change_feed(start + 1, context.source_version)
         return self._change_feed_change_set(changes, probe, context)
 
@@ -1217,6 +1259,20 @@ class IncrementalLoadStrategy(LoadStrategy):
                 commit_versions=null_versions,
             )
 
+        if any(row["altered_keys"] for row in probe):
+            # Two different keys can look the same in the feed, so it cannot be reduced.
+            self.configuration_context.logging.logger.warning(
+                "Feed %s: the change feed holds key values that Delta may have altered (text "
+                "that is not valid UTF-8, or a date in October 1582), so the changes are "
+                "worked out by comparing the source at version %d with the target instead.",
+                self.feed_id,
+                context.source_version,
+            )
+            compared = self._snapshot_change_set(
+                self._read_snapshot(context.source_version), None, context
+            )
+            return ChangeSet(compared.frame, rows_read + compared.rows_read, compared.mode)
+
         # Several checks and the staging write read the change rows: read them once.
         flagged = self._cache(
             changes.withColumn(_IS_UPSERT, F.col(CHANGE_TYPE).isin(INSERT, UPDATE_POSTIMAGE))
@@ -1241,14 +1297,15 @@ class IncrementalLoadStrategy(LoadStrategy):
             .where(F.col(_RANK) == 1)
             .drop(_RANK)
         )
-        reduced = self._resolve_ambiguous_keys(flagged, reduced, context)
+        altered = any(row["altered"] for row in probe)
+        reduced = self._resolve_ambiguous_keys(flagged, reduced, context, altered)
         frame = self._stage_frame(reduced, context, F.col(COMMIT_VERSION), F.col(_IS_UPSERT))
         return ChangeSet(frame=frame, rows_read=rows_read, mode=MODE_INCREMENTAL)
 
     def _resolve_ambiguous_keys(
-        self, flagged: DataFrame, reduced: DataFrame, context: LoadContext
+        self, flagged: DataFrame, reduced: DataFrame, context: LoadContext, altered: bool = False
     ) -> DataFrame:
-        """Take the final state of keys the change feed cannot reduce from the source at V.
+        """Take the final state of keys the change feed cannot give from the source at V.
 
         "The highest commit wins" is only right while the key is unique in the source
         at every commit of the range. Per key, each commit adds one row per insert or
@@ -1260,6 +1317,9 @@ class IncrementalLoadStrategy(LoadStrategy):
         from the source snapshot
         at ``V`` instead: present once at V is an upsert of that row, absent is a
         delete, and present more than once is DUPLICATE_KEY, as for an initial load.
+
+        With ``altered`` the feed holds values it may have altered (``feed_values``): the
+        keys whose last change has one take their row from the snapshot at ``V`` too.
         """
 
         key = self.business_key_columns
@@ -1287,6 +1347,12 @@ class IncrementalLoadStrategy(LoadStrategy):
             .where((F.col(_AT_L) + F.col(_RUNNING) > 1) | (F.col(_AT_L) + F.col(_NET) < 0))
             .select(*[col(name) for name in key])
         )
+        if altered:
+            ambiguous = ambiguous.unionByName(
+                reduced.where(F.col(ALTERED) & F.col(_IS_UPSERT)).select(
+                    *[col(name) for name in key]
+                )
+            ).distinct()
         if not ambiguous.limit(1).collect():
             return reduced
 
@@ -1330,7 +1396,7 @@ class IncrementalLoadStrategy(LoadStrategy):
         )
 
     def _snapshot_change_set(
-        self, snapshot: DataFrame, old: DataFrame, context: LoadContext
+        self, snapshot: DataFrame, old: DataFrame | None, context: LoadContext
     ) -> ChangeSet:
         """Compare the snapshot at V with the target's current rows (keyed load types).
 
@@ -1338,11 +1404,12 @@ class IncrementalLoadStrategy(LoadStrategy):
         now rather than against the source snapshot at L: after a run that stopped
         between its target commit and recording progress, the target is already past
         L, and only the target itself shows that. The snapshot at L must still be
-        readable (CHANGE_FEED_UNAVAILABLE otherwise) and counts towards records_read.
+        readable (CHANGE_FEED_UNAVAILABLE otherwise) and counts towards records_read; it is
+        None when the change feed was read in full and only its key values are in doubt.
         """
 
         key = self.business_key_columns
-        missing = [name for name in key if name not in old.columns]
+        missing = [name for name in key if old is not None and name not in old.columns]
         if missing:
             raise DataFlowError(
                 LoadErrors.KEY_COLUMN_MISSING,
@@ -1352,17 +1419,29 @@ class IncrementalLoadStrategy(LoadStrategy):
                 reason="missing from the older source snapshot",
             )
         self._check_snapshot_keys(snapshot, context.source_version)
-        rows_read = snapshot.count() + old.count()
+        rows_read = snapshot.count() + (old.count() if old is not None else 0)
 
         current = self._current_target_rows()
         new_hashed = snapshot.withColumn(
             _COMPARE_HASH, row_hash(list(snapshot.columns), snapshot.schema)
         )
-        upserts = new_hashed.join(
-            current.select(*[col(name) for name in key], col(ROW_HASH_COLUMN).alias(_COMPARE_HASH)),
-            on=[*key, _COMPARE_HASH],
-            how="left_anti",
-        ).drop(_COMPARE_HASH)
+        keys = [col(name) for name in key]
+        same = current.select(*keys, col(ROW_HASH_COLUMN).alias(_COMPARE_HASH))
+        business = {name.lower() for name in current.columns if not is_reserved_column(name)}
+        if business == {name.lower() for name in snapshot.columns} and any(
+            "map<" in field_.dataType.simpleString() for field_ in snapshot.schema.fields
+        ):
+            # Older releases hashed a map in its stored order. A target row that holds the
+            # same values is not a change, whatever hash was recorded for it.
+            aligned = current.select(*aligned_columns(current, snapshot.schema))
+            same = same.unionByName(
+                aligned.withColumn(
+                    _COMPARE_HASH, row_hash(list(snapshot.columns), snapshot.schema)
+                ).select(*keys, col(_COMPARE_HASH))
+            )
+        upserts = new_hashed.join(same, on=[*key, _COMPARE_HASH], how="left_anti").drop(
+            _COMPARE_HASH
+        )
         deletes = (
             current.join(snapshot.select(*[col(name) for name in key]), on=key, how="left_anti")
             .dropDuplicates(key)

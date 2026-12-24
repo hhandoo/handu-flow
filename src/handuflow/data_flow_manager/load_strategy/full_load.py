@@ -25,6 +25,7 @@ from .base import (
     MODE_INITIAL,
     MODE_RELOAD,
     MODE_UNCHANGED,
+    SELECTION_PROPERTY,
     SOURCE_TABLE_ID_PROPERTY,
     SOURCE_VERSION_PROPERTY,
     LoadStrategy,
@@ -128,6 +129,9 @@ class FullLoadStrategy(LoadStrategy):
 
         # 4. Decide what to do.
         mode = self._decide(target_state, source_version, source_table_id)
+        selection = self._selection
+        if mode == MODE_UNCHANGED and self._selection_changed(target_state):
+            mode = MODE_RELOAD
         if mode == MODE_UNCHANGED:
             logger.info(
                 "Feed %s: the source is unchanged, the target is not reloaded.", self.feed_id
@@ -150,15 +154,14 @@ class FullLoadStrategy(LoadStrategy):
                 )
             )
 
-        custom_selection = self.load_manifest.feed_specs.custom_selection
         if (
             pin is not None
-            and custom_selection is not None
-            and custom_selection.enabled
+            and selection is not None
+            and not selection.source_pinned
             and self._feed_has_pre_load()
         ):
-            # The selection SQL reads the latest source: the source must stay at
-            # the pin before and after the staging write (its only execution).
+            # The selection SQL may read the latest source (through a view): the source
+            # must stay at the pin before and after the staging write (its only execution).
             # Only for feeds with PRE_LOAD checks (design 7.5): without checks
             # there is nothing the load could contradict.
             staged = guard_custom_selection(self.spark_session, [pin], stage, feed_id=self.feed_id)
@@ -184,6 +187,12 @@ class FullLoadStrategy(LoadStrategy):
         }
         if source_table_id is not None:
             properties[SOURCE_TABLE_ID_PROPERTY] = source_table_id
+        recorded = target_state.properties if target_state is not None else {}
+        if selection is not None or recorded.get(SELECTION_PROPERTY):
+            fingerprint = selection.fingerprint if selection is not None else None
+            if selection is not None and fingerprint is None:
+                fingerprint = "unknown"
+            properties[SELECTION_PROPERTY] = fingerprint or ""
         partition_columns = self.load_manifest.feed_specs.partition_columns
 
         def create(frame: DataFrame, options: dict[str, str]) -> None:
@@ -327,6 +336,27 @@ class FullLoadStrategy(LoadStrategy):
         if last_version == source_version:
             return MODE_UNCHANGED
         return MODE_RELOAD
+
+    def _selection_changed(self, target_state: TableState | None) -> bool:
+        """Whether the target may differ from the custom selection although V is unchanged.
+
+        True when the query, a table it reads or (for a query that uses the clock) the day
+        changed since the last load, when custom_selection was switched on or off, and
+        when the query reads something whose version is unknown.
+        """
+
+        recorded = target_state.properties.get(SELECTION_PROPERTY) if target_state else None
+        if self._selection is None:
+            return bool(recorded)
+        fingerprint = self._selection.fingerprint
+        if fingerprint is None:
+            self.configuration_context.logging.logger.info(
+                "Feed %s: custom_selection reads something whose version is unknown (a table "
+                "that is not a Delta table, for example), so the target is loaded every time.",
+                self.feed_id,
+            )
+            return True
+        return fingerprint != recorded
 
     def _feed_has_pre_load(self) -> bool:
         """Whether the run snapshot records PRE_LOAD checks for this feed."""

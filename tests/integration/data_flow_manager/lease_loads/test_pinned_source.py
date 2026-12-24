@@ -44,17 +44,22 @@ def test_a_source_replaced_after_the_pin_is_refused(rig: LeaseLoadRig, load_type
     assert not rig.spark.catalog.tableExists(rig.target)
 
 
+@pytest.mark.parametrize("through_view", [False, True])
 @pytest.mark.parametrize("has_pre_load", [False, True])
-def test_custom_selection_is_guarded_only_for_feeds_with_pre_load_checks(
-    rig: LeaseLoadRig, tmp_path: Path, has_pre_load: bool
+def test_custom_selection_reads_the_pinned_source_or_is_guarded(
+    rig: LeaseLoadRig, tmp_path: Path, has_pre_load: bool, through_view: bool
 ) -> None:
-    """Design 7.5: the custom_selection guard applies only to feeds with PRE_LOAD
-    groups. Without them, a source that moved past the pin loads as it does
-    without a run snapshot (the selection reads the latest data)."""
+    """The source moves past the pin. A selection that names the source reads it at the
+    pin (docs/load-types.md "FULL_LOAD"). Read through a view it cannot be pinned: with
+    PRE_LOAD checks the load is refused (design 7.5), without them it reads the latest."""
 
     rig.create_source([(1, "a"), (2, "b")])
+    name = rig.source
+    if through_view:
+        name = f"{rig.source}_view"
+        rig.spark.sql(f"CREATE VIEW {name} AS SELECT * FROM {rig.source}")
     sql_file = tmp_path / "selection.sql"
-    sql_file.write_text(f"SELECT id, name FROM {rig.source}", "utf-8")
+    sql_file.write_text(f"SELECT id, name FROM {name}", "utf-8")
     manifest = replace(
         rig.manifest("FULL_LOAD"),
         feed_specs=FeedSpecs(
@@ -74,11 +79,12 @@ def test_custom_selection_is_guarded_only_for_feeds_with_pre_load_checks(
     rig.insert([(3, "c")])
     context = rig.context("run-1", run_snapshot=snapshot)
 
-    if has_pre_load:
+    if through_view and has_pre_load:
         with pytest.raises(DataFlowError) as caught:
             STRATEGIES["FULL_LOAD"](manifest, context).execute()
         assert caught.value.code == LoadErrors.SOURCE_CHANGED_SINCE_CHECKS.code
         assert not rig.spark.catalog.tableExists(rig.target)
-    else:
-        STRATEGIES["FULL_LOAD"](manifest, context).execute()
-        assert rig.rows(rig.target, "id", "name") == [(1, "a"), (2, "b"), (3, "c")]
+        return
+    STRATEGIES["FULL_LOAD"](manifest, context).execute()
+    pinned = [(1, "a"), (2, "b")]
+    assert rig.rows(rig.target, "id", "name") == pinned + ([(3, "c")] if through_view else [])

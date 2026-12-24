@@ -56,8 +56,9 @@ from ..lease import (
     skips_files,
     strict_session,
 )
-from ..single_query import NotAQuery, single_query
+from ..single_query import NotAQuery
 from .fencing import TargetFence
+from .selection import Selection, plan_selection
 
 # Delta's default minimum VACUUM retention (delta.deletedFileRetentionDuration).
 MIN_VACUUM_RETENTION_HOURS = 168
@@ -73,6 +74,9 @@ _NOT_FOUND_CONDITIONS = ("TABLE_OR_VIEW_NOT_FOUND", "SCHEMA_NOT_FOUND")
 LOAD_TYPE_PROPERTY = "handuflow.loadType"
 SOURCE_VERSION_PROPERTY = "handuflow.sourceVersion"
 SOURCE_TABLE_ID_PROPERTY = "handuflow.sourceTableId"
+# What a custom_selection result depends on (selection.py); '' when the target was last
+# loaded without one.
+SELECTION_PROPERTY = "handuflow.selectionFingerprint"
 # The Delta property VACUUM's retention comes from (see _enforce_vacuum_on_table).
 DELETED_FILE_RETENTION_PROPERTY = "delta.deletedFileRetentionDuration"
 # Delta requires deletedFileRetentionDuration <= logRetentionDuration.
@@ -185,8 +189,9 @@ def _hash_value(value: Column, data_type: DataType) -> Column | None:
       are unchanged.
     * A MAP whose keys are BINARY, ARRAY or STRUCT (to_json would write the
       JVM object's identity, which differs on every read) becomes the array of
-      its entries, sorted by key. Other maps keep their shape; their keys and
-      values are rewritten as above where needed.
+      its entries, sorted by key. Any other map keeps its shape, with its entries
+      sorted by key: a map has no order, and Delta's change feed returns the
+      entries in another order than the table holds them.
     """
 
     if isinstance(data_type, (StringType, CharType, VarcharType)):
@@ -229,15 +234,32 @@ def _hash_value(value: Column, data_type: DataType) -> Column | None:
                     _rewritten(entry["value"], value_type).alias("value"),
                 ),
             )
-        if not _needs_rewrite(data_type):
-            return None
-        rewritten = value
+        rewritten = _sorted_map(value)
         if _needs_rewrite(key_type):
             rewritten = F.transform_keys(rewritten, lambda key, _: _rewritten(key, key_type))
         if _needs_rewrite(value_type):
             rewritten = F.transform_values(rewritten, lambda _, item: _rewritten(item, value_type))
         return rewritten
     return None
+
+
+def _sorted_map(value: Column) -> Column:
+    """A map with its entries in the order of their keys.
+
+    A map that holds a key twice (Spark never writes one, another writer may) is kept as
+    it is: Spark refuses to build it again.
+    """
+
+    entries = F.array_sort(
+        F.map_entries(value),
+        lambda left, right: (
+            F.when(left["key"] < right["key"], F.lit(-1))
+            .when(left["key"] > right["key"], F.lit(1))
+            .otherwise(F.lit(0))
+        ),
+    )
+    unique = F.size(F.array_distinct(F.map_keys(value))) == F.size(F.map_keys(value))
+    return F.when(value.isNotNull() & unique, F.map_from_entries(entries)).otherwise(value)
 
 
 def _needs_rewrite(data_type: DataType) -> bool:
@@ -254,12 +276,7 @@ def _needs_rewrite(data_type: DataType) -> bool:
     if isinstance(data_type, StructType):
         return any(_needs_rewrite(field.dataType) for field in data_type.fields)
     if isinstance(data_type, MapType):
-        key_type = data_type.keyType
-        if isinstance(key_type, (BinaryType, ArrayType, StructType)):
-            return True
-        return isinstance(key_type, (StringType, CharType, VarcharType)) or _needs_rewrite(
-            data_type.valueType
-        )
+        return True
     return False
 
 
@@ -576,14 +593,16 @@ class LoadStrategy(ABC):
         """Generate the DataFrame of rows to load.
 
         Without custom selection this is the source table (at ``version`` when
-        given); with it, the result of the feed's custom selection SQL. A
+        given); with it, the result of the feed's custom selection SQL, with the tables
+        it names pinned (the source at ``version``) and kept in ``self._selection``. A
         configured enforce_schema is then applied in both cases.
         """
+        self._selection: Selection | None = None
         custom_selection = self.load_manifest.feed_specs.custom_selection
         if custom_selection is None or not custom_selection.enabled:
             source_df = self._read_source_table(version)
         else:
-            source_df = self._run_custom_selection(custom_selection.sql_file)
+            source_df = self._run_custom_selection(custom_selection.sql_file, version)
 
         enforce_schema = self.load_manifest.feed_specs.enforce_schema
         if enforce_schema is not None:
@@ -642,7 +661,7 @@ class LoadStrategy(ABC):
         )
         return provider.read(path).decode("utf-8")
 
-    def _run_custom_selection(self, sql_file: str | None) -> DataFrame:
+    def _run_custom_selection(self, sql_file: str | None, version: int | None = None) -> DataFrame:
         """Return the rows selected by the feed's custom selection SQL file."""
 
         feed = self.feed_id
@@ -660,8 +679,19 @@ class LoadStrategy(ABC):
                 sql_file=path.uri,
             ) from error
 
+        source = (
+            self._describe_table(self.load_manifest.source_address)
+            if version is not None and version >= 0
+            else None
+        )
         try:
-            return single_query(self.spark_session, query)
+            self._selection = plan_selection(
+                self.spark_session,
+                query,
+                source_id=source.table_id if source is not None and source.is_delta else None,
+                source_version=-1 if version is None else version,
+            )
+            return self._selection.frame
         except NotAQuery as error:
             raise DataFlowError(
                 LoadErrors.CUSTOM_SELECTION_NOT_A_QUERY,

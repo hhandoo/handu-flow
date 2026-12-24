@@ -1,0 +1,167 @@
+"""custom_selection: the target holds the query's result at one version of every table.
+
+docs/load-types.md "FULL_LOAD": the tables the query names are pinned, and a change of
+the query or of any table it reads loads the target again. The oracle runs the query
+itself on the source tables.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from hf_qa_helpers import (
+    Project,
+    World,
+    assert_same_rows,
+    feed_yaml,
+    latest_data_version,
+    table_rows,
+)
+
+from handuflow.data_flow_manager.load_strategy import FullLoadStrategy
+
+FULL = "FULL_LOAD"
+
+
+def project(world: World, tmp_path: Path, sql: str | None) -> Project:
+    built = Project(tmp_path / "project", staging_db=world.staging_db)
+    selection = {"enabled": sql is not None, "sql_file": "sql/selection.sql"}
+    built.add_feed(
+        "full/selection.yml",
+        feed_yaml(
+            "sel_feed",
+            FULL,
+            (world.source_db, "src"),
+            (world.target_db, "tgt"),
+            custom_selection=selection,
+        ),
+    )
+    built.files["sql/selection.sql"] = sql or "SELECT 1 AS id"
+    return built
+
+
+def run(built: Project, world: World) -> str:
+    """Run it; whether the target was RELOADED or UNCHANGED."""
+
+    before = latest_data_version(world.spark, world.tgt())
+    result = built.run(world.spark)
+    assert result.success is True, result
+    return "UNCHANGED" if latest_data_version(world.spark, world.tgt()) == before else "RELOADED"
+
+
+def check(world: World, sql: str, columns: list[str]) -> None:
+    expected = [r.asDict() for r in world.spark.sql(sql).collect()]
+    assert_same_rows(expected, table_rows(world.spark, world.tgt()), columns, label=sql)
+
+
+SHAPES = {
+    "join": "SELECT s.id, d.r FROM {src} s LEFT JOIN {dim} d ON s.id = d.id",
+    "cte_named_like_its_table": (
+        "WITH dim AS (SELECT * FROM {dim}) SELECT s.id, dim.r FROM {src} s, dim WHERE s.id = dim.id"
+    ),
+    "subqueries": (
+        "/* é😀 */ SELECT id, (SELECT max(r) FROM {dim}) AS r FROM {src} "
+        "WHERE id IN (SELECT id FROM {dim}); -- done"
+    ),
+    "view": "SELECT s.id, v.r FROM {src} s JOIN {view} v ON s.id = v.id",
+    "only_the_other_table": "SELECT id, r FROM {dim}",
+    "union_sample": "SELECT id, r FROM {dim} TABLESAMPLE (100 PERCENT) UNION ALL TABLE {dim}",
+}
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_target_follows_every_table_of_the_query(world: World, tmp_path: Path, shape: str) -> None:
+    world.create_source("id INT, name STRING", [(1, "a"), (2, "b")])
+    dim = world.create_source("id INT, r STRING", [(1, "x"), (2, "y")], name="dim")
+    view = world.src("dim_view")
+    world.sql(f"CREATE VIEW {view} AS SELECT * FROM {dim}")
+    sql = SHAPES[shape].format(src=world.src(), dim=dim, view=view)
+    built = project(world, tmp_path, sql)
+    assert built.run(world.spark).success is True
+    check(world, sql, ["id", "r"])
+    assert run(built, world) == "UNCHANGED"
+    world.sql(f"UPDATE {dim} SET r = 'new' WHERE id = 1")
+    assert run(built, world) == "RELOADED"
+    check(world, sql, ["id", "r"])
+    assert run(built, world) == "UNCHANGED"
+
+
+@pytest.mark.parametrize("through_view", [False, True])
+def test_a_joined_table_that_changes_during_the_load(
+    world: World, tmp_path: Path, monkeypatch, through_view: bool
+) -> None:
+    """The commit lands after the load was planned. A pinned table is read at the planned
+    version; one read through a view may be newer. Either way the next run settles it."""
+
+    world.create_source("id INT", [(1,)])
+    dim = world.create_source("id INT, r STRING", [(1, "old")], name="dim")
+    name = dim
+    if through_view:
+        name = world.src("dim_view")
+        world.sql(f"CREATE VIEW {name} AS SELECT * FROM {dim}")
+    sql = f"SELECT s.id, d.r FROM {world.src()} s JOIN {name} d ON s.id = d.id"
+    built = project(world, tmp_path, sql)
+    original = FullLoadStrategy._write_staging
+    late: list[int] = []
+
+    def commit_then_stage(self, frame):
+        if not late:
+            late.append(1)
+            world.sql(f"UPDATE {dim} SET r = 'new'")
+        return original(self, frame)
+
+    monkeypatch.setattr(FullLoadStrategy, "_write_staging", commit_then_stage)
+    assert built.run(world.spark).success is True and late
+    if not through_view:
+        assert [r["r"] for r in table_rows(world.spark, world.tgt())] == ["old"]
+    assert run(built, world) == "RELOADED"
+    check(world, sql, ["id", "r"])
+    assert run(built, world) == "UNCHANGED"
+
+
+def test_changes_of_the_query_itself(world: World, tmp_path: Path) -> None:
+    world.create_source("id INT, name STRING", [(1, "a"), (2, "b")])
+    first = f"SELECT id, name FROM {world.src()} WHERE id = 1"
+    assert project(world, tmp_path, first).run(world.spark).success is True
+    second = f"SELECT id, name FROM {world.src()} WHERE id = 2"
+    assert run(project(world, tmp_path, second), world) == "RELOADED"
+    check(world, second, ["id", "name"])
+    # Switched off: the target is the source table again, and stays so.
+    plain = project(world, tmp_path, None)
+    assert run(plain, world) == "RELOADED"
+    check(world, f"SELECT * FROM {world.src()}", ["id", "name"])
+    assert run(plain, world) == "UNCHANGED"
+    # Switched on again without any change of the source.
+    assert run(project(world, tmp_path, second), world) == "RELOADED"
+    check(world, second, ["id", "name"])
+
+
+def test_a_table_without_versions_loads_every_time(world: World, tmp_path: Path) -> None:
+    world.create_source("id INT", [(1,), (2,)])
+    other = world.src("plain")
+    world.sql(f"CREATE TABLE {other} (id INT, r STRING) USING parquet")
+    world.sql(f"INSERT INTO {other} VALUES (1, 'x')")
+    sql = f"SELECT s.id, p.r FROM {world.src()} s JOIN {other} p ON s.id = p.id"
+    built = project(world, tmp_path, sql)
+    assert built.run(world.spark).success is True
+    assert run(built, world) == "RELOADED"
+    world.sql(f"INSERT INTO {other} VALUES (2, 'y')")
+    assert run(built, world) == "RELOADED"
+    check(world, sql, ["id", "r"])
+    # Switched off afterwards: the plain source again.
+    assert run(project(world, tmp_path, None), world) == "RELOADED"
+    check(world, f"SELECT * FROM {world.src()}", ["id"])
+
+
+def test_a_view_that_is_redefined(world: World, tmp_path: Path) -> None:
+    world.create_source("id INT", [(1,), (2,)])
+    view = world.src("v")
+    world.sql(f"CREATE VIEW {view} AS SELECT id FROM {world.src()} WHERE id = 1")
+    sql = f"SELECT id FROM {view}"
+    built = project(world, tmp_path, sql)
+    assert built.run(world.spark).success is True
+    assert run(built, world) == "UNCHANGED"
+    world.sql(f"CREATE OR REPLACE VIEW {view} AS SELECT id FROM {world.src()} WHERE id = 2")
+    assert run(built, world) == "RELOADED"
+    check(world, sql, ["id"])

@@ -142,11 +142,6 @@ def test_near_identical_rows_hash_differently_and_duplicates_identically(world: 
 LATIN1_SCHEMA = "id BIGINT, name STRING"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="NEW-adversarial-2 (open by the owner's decision of 2026-12-24): Delta's change feed returns invalid UTF-8 as U+FFFD",
-)
 @pytest.mark.parametrize("load_type", ["INCREMENTAL_CDC", "SCD_TYPE_2"])
 def test_update_between_two_invalid_utf8_strings_is_applied(world: World, load_type: str) -> None:
     """QA-DEFECT NEW-adversarial-2. docs/load-types.md "INCREMENTAL_CDC": "After every load,
