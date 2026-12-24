@@ -138,8 +138,10 @@ class RunSnapshot:
     )
     feeds: Mapping[str, FeedSource] = field(default_factory=lambda: MappingProxyType({}))
     targets: Mapping[TableIdentity, int] = field(default_factory=lambda: MappingProxyType({}))
+    pre_load_feeds: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "pre_load_feeds", frozenset(self.pre_load_feeds))
         object.__setattr__(self, "tables", _frozen(self.tables))
         object.__setattr__(self, "feeds", _frozen(self.feeds))
         object.__setattr__(self, "targets", _frozen(self.targets))
@@ -163,6 +165,11 @@ class RunSnapshot:
         """Return how the feed uses the snapshot, or None when it is not in it."""
 
         return self.feeds.get(feed_id)
+
+    def has_pre_load(self, feed_id: str) -> bool:
+        """Whether the feed has PRE_LOAD checks (so its custom_selection is guarded)."""
+
+        return feed_id in self.pre_load_feeds
 
     def source(self, feed_id: str) -> PinnedTable | None:
         """Return the pin the feed's **load** reads, or None.

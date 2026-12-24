@@ -130,9 +130,16 @@ class FullLoadStrategy(LoadStrategy):
             )
 
         custom_selection = self.load_manifest.feed_specs.custom_selection
-        if pin is not None and custom_selection is not None and custom_selection.enabled:
+        if (
+            pin is not None
+            and custom_selection is not None
+            and custom_selection.enabled
+            and self._feed_has_pre_load()
+        ):
             # The selection SQL reads the latest source: the source must stay at
             # the pin before and after the staging write (its only execution).
+            # Only for feeds with PRE_LOAD checks (design 7.5): without checks
+            # there is nothing the load could contradict.
             staged = guard_custom_selection(self.spark_session, [pin], stage, feed_id=self.feed_id)
         else:
             staged = stage()
@@ -237,6 +244,12 @@ class FullLoadStrategy(LoadStrategy):
         if last_version == source_version:
             return MODE_UNCHANGED
         return MODE_RELOAD
+
+    def _feed_has_pre_load(self) -> bool:
+        """Whether the run snapshot records PRE_LOAD checks for this feed."""
+
+        snapshot = getattr(self.configuration_context, "run_snapshot", None)
+        return snapshot is not None and snapshot.has_pre_load(self.feed_id)
 
     def _superseded(
         self, target_state: TableState, source_version: int, source_table_id: str | None
