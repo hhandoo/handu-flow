@@ -71,7 +71,8 @@ class _UniqueKeySafeLoader(yaml.SafeLoader):
 def load_feed_yaml(content: str) -> object:
     """Parse one feed YAML document safely, rejecting duplicate mapping keys."""
 
-    return yaml.load(content, Loader=_UniqueKeySafeLoader)  # noqa: S506 - a SafeLoader
+    # Bandit B506 is suppressed: _UniqueKeySafeLoader is a yaml.SafeLoader subclass.
+    return yaml.load(content, Loader=_UniqueKeySafeLoader)  # noqa: S506  # nosec B506
 
 
 def ignored_paths(

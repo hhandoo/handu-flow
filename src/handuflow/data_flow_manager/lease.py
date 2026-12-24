@@ -260,12 +260,11 @@ def read_lease_state(spark: SparkSession, table_identifier: str, window: int) ->
     """
 
     depths: list[int | None] = [window, *(d for d in _DEEPER_WINDOWS if d is None or d > window)]
-    state: LeaseState | None = None
-    for depth in depths:
-        state = _read_history(spark, table_identifier, depth)
+    state = _read_history(spark, table_identifier, depths[0])
+    for depth in depths[1:]:
         if state.record is not None or state.whole_log:
             return state
-    assert state is not None
+        state = _read_history(spark, table_identifier, depth)
     return state
 
 
@@ -557,9 +556,12 @@ def commit_empty(
                 if view is None:
                     view = f"handuflow_lease_empty_{uuid.uuid4().hex}"
                     child.createDataFrame([], StructType(fields)).createOrReplaceTempView(view)
-                statement = f"INSERT INTO {table_identifier} ({name}) SELECT {name} FROM {view}"
+                # Bandit B608 is suppressed: the column is quoted above, the view name is
+                # generated here and the table identifier is the validated, quoted target
+                # address (as in base.py).
+                statement = f"INSERT INTO {table_identifier} ({name}) SELECT {name} FROM {view}"  # nosec B608
             else:
-                statement = f"UPDATE {table_identifier} SET {name} = {name} WHERE false"
+                statement = f"UPDATE {table_identifier} SET {name} = {name} WHERE false"  # nosec B608
             try:
                 child.sql(statement)  # pyright: ignore[reportUnknownMemberType]
             except AnalysisException as error:
@@ -809,8 +811,9 @@ class TargetLease:
             state = self.read_state()
             record = state.record
             takeover: LeaseRecord | None = None
-            if not state.is_free and not self._is_abandoned(record):
-                assert record is not None
+            # ``not state.is_free`` implies a record; the explicit check keeps that
+            # true under ``python -O`` too.
+            if record is not None and not state.is_free and not self._is_abandoned(record):
                 seen = first_seen.setdefault((record.version, record.epoch), self._clock())
                 if not self._expired(record, seen):
                     if self._clock() >= deadline:
@@ -893,7 +896,8 @@ class TargetLease:
         return record.committed_at > 0 and self._wall() - record.committed_at > limit
 
     def _wait(self, deadline: float) -> None:
-        pause = self.settings.poll_seconds * random.uniform(0.8, 1.2)  # noqa: S311
+        # Bandit B311 is suppressed: the random value only jitters the poll interval.
+        pause = self.settings.poll_seconds * random.uniform(0.8, 1.2)  # noqa: S311  # nosec B311
         self._sleep(max(0.0, min(pause, deadline - self._clock())))
 
     def _held_error(self, record: LeaseRecord, started: float) -> DataFlowError:
@@ -1050,7 +1054,8 @@ class TargetLease:
 
     def _verify_state(self, step: str, *, data_committed: bool) -> None:
         state = self.read_state()
-        assert self.epoch is not None
+        if self.epoch is None:
+            raise RuntimeError(f"lease on {self.table_identifier}: {step} checked without an epoch")
         if state.epoch > self.epoch:
             reason = f"another run holds epoch {state.epoch}"
             self.mark_lost(reason, state.epoch)
@@ -1176,7 +1181,8 @@ class TargetLease:
         if write.create or not is_commit_conflict(error):
             return None
         state = self.read_state()
-        assert self.epoch is not None
+        if self.epoch is None:
+            raise RuntimeError(f"lease on {self.table_identifier}: commit mapped without an epoch")
         if state.epoch > self.epoch or (state.record is not None and state.record.op == OP_BREAK):
             reason = f"a commit of epoch {state.epoch} won while this commit was in flight"
             self.mark_lost(reason, state.epoch)

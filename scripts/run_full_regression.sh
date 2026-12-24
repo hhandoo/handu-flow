@@ -120,6 +120,21 @@ if ! skipped static; then
     run_step "pip-audit" "$OUT/static/pip_audit.txt" pip-audit --skip-editable
 fi
 
+# ------------------------------------------------------------------------------ warm-up
+# Spark resolves the Delta jars into the Ivy cache when a session first starts. Parallel
+# xdist workers doing that at once on a cold cache corrupt each other's downloads and
+# every JVM exits (JAVA_GATEWAY_EXITED), so one session fills the cache first.
+run_step "warm Spark/Delta jar cache" "$OUT/env/warm_jar_cache.txt" python -c '
+from delta import configure_spark_with_delta_pip
+from pyspark.sql import SparkSession
+builder = (SparkSession.builder.master("local[1]").appName("handu-flow jar cache warm-up")
+    .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
+    .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog"))
+spark = configure_spark_with_delta_pip(builder).getOrCreate()
+print("Spark", spark.version, "with Delta ready")
+spark.stop()
+'
+
 # ------------------------------------------------------------------------------ functional
 # Existing suite (unit + integration) and the QA suite, with coverage and JUnit XML.
 # Every pytest process (and xdist worker) gets its own Spark warehouse and metastore
