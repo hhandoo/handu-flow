@@ -135,6 +135,22 @@ print("Spark", spark.version, "with Delta ready")
 spark.stop()
 '
 
+# ------------------------------------------------------------------------------ packaging
+# Builds the wheel and sdist into dist/ (cleared first: it holds build output only).
+# Runs before the functional suites: tests/qa/packaging reads dist/, so it must hold
+# the build of the commit under test, never one left by an earlier run.
+if ! skipped packaging; then
+    rm -rf dist build
+    run_step "build wheel+sdist" "$OUT/packaging/build.txt" python -m build
+    run_step "twine check" "$OUT/packaging/twine.txt" sh -c 'twine check dist/*'
+    cp dist/* "$OUT/packaging/" 2>/dev/null
+    HF_PYTEST_REPORT_FILE="$OUT/packaging/report.xlsx" run_step \
+        "pytest packaging" "$OUT/packaging/pytest.txt" \
+        python -m pytest tests/packaging tests/qa/packaging -p no:cacheprovider \
+        --junitxml="$OUT/packaging/junit.xml" --basetemp="$OUT/packaging/tmp"
+    rm -rf "$OUT/packaging/tmp"
+fi
+
 # ------------------------------------------------------------------------------ functional
 # Existing suite (unit + integration) and the QA suite, with coverage and JUnit XML.
 # Every pytest process (and xdist worker) gets its own Spark warehouse and metastore
@@ -167,20 +183,6 @@ if ! skipped functional; then
     fi
     unset COVERAGE_FILE
     rm -rf "$OUT/functional/tmp_existing" "$OUT/functional/tmp_qa"
-fi
-
-# ------------------------------------------------------------------------------ packaging
-# Builds the wheel and sdist into dist/ (cleared first: it holds build output only).
-if ! skipped packaging; then
-    rm -rf dist build
-    run_step "build wheel+sdist" "$OUT/packaging/build.txt" python -m build
-    run_step "twine check" "$OUT/packaging/twine.txt" sh -c 'twine check dist/*'
-    cp dist/* "$OUT/packaging/" 2>/dev/null
-    HF_PYTEST_REPORT_FILE="$OUT/packaging/report.xlsx" run_step \
-        "pytest packaging" "$OUT/packaging/pytest.txt" \
-        python -m pytest tests/packaging tests/qa/packaging -p no:cacheprovider \
-        --junitxml="$OUT/packaging/junit.xml" --basetemp="$OUT/packaging/tmp"
-    rm -rf "$OUT/packaging/tmp"
 fi
 
 # ------------------------------------------------------------------------------ install
