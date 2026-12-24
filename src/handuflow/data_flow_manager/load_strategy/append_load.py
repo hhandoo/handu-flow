@@ -139,7 +139,7 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         types = {field_.name: field_.dataType for field_ in snapshot.schema.fields}
         by_value = [name for name in columns if not _needs_hash(types[name])]
         by_hash = [name for name in columns if _needs_hash(types[name])]
-        row_key = row_hash(by_hash) if by_hash else F.lit("")
+        row_key = row_hash(by_hash, snapshot.schema) if by_hash else F.lit("")
         occurrence = Window.partitionBy(*[col(name) for name in by_value], col(_ROW_KEY)).orderBy(
             col(_ROW_KEY)
         )

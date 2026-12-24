@@ -593,11 +593,13 @@ class LoadStrategy(ABC):
         # statement, or a second statement after a semicolon, is a parse error
         # (CUSTOM_SELECTION_QUERY_FAILED) and nothing runs. A query only builds a
         # lazy plan here. The check above only names the common statements early.
+        # Bandit B608 is suppressed: the SQL file is the feed author's own query
+        # (configuration is trusted code, SECURITY.md), wrapped as a subquery so it
+        # can only be one query; the alias is a constant.
         try:
             try:
-                return self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
-                    f"SELECT * FROM (\n{body}\n) AS {_CUSTOM_SELECTION_ALIAS}"
-                )
+                statement = f"SELECT * FROM (\n{body}\n) AS {_CUSTOM_SELECTION_ALIAS}"  # nosec B608
+                return self.spark_session.sql(statement)  # pyright: ignore[reportUnknownMemberType]
             except Exception:
                 # 'SELECT ...; -- note' ends with a comment after its semicolon. Text
                 # after the last ';' could also be inside a string literal, so the
@@ -605,9 +607,8 @@ class LoadStrategy(ABC):
                 shorter = _strip_comments_after_statement_end(body)
                 if shorter is None:
                     raise
-                return self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
-                    f"SELECT * FROM (\n{shorter}\n) AS {_CUSTOM_SELECTION_ALIAS}"
-                )
+                statement = f"SELECT * FROM (\n{shorter}\n) AS {_CUSTOM_SELECTION_ALIAS}"  # nosec B608
+                return self.spark_session.sql(statement)  # pyright: ignore[reportUnknownMemberType]
         except Exception as error:
             raise DataFlowError(
                 LoadErrors.CUSTOM_SELECTION_QUERY_FAILED,
