@@ -36,6 +36,7 @@ from pyspark.sql.types import StructType
 
 from ...platform.exceptions import DataFlowError, HanduflowError, LoadErrors
 from ..dataclass.load_result import LoadResult
+from ..housekeeping import RECORD_AFTER_SECONDS
 from ..lease import FencedWrite, skips_files
 from ..run_snapshot import ProgressAhead, classify_progress_ahead, superseded_error
 from .base import (
@@ -319,7 +320,12 @@ class IncrementalLoadStrategy(LoadStrategy):
             self._check_not_regressed(target_state, pinned)
             if last_version is None:  # _check_target_ownership guarantees it
                 raise RuntimeError("managed target without a recorded source version")
-            if last_version == pinned.version:
+            quiet = 0.0 if last_version == pinned.version else None
+            if quiet is None and self._next_load_mode is None:
+                quiet = self._quiet_seconds(source, last_version, pinned.version)
+            if quiet is not None:
+                if quiet > RECORD_AFTER_SECONDS:
+                    self._record_progress(pinned)
                 logger.info(
                     "Feed %s: source %s is unchanged at version %d; nothing is loaded.",
                     self.feed_id,
@@ -1299,6 +1305,17 @@ class IncrementalLoadStrategy(LoadStrategy):
         )
         altered = any(row["altered"] for row in probe)
         reduced = self._resolve_ambiguous_keys(flagged, reduced, context, altered)
+        recomputed = self._recomputed_hashes(
+            reduced.select(*[col(name) for name in context.business_columns]).schema
+        )
+        if recomputed is not None:
+            upserts = reduced.where(F.col(_IS_UPSERT))
+            changed = upserts.withColumn(
+                _COMPARE_HASH, row_hash(context.business_columns, upserts.schema)
+            ).join(recomputed, on=[*key, _COMPARE_HASH], how="left_anti")
+            reduced = changed.drop(_COMPARE_HASH).unionByName(
+                reduced.where(~F.col(_IS_UPSERT)).select(*[col(name) for name in upserts.columns])
+            )
         frame = self._stage_frame(reduced, context, F.col(COMMIT_VERSION), F.col(_IS_UPSERT))
         return ChangeSet(frame=frame, rows_read=rows_read, mode=MODE_INCREMENTAL)
 
@@ -1427,18 +1444,9 @@ class IncrementalLoadStrategy(LoadStrategy):
         )
         keys = [col(name) for name in key]
         same = current.select(*keys, col(ROW_HASH_COLUMN).alias(_COMPARE_HASH))
-        business = {name.lower() for name in current.columns if not is_reserved_column(name)}
-        if business == {name.lower() for name in snapshot.columns} and any(
-            "map<" in field_.dataType.simpleString() for field_ in snapshot.schema.fields
-        ):
-            # Older releases hashed a map in its stored order. A target row that holds the
-            # same values is not a change, whatever hash was recorded for it.
-            aligned = current.select(*aligned_columns(current, snapshot.schema))
-            same = same.unionByName(
-                aligned.withColumn(
-                    _COMPARE_HASH, row_hash(list(snapshot.columns), snapshot.schema)
-                ).select(*keys, col(_COMPARE_HASH))
-            )
+        recomputed = self._recomputed_hashes(snapshot.schema)
+        if recomputed is not None:
+            same = same.unionByName(recomputed)
         upserts = new_hashed.join(same, on=[*key, _COMPARE_HASH], how="left_anti").drop(
             _COMPARE_HASH
         )
@@ -1456,6 +1464,26 @@ class IncrementalLoadStrategy(LoadStrategy):
             F.col(_IS_UPSERT),
         )
         return ChangeSet(frame=frame, rows_read=rows_read, mode=MODE_SNAPSHOT_COMPARISON)
+
+    def _recomputed_hashes(self, schema: StructType) -> DataFrame | None:
+        """Key and row hash of the target's current rows, worked out from their values.
+
+        Releases up to 1.0.1 hashed a map in its stored order, so the hash recorded in the
+        target can differ from today's although the row holds the same values. That is not
+        a change. None when the recorded hashes are enough: without a map column, or when
+        the target has other business columns than ``schema``.
+        """
+
+        current = self._current_target_rows()
+        business = {name.lower() for name in current.columns if not is_reserved_column(name)}
+        if business != {name.lower() for name in schema.fieldNames()} or not any(
+            "map<" in field_.dataType.simpleString() for field_ in schema.fields
+        ):
+            return None
+        aligned = current.select(*aligned_columns(current, schema))
+        return aligned.withColumn(
+            _COMPARE_HASH, row_hash(list(schema.fieldNames()), schema)
+        ).select(*[col(name) for name in self.business_key_columns], col(_COMPARE_HASH))
 
     # ------------------------------------------------------------- target
 

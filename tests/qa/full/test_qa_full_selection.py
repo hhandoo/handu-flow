@@ -7,9 +7,11 @@ itself on the source tables.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
+from hf_qa_full_helpers import table_location
 from hf_qa_helpers import (
     Project,
     World,
@@ -19,6 +21,7 @@ from hf_qa_helpers import (
     table_rows,
 )
 
+from handuflow.data_flow_manager.exceptions import LoadExecutionError
 from handuflow.data_flow_manager.load_strategy import FullLoadStrategy
 
 FULL = "FULL_LOAD"
@@ -66,6 +69,10 @@ SHAPES = {
     ),
     "view": "SELECT s.id, v.r FROM {src} s JOIN {view} v ON s.id = v.id",
     "only_the_other_table": "SELECT id, r FROM {dim}",
+    "recursive": (
+        "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 2) "
+        "SELECT t.n AS id, d.r FROM t JOIN {dim} d ON t.n = d.id"
+    ),
     "union_sample": "SELECT id, r FROM {dim} TABLESAMPLE (100 PERCENT) UNION ALL TABLE {dim}",
 }
 
@@ -165,3 +172,89 @@ def test_a_view_that_is_redefined(world: World, tmp_path: Path) -> None:
     world.sql(f"CREATE OR REPLACE VIEW {view} AS SELECT id FROM {world.src()} WHERE id = 2")
     assert run(built, world) == "RELOADED"
     check(world, sql, ["id"])
+
+
+@pytest.mark.parametrize("plain_first", [False, True])
+def test_a_crash_before_recording_is_not_forgotten(
+    world: World, tmp_path: Path, monkeypatch, plain_first: bool
+) -> None:
+    """A run with a new query stops after its overwrite; then the old configuration comes
+    back. The recorded version and query match again, but the target holds the other rows."""
+
+    world.create_source("id INT, name STRING", [(1, "a"), (2, "b")])
+    first = None if plain_first else f"SELECT id, name FROM {world.src()} WHERE id = 1"
+    second = f"SELECT id, name FROM {world.src()} WHERE id = 2"
+    assert project(world, tmp_path, first).run(world.spark).success is True
+    original = FullLoadStrategy._set_table_properties
+
+    def stop(self, table, properties):
+        if "handuflow.sourceVersion" in properties:
+            raise RuntimeError("stopped before recording")
+        return original(self, table, properties)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(FullLoadStrategy, "_set_table_properties", stop)
+        with pytest.raises(LoadExecutionError):
+            project(world, tmp_path, second).run(world.spark)
+    check(world, second, ["id", "name"])  # the overwrite did happen
+    assert run(project(world, tmp_path, first), world) == "RELOADED"
+    check(world, first or f"SELECT * FROM {world.src()}", ["id", "name"])
+
+
+def test_variables_and_a_recreated_table(world: World, tmp_path: Path) -> None:
+    """A changed ${...} setting is a changed query, and a table that the query reads at a
+    version of its own can be dropped and created again with other rows."""
+
+    world.create_source("id INT", [(1,), (2,)])
+    dim = world.create_source("id INT, r STRING", [(1, "old"), (2, "old")], name="dim")
+    setting = f"qa.wanted{world.tag}"
+    sql = (
+        f"SELECT s.id, d.r FROM {world.src()} s JOIN {dim} VERSION AS OF 1 d "
+        f"ON s.id = d.id WHERE s.id = ${{{setting}}}"
+    )
+    built = project(world, tmp_path, sql)
+    try:
+        world.spark.conf.set(setting, "1")
+        assert built.run(world.spark).success is True
+        assert run(built, world) == "UNCHANGED"
+        world.spark.conf.set(setting, "2")
+        assert run(built, world) == "RELOADED"
+        check(world, sql, ["id", "r"])
+        world.sql(f"DROP TABLE {dim}")
+        world.create_source("id INT, r STRING", [(1, "new"), (2, "new")], name="dim")
+        assert run(built, world) == "RELOADED"
+        assert [r["r"] for r in table_rows(world.spark, world.tgt())] == ["new"]
+    finally:
+        world.spark.conf.unset(setting)
+
+
+def test_copied_tables_that_share_a_table_id(world: World, tmp_path: Path) -> None:
+    """A copied directory has the same Delta table id but versions of its own."""
+
+    world.create_source("id INT", [(1,), (2,)])
+    location = table_location(world.spark, world.src())
+    copy = tmp_path / "copy"
+    shutil.copytree(location, copy)
+    world.insert("id INT", [(3,)])
+    world.sql(f"DELETE FROM delta.`{copy}` WHERE id = 1")
+    world.sql(f"INSERT INTO delta.`{copy}` VALUES (4)")
+    sql = f"SELECT id, 's' AS o FROM {world.src()} UNION ALL SELECT id, 'c' FROM delta.`{copy}`"
+    built = project(world, tmp_path, sql)
+    assert built.run(world.spark).success is True
+    check(world, sql, ["id", "o"])
+    world.sql(f"INSERT INTO delta.`{copy}` VALUES (5)")
+    assert run(built, world) == "RELOADED"
+    check(world, sql, ["id", "o"])
+
+
+def test_a_sql_function_that_reads_a_table(world: World, tmp_path: Path) -> None:
+    world.create_source("id INT", [(1,), (2,)])
+    dim = world.create_source("id INT", [(10,)], name="dim")
+    function = f"{world.source_db}.top"
+    world.sql(f"CREATE FUNCTION {function}() RETURNS INT RETURN SELECT max(id) FROM {dim}")
+    sql = f"SELECT id, {function}() AS top FROM {world.src()}"
+    built = project(world, tmp_path, sql)
+    assert built.run(world.spark).success is True
+    world.insert("id INT", [(20,)], name="dim")
+    assert run(built, world) == "RELOADED"
+    check(world, sql, ["id", "top"])

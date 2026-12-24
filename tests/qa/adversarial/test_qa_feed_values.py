@@ -13,7 +13,7 @@ import random
 from typing import Any
 
 import pytest
-from hf_qa_helpers import World, latest_version
+from hf_qa_helpers import World, latest_version, table_rows
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
@@ -313,6 +313,17 @@ def test_map_entry_order_of_the_feed_is_not_a_change(world: World, load_type: st
     world.sql(f"INSERT INTO {world.src()} SELECT 3, {MAP}")
     result = world.load(load_type, run_id="run-4")
     assert (result.records_inserted, result.records_updated, result.records_deleted) == (1, 0, 0)
+    # The same through the change feed: a source overwritten with the same rows.
+    world.sql(f"UPDATE {world.tgt()} SET __x_row_hash = 'older release'")
+    frame = world.spark.table(world.src()).localCheckpoint()
+    frame.write.format("delta").mode("overwrite").saveAsTable(world.src())
+    result = world.load(load_type, run_id="run-5")
+    assert result.load_mode == "INCREMENTAL"
+    assert (result.records_inserted, result.records_updated, result.records_deleted) == (0, 0, 0)
+    # A real change of a map value is still one.
+    world.sql(f"UPDATE {world.src()} SET m = map('k1', 7) WHERE id = 1")
+    assert world.load(load_type, run_id="run-6").records_updated == 1
+    assert table_rows(world.spark, world.tgt(), "id = 1 AND m['k1'] = 7")
 
 
 def test_every_value_the_feed_alters_is_recognised(world: World) -> None:

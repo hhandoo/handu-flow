@@ -8,7 +8,9 @@ NEW-adversarial-3 (spark.sql.legacy.timeParserPolicy), see docs/load-types.md
 ``pinned_row_hashes.json`` holds the hashes the row hash gave, before these fixes, for
 the rows of ``ROWS_SQL`` (whole rows, keyed by id, and single columns, keyed by
 "id:column"). Every value there is deterministic, so the stored hash of an existing
-target must not change: an upgrade would otherwise see every row as changed.
+target must not change: an upgrade would otherwise see every row as changed. The one
+exception are the entries "5" and "5:mp": row 5 holds map('b', 1, 'a', 2), and a map is now
+hashed with its entries sorted by key (C29), as '{"mp":{"a":2,"b":1}}'.
 """
 
 from __future__ import annotations

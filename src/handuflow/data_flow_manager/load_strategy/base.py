@@ -46,6 +46,7 @@ from ..dataclass.enforce_schema import EnforceSchema
 from ..dataclass.load_manifest import LoadManifest
 from ..dataclass.load_result import LoadResult
 from ..dataclass.transfer_config import TransferConfig
+from ..housekeeping import quiet_seconds
 from ..lease import (
     FILE_SKIP_SETTINGS,
     SESSION_SETTINGS_LOCK,
@@ -77,6 +78,8 @@ SOURCE_TABLE_ID_PROPERTY = "handuflow.sourceTableId"
 # What a custom_selection result depends on (selection.py); '' when the target was last
 # loaded without one.
 SELECTION_PROPERTY = "handuflow.selectionFingerprint"
+# Its value when the target has to be loaded whatever the source and the query say.
+SELECTION_UNKNOWN = "unknown"
 # The Delta property VACUUM's retention comes from (see _enforce_vacuum_on_table).
 DELETED_FILE_RETENTION_PROPERTY = "delta.deletedFileRetentionDuration"
 # Delta requires deletedFileRetentionDuration <= logRetentionDuration.
@@ -688,6 +691,7 @@ class LoadStrategy(ABC):
             self._selection = plan_selection(
                 self.spark_session,
                 query,
+                source=self.load_manifest.source_address.table_identifier,
                 source_id=source.table_id if source is not None and source.is_delta else None,
                 source_version=-1 if version is None else version,
             )
@@ -1170,6 +1174,23 @@ class LoadStrategy(ABC):
 
         except Exception:
             return -1
+
+    def _quiet_seconds(self, table: Address, after: int, upto: int) -> float | None:
+        """See ``housekeeping.quiet_seconds``; None (changed) when the history cannot be read."""
+
+        try:
+            return quiet_seconds(
+                DeltaTable.forName(self.spark_session, table.table_identifier), after, upto
+            )
+        except Exception as error:  # noqa: BLE001 - logged; taken for a change
+            self.configuration_context.logging.logger.warning(
+                "Feed %s: the history of %s could not be read (%s: %s); it is taken as changed.",
+                self.feed_id,
+                table.table_identifier,
+                type(error).__name__,
+                error,
+            )
+            return None
 
     def _commit_metrics(self, table: Address, version: int) -> dict[str, str] | None:
         """The operation metrics of the commit with this version, or None if there is none."""

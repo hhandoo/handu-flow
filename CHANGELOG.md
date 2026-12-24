@@ -89,6 +89,10 @@ starting a release, rename `Unreleased` to the version and date.
 - `custom_selection`: every Delta table the query names is read at one version, and the
   target is loaded again when any of them, the query or a view it reads changed, not only
   when the declared source did. The first run after the upgrade loads such a target once.
+- In development builds with the target lease on, a feed that reads another feed's target
+  took the lease's own commits for new data: a chained `FULL_LOAD` was loaded again by
+  every run, and an `APPEND_LOAD` behind it appended all of its rows again. Commits of
+  handu-flow that change no row no longer count as a change of the source.
 - `APPEND_LOAD` fails with `CHANGE_FEED_UNAVAILABLE` for every commit that repartitioned
   the source by hand. When it was the first commit of a range, or changed the columns too,
   every row was appended again.

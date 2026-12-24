@@ -24,7 +24,9 @@ _SUBQUERY_EXPRESSIONS = frozenset(
     }
 )
 # Plan leaves that read no table.
-_CONSTANT_LEAVES = frozenset({"LocalRelation", "OneRowRelation", "Range", "CTERelationRef"})
+_CONSTANT_LEAVES = frozenset(
+    {"LocalRelation", "OneRowRelation", "Range", "CTERelationRef", "UnionLoopRef"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,12 +37,24 @@ class NamedRelation:
     end: int
 
 
+@dataclass(frozen=True, slots=True)
+class DeltaRead:
+    """One Delta table a plan reads."""
+
+    table_id: str
+    path: str
+    #: The version the plan was analyzed with.
+    version: int
+    #: Whether that version is read whenever the query runs (VERSION / TIMESTAMP AS OF).
+    #: Otherwise the query reads the version that is latest when it runs.
+    fixed: bool
+
+
 @dataclass(slots=True)
 class PlanReads:
     """The tables an analyzed plan reads."""
 
-    #: Delta tables read at their latest version: the catalog name, or None without one.
-    latest_delta: list[str | None] = field(default_factory=lambda: list[str | None]())
+    delta: list[DeltaRead] = field(default_factory=lambda: list[DeltaRead]())
     #: SQL texts of the views the plan goes through; None for a view without a text.
     view_texts: list[str | None] = field(default_factory=lambda: list[str | None]())
     #: Whether the plan reads anything whose version cannot be told (another format, a
@@ -121,6 +135,32 @@ def _location(relation: Any) -> Any | None:
         return None
 
 
+def substituted(spark: SparkSession, text: str) -> str | None:
+    """``text`` with its ``${...}`` variables replaced, as Spark does before it parses.
+
+    None when that is not possible although the text has one.
+    """
+
+    if "${" not in text:
+        return text
+    try:
+        jvm: Any = spark._jvm  # pyright: ignore[reportPrivateUsage]
+        return str(jvm.org.apache.spark.sql.internal.VariableSubstitution().substitute(text))
+    except Exception:  # noqa: BLE001 - None: the caller takes its safe path
+        return None
+
+
+def has_session_variables(spark: SparkSession) -> bool:
+    """Whether the session has SQL variables (DECLARE VARIABLE), or may have some."""
+
+    try:
+        session: Any = spark._jsparkSession  # pyright: ignore[reportPrivateUsage]
+        variables = session.sessionState().catalogManager().tempVariableManager()
+        return not bool(variables.isEmpty())
+    except Exception:  # noqa: BLE001 - the caller takes its safe path
+        return True
+
+
 def plan_reads(frame: DataFrame) -> PlanReads | None:
     """What ``frame``'s analyzed plan reads, subqueries and views included; None if unknown."""
 
@@ -139,10 +179,15 @@ def plan_reads(frame: DataFrame) -> PlanReads | None:
                 location = _location(node.relation()) if name == "LogicalRelation" else None
                 if location is None or _class_name(location) != "TahoeLogFileIndex":
                     reads.other = True
-                elif not location.isTimeTravelQuery():
-                    table = node.catalogTable()
-                    reads.latest_delta.append(
-                        str(table.get().identifier().quotedString()) if table.isDefined() else None
+                else:
+                    snapshot = location.snapshotAtAnalysis()
+                    reads.delta.append(
+                        DeltaRead(
+                            table_id=str(snapshot.metadata().id()),
+                            path=str(location.path().toString()),
+                            version=int(snapshot.version()),
+                            fixed=bool(location.isTimeTravelQuery()),
+                        )
                     )
     except Exception:  # noqa: BLE001 - None: the caller takes its safe path
         return None

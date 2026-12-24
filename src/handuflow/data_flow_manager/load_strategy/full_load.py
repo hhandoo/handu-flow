@@ -13,6 +13,7 @@ from ...platform.configurator import ConfigurationContext
 from ...platform.exceptions import DataFlowError, HanduflowError, LoadErrors
 from ..dataclass.load_manifest import LoadManifest
 from ..dataclass.load_result import LoadResult
+from ..housekeeping import RECORD_AFTER_SECONDS
 from ..lease import FencedWrite
 from ..run_snapshot import (
     ProgressAhead,
@@ -26,6 +27,7 @@ from .base import (
     MODE_RELOAD,
     MODE_UNCHANGED,
     SELECTION_PROPERTY,
+    SELECTION_UNKNOWN,
     SOURCE_TABLE_ID_PROPERTY,
     SOURCE_VERSION_PROPERTY,
     LoadStrategy,
@@ -35,6 +37,7 @@ from .base import (
     load_timestamp,
 )
 from .fencing import CreateRaced, check_pin_table_id, creating, pin_version, snapshot_pin
+from .selection import unchanged_seconds
 
 # How often a FULL_LOAD is planned again after another run created the target first.
 _MAX_ATTEMPTS = 3
@@ -128,14 +131,19 @@ class FullLoadStrategy(LoadStrategy):
         self._check_reserved_columns(business_columns)
 
         # 4. Decide what to do.
+        self._quiet_for = 0.0
         mode = self._decide(target_state, source_version, source_table_id)
         selection = self._selection
-        if mode == MODE_UNCHANGED and self._selection_changed(target_state):
+        same_version = mode == MODE_UNCHANGED
+        if same_version and self._selection_changed(target_state):
             mode = MODE_RELOAD
         if mode == MODE_UNCHANGED:
             logger.info(
                 "Feed %s: the source is unchanged, the target is not reloaded.", self.feed_id
             )
+            if self._quiet_for > RECORD_AFTER_SECONDS:
+                self._fence.anchor("progress anchor")
+                self._set_table_properties(target, self._progress(source_version, target_state))
             return self._result(
                 started_at,
                 mode=mode,
@@ -180,19 +188,14 @@ class FullLoadStrategy(LoadStrategy):
             source.table_identifier,
             target.table_identifier,
         )
-        properties = {
-            LOAD_TYPE_PROPERTY: self.LOAD_TYPE,
-            SOURCE_VERSION_PROPERTY: str(source_version),
-            **self.vacuum_retention_properties(),
-        }
+        properties = self._progress(source_version, target_state)
         if source_table_id is not None:
             properties[SOURCE_TABLE_ID_PROPERTY] = source_table_id
-        recorded = target_state.properties if target_state is not None else {}
-        if selection is not None or recorded.get(SELECTION_PROPERTY):
-            fingerprint = selection.fingerprint if selection is not None else None
-            if selection is not None and fingerprint is None:
-                fingerprint = "unknown"
-            properties[SELECTION_PROPERTY] = fingerprint or ""
+        if same_version:
+            # V stays the same, so if this run stops between its overwrite and recording
+            # what it loaded, only this tells a later run that the target may hold
+            # something else than the properties say.
+            self._set_table_properties(target, {SELECTION_PROPERTY: SELECTION_UNKNOWN})
         partition_columns = self.load_manifest.feed_specs.partition_columns
 
         def create(frame: DataFrame, options: dict[str, str]) -> None:
@@ -333,12 +336,30 @@ class FullLoadStrategy(LoadStrategy):
                 self.load_manifest.source_address.table_identifier,
             )
             return MODE_RELOAD
-        if last_version == source_version:
-            return MODE_UNCHANGED
-        return MODE_RELOAD
+        quiet = self._quiet_seconds(self.load_manifest.source_address, last_version, source_version)
+        if quiet is None:
+            return MODE_RELOAD
+        self._quiet_for = quiet
+        return MODE_UNCHANGED
+
+    def _progress(self, source_version: int, target_state: TableState | None) -> dict[str, str]:
+        """The properties that record what the target holds (without the source's id)."""
+
+        properties = {
+            LOAD_TYPE_PROPERTY: self.LOAD_TYPE,
+            SOURCE_VERSION_PROPERTY: str(source_version),
+            **self.vacuum_retention_properties(),
+        }
+        recorded = target_state.properties.get(SELECTION_PROPERTY) if target_state else None
+        if self._selection is not None:
+            properties[SELECTION_PROPERTY] = self._selection.fingerprint or SELECTION_UNKNOWN
+        elif recorded:
+            properties[SELECTION_PROPERTY] = ""
+        return properties
 
     def _selection_changed(self, target_state: TableState | None) -> bool:
-        """Whether the target may differ from the custom selection although V is unchanged.
+        """Whether the target may differ from the custom selection although the source did not
+        change.
 
         True when the query, a table it reads or (for a query that uses the clock) the day
         changed since the last load, when custom_selection was switched on or off, and
@@ -356,7 +377,11 @@ class FullLoadStrategy(LoadStrategy):
                 self.feed_id,
             )
             return True
-        return fingerprint != recorded
+        quiet = unchanged_seconds(self.spark_session, recorded, self._selection)
+        if quiet is None:
+            return True
+        self._quiet_for = max(self._quiet_for, quiet)
+        return False
 
     def _feed_has_pre_load(self) -> bool:
         """Whether the run snapshot records PRE_LOAD checks for this feed."""

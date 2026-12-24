@@ -142,7 +142,9 @@ def test_custom_selection_sql_result_is_loaded_with_its_metadata(
     assert {r["__x_load_type"] for r in target} == {FULL}
     recorded = handuflow_properties(spark, world.tgt())
     selection = recorded.pop("handuflow.selectionFingerprint")
-    assert len(selection) == 64 and int(selection, 16)  # a SHA-256
+    query, table = selection.split(";")  # a SHA-256, and the one table with its version
+    assert len(query) == 64 and int(query, 16)
+    assert table.partition("=")[2] == str(version)
     assert recorded == {
         P_LOAD_TYPE: FULL,
         P_SOURCE_VERSION: str(version),

@@ -25,7 +25,11 @@ Every load type, every run, follows the same steps in this order:
 4. **Decide what to do.**
    - `L` unset: an **initial load**, from the source snapshot at `V`.
    - `L == V`: the source is unchanged. Nothing is written to staging or target. The
-     result is a successful `LoadResult` with 0 rows.
+     result is a successful `LoadResult` with 0 rows. The same holds when `V` is newer
+     only because of handu-flow's own housekeeping commits: when the source is the target
+     of another feed, every run takes and releases a lease on it and may record progress
+     in its properties, which changes no row. (When the first of those commits is more
+     than a day old, the load records `V`, so that it stays within the source's history.)
    - `L < V`: an **incremental load**, from the change feed for versions `L+1 … V`.
      `FULL_LOAD` reloads the snapshot at `V`.
    - `L > V`: the source went back in time (it was recreated or restored). The load
@@ -219,9 +223,9 @@ the business columns in **sorted column-name order**, serialized with `to_json`.
   key twice, which Spark never writes, is written in its stored order.)
 
 Releases up to 1.0.1 wrote a map in its stored order, so a row with a map can get another
-hash after an upgrade although nothing in it changed. A snapshot comparison compares the
-values too and does not count that as a change. When the change feed delivers such a row
-again with the same values, it is loaded once more (`SCD_TYPE_2`: one extra version).
+hash after an upgrade although nothing in it changed. For a table with a map column,
+`INCREMENTAL_CDC` and `SCD_TYPE_2` therefore compare the values the target holds as well,
+and do not count such a row as changed.
 
 ### Values the change feed alters
 
@@ -245,7 +249,8 @@ joins, which are not affected.
 
 Text that really contains U+FFFD is read from the table in the same way. Rows that releases
 up to 1.0.1 loaded with altered values are corrected when their key changes again, or for
-all keys by one snapshot comparison (`handuflow.nextLoadMode`, above).
+all keys by one snapshot comparison (`handuflow.nextLoadMode`, above), which runs with the
+next load that finds the source changed.
 
 Staging rows for `INCREMENTAL_CDC` and `SCD_TYPE_2` also carry `__x_change`
 (`upsert` or `delete`). It is never written to the target.
@@ -345,16 +350,18 @@ a release without it loads the target once.
 
 What this cannot cover:
 
-- A table read through a **view** cannot be read at a version. It is read at its latest
-  version when the query runs, so a commit during the load can already be included; the
-  next run then loads the target again. For a feed with `PRE_LOAD` checks, a source read
+- A table read through a **view**, or named in a form that takes no version
+  (`TABLE name`, `IDENTIFIER(...)`), is read at its latest version when the query runs, so
+  a commit during the load can already be included; the next run then loads the target
+  again. For a feed with `PRE_LOAD` checks, a source read
   that way must not change during the load (`SOURCE_CHANGED_SINCE_CHECKS`, see "The run
   snapshot and its limits").
 - When the query reads something without a version (a Parquet or JDBC table, a function
-  such as `table_changes`), or Spark does not say what the query reads (a Spark Connect
-  session), the target is loaded on every run.
-- A query that uses the clock (`current_date`, `now`, ...) is loaded again on every new day,
-  not at every moment. Other functions whose result varies (`rand`, `uuid`) and
+  such as `table_changes`), the session has SQL variables (`DECLARE VARIABLE`), or Spark
+  does not say what the query reads (a Spark Connect session), the target is loaded on
+  every run.
+- A query that uses the clock (`current_date`, `now`, `'today'`, ...) is loaded again on
+  every new day, not at every moment. Other functions whose result varies (`rand`, `uuid`) and
   user-defined functions do not start a load.
 
 ### APPEND_LOAD
@@ -674,7 +681,7 @@ with `CHANGE_FEED_UNAVAILABLE`; see "Recovering from CHANGE_FEED_UNAVAILABLE".
 | `handuflow.loadType` | target | Load type that manages the target |
 | `handuflow.sourceVersion` | target | Source version `V` the target holds (`L` for the next run) |
 | `handuflow.sourceTableId` | target | Delta table id of the source. If it changes, the source was recreated: `FULL_LOAD` reloads, the other load types fail with `SOURCE_VERSION_REGRESSED`. |
-| `handuflow.selectionFingerprint` | target (`FULL_LOAD`) | SHA-256 of what a `custom_selection` result depends on (query, views, table versions). If it changes, the target is loaded again; `unknown`: load every time; empty: loaded without a `custom_selection` |
+| `handuflow.selectionFingerprint` | target (`FULL_LOAD`) | What a `custom_selection` result depends on: a SHA-256 of the query and its views, and the version of each table, named by a hash. If it changes, the target is loaded again; `unknown`: load every time; empty: loaded without a `custom_selection` |
 | `handuflow.nextLoadMode` | target, by an operator | `SNAPSHOT_COMPARISON`: the next incremental load uses a snapshot comparison instead of the change feed, then removes the property. Other values are ignored with a WARNING. |
 
 An initial load creates the target with these properties in the same commit as its

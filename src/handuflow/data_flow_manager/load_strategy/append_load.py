@@ -124,21 +124,26 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
     def _partitioning(self, version: int) -> list[str] | None:
         """The source's partition columns at ``version``; None when they cannot be told."""
 
-        return partition_columns(self._read_source_table(version))
+        try:
+            return partition_columns(self._read_source_table(version))
+        except DataFlowError:  # the version is no longer readable
+            return None
 
     def _check_layout(self) -> None:
         """CHANGE_FEED_UNAVAILABLE at an unmarked commit that repartitioned the source.
 
         The feed shows such a commit as a delete and an insert of every row, so every row
-        would be appended again. Only an overwrite can change the partitioning, so only
-        overwrites are looked at. handu-flow's own commits are marked and skipped.
+        would be appended again. Only an overwrite, a replaced or a cloned table can change the
+        partitioning, so only those commits are looked at. handu-flow's own
+        commits are marked and skipped.
         """
 
         own = self._rewrite_commits()
         for row in self._history:
             version, operation = int(row["version"]), str(row["operation"] or "").upper()
             mode = str((row["operationParameters"] or {}).get("mode") or "").upper()
-            if version in own or not (mode == "OVERWRITE" or "REPLACE" in operation):
+            changes_layout = mode == "OVERWRITE" or "REPLACE" in operation or "CLONE" in operation
+            if version in own or not changes_layout:
                 continue
             before, after = self._partitioning(version - 1), self._partitioning(version)
             if before is None or after is None or before != after:
