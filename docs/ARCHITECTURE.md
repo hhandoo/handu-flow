@@ -32,20 +32,37 @@ Orchestrator(spark, directory).run()
 │                    load_details, source/target, feed_specs, data_quality_checks.
 │                    Any failure → RunResult(success=False, stage=VALIDATION).
 │
-├─ 3. Pre-load DQ    DataQualityManager.run("PRE_LOAD") on the sources.
+├─ 3. Lease         RunLeases over every feed's target (skipped with [LOAD_LEASE]
+│                    enabled = false): acquire all, in sorted order, waiting up to
+│                    the largest feed_meta.lease_wait_seconds (else wait_seconds).
+│                    A target that does not exist yet is deferred: its creating
+│                    commit is the acquire. A lease held by another run →
+│                    the run stops with HF-LOAD-023, nothing is loaded.
+│                    Then the heartbeat thread starts (renews every duration / 3).
+├─ 4. Snapshot       resolve_run_snapshot pins one version V per source
+│                    (ConfigurationContext.run_snapshot, run_leases).
+│
+├─ 5. Pre-load DQ    DataQualityManager.run("PRE_LOAD") on the sources at V
+│                    (custom_check: version sandwich, re-pin and retry ≤ 3, then
+│                    HF-DATA-QUALITY-017).
 │                    Any failed check → RunResult(success=False, stage=PRE_LOAD_CHECKS).
 │
-├─ 4. Manifests      LoadManager builds one LoadManifest per feed from its YAML.
-├─ 5. Plan           LoadPlanner orders feeds by depends_on into waves
+├─ 6. Manifests      LoadManager builds one LoadManifest per feed from its YAML.
+├─ 7. Plan           LoadPlanner orders feeds by depends_on into waves
 │                    (Kahn's algorithm; cycles are rejected).
-├─ 6. Dispatch       LoadDispatcher runs the waves in order; the feeds of one wave run
+├─ 8. Dispatch       LoadDispatcher runs the waves in order; the feeds of one wave run
 │                    in a thread pool (one thread per feed). A failed feed stops the
 │                    later waves and raises DataFlowError (HF-DISPATCH-002).
-├─ 7. Load           Per feed, the strategy for its load type (below).
+├─ 9. Load           Per feed, the strategy for its load type (below), reading the
+│                    source at V; every target data commit carries the lease token.
 │
-└─ 8. Post-load DQ   DataQualityManager.run("POST_LOAD") on the targets.
-                     Any failed check → RunResult(success=False, stage=POST_LOAD_CHECKS);
-                     otherwise RunResult(success=True, stage=COMPLETED).
+├─ 10. Post-load DQ  DataQualityManager.run("POST_LOAD") on the targets at the
+│                    versions the loads committed.
+│                    Any failed check → RunResult(success=False, stage=POST_LOAD_CHECKS);
+│                    otherwise RunResult(success=True, stage=COMPLETED).
+│
+└─ finally           Stop the heartbeat, release every lease (reverse order), on every
+                     exit path; a failed release is a note on the original error.
 ```
 
 ## Load strategies
@@ -76,6 +93,11 @@ behaviour each type guarantees is specified in [load-types.md](load-types.md).
   a repeated range does not duplicate or lose rows ([load-types.md](load-types.md#re-runs)).
 - No two feeds may target the same table (enforced by validation for the change-feed
   types).
+- Overlapping runs of a project are serialised per target by a lease stored in the
+  target's own Delta log; a stale run's data commits are fenced by Delta's idempotent
+  transaction ids. Each run loads the source versions its `PRE_LOAD` checks read.
+  Neither gives atomicity across tables, and writers outside handu-flow are not fenced
+  ([load-types.md](load-types.md#overlapping-runs)).
 
 ## Extension points
 
