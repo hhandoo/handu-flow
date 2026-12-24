@@ -113,6 +113,55 @@ process keep their own run logs. The run's handlers are also installed on
 configured run wins there). The root logger is never changed, also not for
 `system_name = root`.
 
+### [LOAD_LEASE]
+
+Optional. Settings of the lease a run takes on each target table, so that two runs of
+the same feed never write one target at the same time. Without the section every key has
+its default.
+
+> In this development version the section is read and validated, but loads do not take
+> the lease yet: the load strategies and the orchestrator start using it in a later
+> change.
+
+```ini
+[LOAD_LEASE]
+enabled = true
+duration_seconds = 900
+wait_seconds = 0
+poll_seconds = 15
+skew_allowance_seconds = 300
+history_window = 50
+commit_margin_seconds = 300
+acquire_margin_seconds = 60
+```
+
+| Key | Default | Allowed | Meaning |
+|---|---|---|---|
+| `enabled` | `true` | `true`/`false` (also `yes`/`no`, `on`/`off`, `1`/`0`) | `false` turns the lease off. |
+| `duration_seconds` | `900` | `60`..`86400` | How long a lease lasts without renewal. The holder renews it every `duration_seconds / 3`. Must exceed the longest single commit on a target. |
+| `wait_seconds` | `0` | `0`..`86400` | How long a run waits in total for leases another run holds. `0` refuses at once with `HF-LOAD-023`. |
+| `poll_seconds` | `15` | `1`..`duration_seconds - 1` | Pause between two looks at a held lease while waiting (each pause varies by up to 20%). |
+| `skew_allowance_seconds` | `300` | `0`..`86400` | Added to a holder's lease duration before another run treats its lease as expired. |
+| `history_window` | `50` | `1`..`10000` | Number of newest commits of the target's history read first; the read goes deeper when the lease records are older. |
+| `commit_margin_seconds` | `duration_seconds / 3` (rounded down) | `1`..two thirds of `duration_seconds` | Lease validity that must remain before a commit on the target. |
+| `acquire_margin_seconds` | `60`, or `duration_seconds / 3` (rounded down) when that is smaller | `0`..`duration_seconds - 1` | An acquire whose commit returns later than `duration_seconds - acquire_margin_seconds` after it started is not treated as held. |
+
+Values are whole numbers. Keys of `[DEFAULT]`, which configparser copies into every
+section, are ignored here. An unknown key, a value that is not a boolean or a whole
+number, a number outside its range, `poll_seconds` not below `duration_seconds`, a
+`commit_margin_seconds` above two thirds of `duration_seconds` or an
+`acquire_margin_seconds` not below `duration_seconds` is rejected by
+`SystemConfigurator.configure()` with `ConfigurationError` `HF-CONFIGURATION-006`. The
+settings are in `ConfigurationContext.load_lease`.
+
+The lease lives in the target's own Delta history: acquire, renew, release and break are
+commits that change no row and write no change-feed row (they show in `DESCRIBE HISTORY`
+as `UPDATE` commits). On a target with `delta.appendOnly = true`, where Delta refuses
+`UPDATE`, they are appends of zero rows instead (`WRITE` in the history); on an
+unpartitioned append-only target Delta writes one empty data file for each of them,
+which `OPTIMIZE` compacts away. A target that sets
+`delta.setTransactionRetentionDuration` is refused with `HF-LOAD-025`.
+
 ## Feed YAML
 
 ```yaml

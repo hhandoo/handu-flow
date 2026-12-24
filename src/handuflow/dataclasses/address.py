@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
+
+# A table as Spark resolves it: (catalog, namespace, name), all lower case.
+TableIdentity = tuple[str, tuple[str, ...], str]
+
+# Formats Spark accepts as the "namespace" of a path-based identifier.
+_PATH_FORMATS = frozenset({"delta", "parquet"})
 
 
 def normalize_catalog(value: object) -> str | None:
@@ -47,6 +54,140 @@ def normalize_namespace(value: object) -> tuple[str, ...]:
         names.append(part.strip())
 
     return tuple(names)
+
+
+def unquote_name(part: str) -> str:
+    """Return one name part without surrounding blanks and backticks, in lower case.
+
+    One pair of backticks around the part is removed. Raises ValueError when a
+    backtick remains (it would end a quoted identifier early) or nothing does.
+    """
+
+    text = part.strip()
+    if len(text) >= 2 and text[0] == "`" and text[-1] == "`":
+        text = text[1:-1]
+    if "`" in text or not text.strip():
+        raise ValueError("a name part must not contain a backtick")
+    return text.lower()
+
+
+def table_identity(
+    catalog: object,
+    namespace: object,
+    name: str,
+    *,
+    current_catalog: str,
+    known_catalogs: Iterable[str] = (),
+) -> TableIdentity:
+    """Return the table a feed address names, as Spark resolves it.
+
+    Blanks around names are ignored and one pair of backticks around a name is
+    removed; any other backtick is rejected. Names compare case-insensitively,
+    so every part of the result is lower case. A missing or blank catalog is
+    ``current_catalog``, and a namespace whose first part is one of
+    ``known_catalogs`` (``[spark_catalog, sales]`` with no catalog) names that
+    catalog. Raises ValueError for an invalid catalog, namespace or name.
+
+    Path-based identifiers (``delta.`/path```) and names are not merged: the
+    same table addressed both ways has two identities.
+    """
+
+    normalized_catalog = normalize_catalog(catalog)
+    parts = [
+        unquote_name(part)
+        for part in (
+            *((normalized_catalog,) if normalized_catalog is not None else ()),
+            *normalize_namespace(namespace),
+            name,
+        )
+    ]
+    table = parts.pop()
+    known = {entry.lower() for entry in known_catalogs}
+    if normalized_catalog is not None:
+        return parts[0], tuple(parts[1:]), table
+    if len(parts) > 1 and parts[0] in known:
+        return parts[0], tuple(parts[1:]), table
+    return current_catalog.lower(), tuple(parts), table
+
+
+def split_table_identifier(identifier: str) -> tuple[str, ...]:
+    """Split a dotted table identifier into its name parts.
+
+    Dots inside backticks do not split, and a doubled backtick inside a quoted
+    part is one backtick, as in Spark SQL: ``"`a.b`.c"`` is ``("a.b", "c")``.
+    The parts keep their case. Raises ValueError for an empty part or an
+    unclosed backtick.
+    """
+
+    parts: list[str] = []
+    current: list[str] = []
+    quoted = False
+    was_quoted = False
+    index = 0
+    while index < len(identifier):
+        character = identifier[index]
+        if quoted:
+            if character == "`":
+                if identifier[index + 1 : index + 2] == "`":
+                    current.append("`")
+                    index += 2
+                    continue
+                quoted = False
+            else:
+                current.append(character)
+        elif character == "`":
+            if "".join(current).strip():
+                raise ValueError(f"a backtick inside a name: {identifier!r}")
+            current = []
+            quoted = was_quoted = True
+        elif character == ".":
+            parts.append(_finish_part(current, was_quoted, identifier))
+            current, was_quoted = [], False
+        else:
+            if was_quoted and not character.isspace():
+                raise ValueError(f"text after a quoted name: {identifier!r}")
+            current.append(character)
+        index += 1
+    if quoted:
+        raise ValueError(f"unclosed backtick: {identifier!r}")
+    parts.append(_finish_part(current, was_quoted, identifier))
+    return tuple(parts)
+
+
+def _finish_part(current: list[str], was_quoted: bool, identifier: str) -> str:
+    text = "".join(current)
+    if not was_quoted:
+        text = text.strip()
+    if not text:
+        raise ValueError(f"empty name part: {identifier!r}")
+    return text
+
+
+def identifier_identity(
+    identifier: str,
+    *,
+    current_catalog: str,
+    known_catalogs: Iterable[str] = (),
+) -> TableIdentity:
+    """Return the identity of a dotted table identifier, as ``table_identity`` does.
+
+    ``Address.table_identifier`` and a hand-written ``sales.orders`` therefore
+    map to the same identity when they name the same table. A one-part name has
+    no namespace part and keeps an empty namespace. A path-based identifier
+    (``delta.`/data/orders```) keeps the case of its path.
+    """
+
+    parts = split_table_identifier(identifier)
+    if len(parts) == 2 and parts[0].lower() in _PATH_FORMATS and "/" in parts[1]:
+        # A path-based table (delta.`/data/orders`): paths are case-sensitive.
+        return current_catalog.lower(), (parts[0].lower(),), parts[1]
+    if len(parts) == 1:
+        return current_catalog.lower(), (), parts[0].lower()
+    first, *rest = (part.lower() for part in parts)
+    known = {entry.lower() for entry in known_catalogs}
+    if len(parts) > 2 and first in known:
+        return first, tuple(rest[:-1]), rest[-1]
+    return current_catalog.lower(), (first, *rest[:-1]), rest[-1]
 
 
 @dataclass(slots=True)

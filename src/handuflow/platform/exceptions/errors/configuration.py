@@ -36,3 +36,12 @@ class ConfigurationErrors:
             "project directory and log_file_name a plain file name."
         ),
     )
+
+    # C30/C18 lease and run snapshot (numbers may be renumbered at merge)
+    INVALID_LOAD_LEASE = ErrorDefinition(
+        code="HF-CONFIGURATION-006",
+        message=(
+            "Invalid [LOAD_LEASE] section in config.ini: a key is unknown or a value is not "
+            "a valid boolean or whole number in its allowed range."
+        ),
+    )

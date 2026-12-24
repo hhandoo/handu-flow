@@ -97,6 +97,17 @@ class DataQualityErrors:
         message="Unsupported data quality run type; expected PRE_LOAD or POST_LOAD.",
     )
 
+    # C30/C18 lease and run snapshot (numbers may be renumbered at merge)
+    SOURCE_CHANGED_DURING_CHECK = ErrorDefinition(
+        code="HF-DATA-QUALITY-017",
+        message=(
+            "A table a data quality check reads moved away from the version this run pinned "
+            "(a commit landed or the table was replaced) before or while the check ran, so "
+            "the check may not have seen the pinned version. Run the checks again."
+        ),
+        recoverable=True,
+    )
+
     UNKNOWN = ErrorDefinition(
         code="HF-DATA-QUALITY-999",
         message="An unexpected error occurred while executing data quality checks.",
