@@ -174,9 +174,10 @@ class LoadErrors:
     CUSTOM_SELECTION_NOT_A_QUERY = ErrorDefinition(
         code="HF-LOAD-024",
         message=(
-            "The custom selection SQL file does not hold exactly one read-only query (a "
-            "SELECT, WITH, VALUES or TABLE query). Statements such as INSERT, DELETE, DROP, "
-            "CREATE or SET are refused before anything runs."
+            "The custom selection SQL file holds a statement, not a read-only query: it "
+            "must hold exactly one query (SELECT, WITH, VALUES, TABLE or FROM ... SELECT). "
+            "Statements such as INSERT, DELETE, DROP, CREATE or SET are refused before "
+            "anything runs."
         ),
     )
 

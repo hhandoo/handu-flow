@@ -567,17 +567,18 @@ class LoadStrategy(ABC):
             ) from error
 
         body = _strip_statement_end(query)
-        if not _starts_like_a_query(body):
+        if _starts_like_a_statement(body):
             raise DataFlowError(
                 LoadErrors.CUSTOM_SELECTION_NOT_A_QUERY,
                 feed=feed,
                 sql_file=path.uri,
-                starts_with=_first_word(body) or "(empty)",
+                starts_with=_first_word(body).upper(),
             )
         # spark.sql() runs a statement (INSERT, DROP, CREATE VIEW, ...) as soon as
         # it is called. Parsed as a subquery, the text can only be one query: any
         # statement, or a second statement after a semicolon, is a parse error
-        # and nothing runs. A query only builds a lazy plan here.
+        # (CUSTOM_SELECTION_QUERY_FAILED) and nothing runs. A query only builds a
+        # lazy plan here. The check above only names the common statements early.
         try:
             return self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
                 f"SELECT * FROM (\n{body}\n) AS {_CUSTOM_SELECTION_ALIAS}"
@@ -1113,9 +1114,18 @@ def _error_chain_text(error: BaseException) -> str:
 # The alias of the subquery a custom selection query is parsed as.
 _CUSTOM_SELECTION_ALIAS = "hf_custom_selection"
 
-# The first words a query can start with: SELECT, WITH (a CTE), VALUES, TABLE and
-# FROM (Spark's FROM ... SELECT). A parenthesis is skipped before looking.
-_QUERY_KEYWORDS = frozenset({"select", "with", "values", "table", "from"})
+# The first words of Spark SQL statements that are not queries (DDL, DML, commands).
+# A custom selection starting with one is CUSTOM_SELECTION_NOT_A_QUERY; any other
+# text that is not a single query fails to parse as a subquery.
+_STATEMENT_KEYWORDS = frozenset(
+    {
+        "add", "alter", "analyze", "begin", "cache", "call", "clear", "clone", "comment",
+        "convert", "create", "declare", "delete", "desc", "describe", "drop", "execute",
+        "explain", "fsck", "generate", "grant", "insert", "list", "load", "merge", "msck",
+        "optimize", "refresh", "reorg", "repair", "replace", "reset", "restore", "revoke",
+        "set", "show", "truncate", "uncache", "update", "use", "vacuum",
+    }
+)  # fmt: skip
 _SQL_SKIP = re.compile(r"(\s+|--[^\n]*(\n|$)|/\*.*?\*/|\()", re.DOTALL)
 _SQL_WORD = re.compile(r"[A-Za-z_]+")
 
@@ -1142,5 +1152,5 @@ def _first_word(query: str) -> str:
     return word.group(0) if word else ""
 
 
-def _starts_like_a_query(query: str) -> bool:
-    return _first_word(query).lower() in _QUERY_KEYWORDS
+def _starts_like_a_statement(query: str) -> bool:
+    return _first_word(query).lower() in _STATEMENT_KEYWORDS
