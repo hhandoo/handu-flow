@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from abc import ABC, abstractmethod
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath
 from typing import Any, NoReturn
 
 from ..configurator.dataclasses.context import ConfigurationContext
@@ -79,11 +79,10 @@ class Validation(ABC):
         not, so no folder name can exempt a feed from validation.
         """
 
-        candidate = PurePosixPath(path.uri)
+        candidate = PurePath(path.uri)
 
         return any(
-            entry.strip() and candidate == PurePosixPath(entry.strip())
-            for entry in ignored_directories
+            entry.strip() and candidate == PurePath(entry.strip()) for entry in ignored_directories
         )
 
     @staticmethod
