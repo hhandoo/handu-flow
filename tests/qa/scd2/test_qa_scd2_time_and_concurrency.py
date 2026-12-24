@@ -60,6 +60,7 @@ def test_load_time_behind_the_current_versions_never_breaks_the_intervals(
         error = caught
     rows = h.target_rows()
     if error is not None:
+        assert error.code == "HF-LOAD-029", error
         assert h.target_version() == before_version, "refused load wrote the target"
         assert multiset_diff(before_rows, rows, list(before_rows[0])) is None
     else:

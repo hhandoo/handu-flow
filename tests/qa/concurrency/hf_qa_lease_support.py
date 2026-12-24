@@ -42,6 +42,7 @@ from hf_qa_concurrency_harness import (
 from hf_qa_helpers import (
     Project,
     assert_same_rows,
+    change_free_lease_versions,
     check_scd2_invariants,
     feed_yaml,
     latest_version,
@@ -183,14 +184,7 @@ def assert_lease_commits_change_nothing(spark: SparkSession, table: str) -> None
     a change-free lease commit and is skipped here.
     """
 
-    for commit in lease_commits(spark, table):
-        if commit.operation in CREATE_OPERATIONS:
-            continue
-        metrics = commit.metrics
-        for key in ("numAddedFiles", "numRemovedFiles", "numUpdatedRows", "numOutputRows"):
-            assert metrics.get(key, "0") == "0", (table, commit)
-        for key in ("numAddedChangeFiles", "numCopiedRows", "numDeletedRows"):
-            assert metrics.get(key, "0") == "0", (table, commit)
+    change_free_lease_versions(spark, table)
 
 
 def versions_mentioning(spark: SparkSession, table: str, text: str) -> list[int]:

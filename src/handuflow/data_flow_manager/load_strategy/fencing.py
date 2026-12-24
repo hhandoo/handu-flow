@@ -61,6 +61,18 @@ class CreateRaced(Exception):
     """Another run created the target first; the load is planned again."""
 
 
+@contextmanager
+def creating(target_identifier: str) -> Iterator[None]:
+    """Report a create that failed because the table exists by now as ``CreateRaced``."""
+
+    try:
+        yield
+    except Exception as error:
+        if is_create_race(error):
+            raise CreateRaced(f"another run created {target_identifier}") from error
+        raise
+
+
 class TargetFence:
     """The run's lease on one strategy's target, or nothing when the lease is off."""
 
@@ -131,6 +143,7 @@ class TargetFence:
         *,
         may_be_empty: bool = False,
         data: bool = True,
+        rewrite: bool = False,
     ) -> int | None:
         """Run one fenced commit; its version, or None for a MERGE that changed nothing.
 
@@ -138,14 +151,15 @@ class TargetFence:
         records no commit for a MERGE that changed nothing (``may_be_empty``):
         then a missing commit is only an error when the lease moved, which the
         history read of ``check_unfenced_step`` tells. ``data`` is False for a
-        commit that carries no rows (the progress anchor).
+        commit that carries no rows (the progress anchor). ``rewrite`` marks a commit
+        that rewrites the same rows (a new partitioning).
         """
 
         lease = self.lease
         if lease is None:
             raise RuntimeError("fenced write used without a target lease")
         with _commit_lock(lease):
-            write = lease.fenced_write(step, data_committed=self.data_committed)
+            write = lease.fenced_write(step, data_committed=self.data_committed, rewrite=rewrite)
             try:
                 action(write)
             except Exception as error:
@@ -202,12 +216,8 @@ class TargetFence:
             raise RuntimeError("fenced write used without a target lease")
         with _commit_lock(lease):
             write = lease.fenced_create(step)
-            try:
+            with creating(self.target_identifier):
                 action(write)
-            except Exception as error:
-                if is_create_race(error):
-                    raise CreateRaced(f"another run created {self.target_identifier}") from error
-                raise
             version = lease.confirm(write)
         self._committed(True)
         return version

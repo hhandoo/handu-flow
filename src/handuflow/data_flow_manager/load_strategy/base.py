@@ -9,10 +9,13 @@ the metadata columns, the staging table, recording progress, maintenance
 from __future__ import annotations
 
 import functools
+import operator
 import os
 import re
+import uuid
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -43,6 +46,17 @@ from ..dataclass.enforce_schema import EnforceSchema
 from ..dataclass.load_manifest import LoadManifest
 from ..dataclass.load_result import LoadResult
 from ..dataclass.transfer_config import TransferConfig
+from ..lease import (
+    FILE_SKIP_SETTINGS,
+    SESSION_SETTINGS_LOCK,
+    find_tagged_commit,
+    is_commit_conflict,
+    is_create_race,
+    mirror_user_metadata,
+    skips_files,
+    strict_session,
+)
+from ..single_query import NotAQuery, single_query
 from .fencing import TargetFence
 
 # Delta's default minimum VACUUM retention (delta.deletedFileRetentionDuration).
@@ -67,6 +81,10 @@ LOG_RETENTION_PROPERTY = "delta.logRetentionDuration"
 DEFAULT_LOG_RETENTION_HOURS = 720
 # Session defaults Delta applies to the properties of a table it creates.
 _DELTA_PROPERTY_DEFAULTS_PREFIX = "spark.databricks.delta.properties.defaults."
+
+# The change a staged row of an incremental load carries.
+CHANGE_COLUMN = "__x_change"
+UPSERT = "upsert"
 
 # Metadata columns carried by staging rows and kept in the target.
 RUN_ID_COLUMN = "__x_run_id"
@@ -323,6 +341,14 @@ class TableState:
         return self.properties.get(SOURCE_TABLE_ID_PROPERTY)
 
 
+# Message of the check that the staging rows a load reads are its own.
+_FOREIGN_STAGING = "HF-LOAD-022: the staging table holds the change set of another run"
+
+
+class TargetMoved(Exception):
+    """Another run loaded the target (or replaced the staging table) during this load."""
+
+
 class LoadStrategy(ABC):
     """Abstract base class for all load strategies."""
 
@@ -335,8 +361,8 @@ class LoadStrategy(ABC):
         self.load_manifest = load_manifest
         self.configuration_context = configuration_context
         self.spark_session: SparkSession = configuration_context.spark_config.spark
-        #: Delta table id of the staging table this load wrote (see _write_staging).
-        self.staging_table_id: str | None = None
+        #: Tag, version and row count of this load's staging commit (see _write_staging).
+        self.staged_commit: tuple[str, int, int] | None = None
         #: The run's lease on the target (C30); inactive without run leases.
         self._fence = TargetFence(
             configuration_context, load_manifest.target_address.table_identifier
@@ -492,6 +518,60 @@ class LoadStrategy(ABC):
             ],
         }
 
+    @contextmanager
+    def _session_settings(self, settings: dict[str, str]) -> Iterator[None]:
+        """Change session settings for the block, then put the previous values back.
+
+        Changes of all loads in the process are serialized (SESSION_SETTINGS_LOCK).
+        """
+
+        conf = self.spark_session.conf
+        with SESSION_SETTINGS_LOCK:
+            previous = {key: conf.get(key, None) for key in settings}
+            try:
+                for key, value in settings.items():
+                    conf.set(key, value)
+                yield
+            except BaseException:
+                # The block's own error is the one to report.
+                for key, error in self._restore_settings(previous).items():
+                    self.configuration_context.logging.logger.warning(
+                        "Could not put the session setting %s back: %s", key, error
+                    )
+                raise
+            for error in self._restore_settings(previous).values():
+                raise error
+
+    def _restore_settings(self, previous: dict[str, str | None]) -> dict[str, Exception]:
+        """Put every setting back, also when one is refused; returns the refusals."""
+
+        conf = self.spark_session.conf
+        refused: dict[str, Exception] = {}
+        for key, earlier in previous.items():
+            try:
+                if earlier is None:
+                    conf.unset(key)
+                else:
+                    conf.set(key, earlier)
+            except Exception as error:
+                refused[key] = error
+        return refused
+
+    @contextmanager
+    def _strict_file_reads(self) -> Iterator[None]:
+        """Run the block with spark.sql.files.ignoreMissingFiles / ignoreCorruptFiles off.
+
+        Nothing changes when both are already off (the default). Otherwise they are
+        switched off for the whole session while the block runs: a read that must not
+        silently lose rows (the source, its change feed, an older snapshot) fails instead.
+        """
+
+        if not skips_files(self.spark_session):
+            yield
+            return
+        with self._session_settings(dict.fromkeys(FILE_SKIP_SETTINGS, "false")):
+            yield
+
     def _generate_source_data_frame(self, version: int | None = None) -> DataFrame:
         """Generate the DataFrame of rows to load.
 
@@ -580,35 +660,15 @@ class LoadStrategy(ABC):
                 sql_file=path.uri,
             ) from error
 
-        body = _strip_statement_end(query)
-        if _starts_like_a_statement(body):
+        try:
+            return single_query(self.spark_session, query)
+        except NotAQuery as error:
             raise DataFlowError(
                 LoadErrors.CUSTOM_SELECTION_NOT_A_QUERY,
                 feed=feed,
                 sql_file=path.uri,
-                starts_with=_first_word(body).upper(),
-            )
-        # spark.sql() runs a statement (INSERT, DROP, CREATE VIEW, ...) as soon as
-        # it is called. Parsed as a subquery, the text can only be one query: any
-        # statement, or a second statement after a semicolon, is a parse error
-        # (CUSTOM_SELECTION_QUERY_FAILED) and nothing runs. A query only builds a
-        # lazy plan here. The check above only names the common statements early.
-        # Bandit B608 is suppressed: the SQL file is the feed author's own query
-        # (configuration is trusted code, SECURITY.md), wrapped as a subquery so it
-        # can only be one query; the alias is a constant.
-        try:
-            try:
-                statement = f"SELECT * FROM (\n{body}\n) AS {_CUSTOM_SELECTION_ALIAS}"  # nosec B608
-                return self.spark_session.sql(statement)  # pyright: ignore[reportUnknownMemberType]
-            except Exception:
-                # 'SELECT ...; -- note' ends with a comment after its semicolon. Text
-                # after the last ';' could also be inside a string literal, so the
-                # text without it is only tried when the text as written fails.
-                shorter = _strip_comments_after_statement_end(body)
-                if shorter is None:
-                    raise
-                statement = f"SELECT * FROM (\n{shorter}\n) AS {_CUSTOM_SELECTION_ALIAS}"  # nosec B608
-                return self.spark_session.sql(statement)  # pyright: ignore[reportUnknownMemberType]
+                starts_with=error.starts_with,
+            ) from error
         except Exception as error:
             raise DataFlowError(
                 LoadErrors.CUSTOM_SELECTION_QUERY_FAILED,
@@ -763,18 +823,169 @@ class LoadStrategy(ABC):
     def _write_staging(self, frame: DataFrame) -> DataFrame:
         """Drop and rewrite this target's staging table with ``frame``; return the staged rows.
 
-        The Delta table id of the staging table just written is kept in
-        ``staging_table_id``, so a load can tell whether another run replaced the
-        staging table before the target was loaded from it.
+        The staging commit carries a tag of its own (``userMetadata``), so a load can
+        tell its staging table from one another run wrote under the same name.
         """
 
         staging = self._build_staging_layer()
+        self.staged_commit = None
         self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
             f"DROP TABLE IF EXISTS {staging}"
         )
-        frame.write.format("delta").mode("overwrite").saveAsTable(staging)
-        self.staging_table_id = self._table_id(staging)
-        return self.spark_session.table(staging)
+        tag = f"handuflow:staging:{self.configuration_context.run_id}:{uuid.uuid4()}"
+        writer = frame.write.format("delta").mode("overwrite").option("userMetadata", tag)
+        try:
+            # The scan of the source runs here: an unreadable source file fails the load.
+            with self._strict_file_reads():
+                writer.saveAsTable(staging)
+        except Exception as error:
+            if is_create_race(error) or is_commit_conflict(error):
+                raise TargetMoved("another run wrote the staging table") from error
+            raise
+        version = self._staging_version(tag)
+        if version is None:
+            raise TargetMoved("another run replaced the staging table")
+        session = strict_session(self.spark_session)
+        try:
+            rows = self._staged_rows(session, staging, version)
+        except Exception as error:
+            if self._staging_version(tag) is None:
+                raise TargetMoved("another run replaced the staging table") from error
+            raise
+        self.staged_commit = (tag, version, rows)
+        return self._read_staging(session)
+
+    def _staged_rows(self, session: SparkSession, staging: str, version: int) -> int:
+        """How many rows the staging commit wrote (the tag is checked again afterwards)."""
+
+        history = self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
+            f"DESCRIBE HISTORY {staging}"
+        )
+        row = history.where(F.col("version") == version).select("operationMetrics").first()
+        written = (row["operationMetrics"] or {}).get("numOutputRows") if row is not None else None
+        if written is not None:
+            return int(written)
+        # Bandit B608 is suppressed: a quoted table identifier handu-flow built itself and an
+        # int read from Delta's history; no user text.
+        return session.sql(  # pyright: ignore[reportUnknownMemberType]
+            f"SELECT * FROM {staging} VERSION AS OF {version}"  # nosec B608
+        ).count()
+
+    def _read_staging(self, session: SparkSession) -> DataFrame:
+        """The rows of this load's own staging commit, read in ``session``.
+
+        The frame is pinned to that commit's version, so a later commit to the same
+        table does not matter. A table dropped and recreated under the name is not
+        covered by the pin (Delta may read the new log at the same path): the tag check
+        finds one that came earlier, ``_owned_staging`` one that comes later.
+        """
+
+        if self.staged_commit is None:
+            raise RuntimeError("the staging table is read before it is written")
+        version = self.staged_commit[1]
+        try:
+            # Bandit B608 is suppressed: a quoted table identifier handu-flow built itself and an
+            # int read from Delta's history; no user text.
+            frame = session.sql(  # pyright: ignore[reportUnknownMemberType]
+                f"SELECT * FROM {self.staging_identifier} VERSION AS OF {version}"  # nosec B608
+            )
+        except Exception as error:
+            if self._staging_replaced(error):
+                raise TargetMoved("another run replaced the staging table") from error
+            raise
+        self._check_staging_unchanged()
+        return frame
+
+    def _staging_version(self, tag: str) -> int | None:
+        """The version of the staging commit with ``tag``; None when it is gone."""
+
+        try:
+            return find_tagged_commit(self.spark_session, self.staging_identifier, -1, tag)
+        except Exception:
+            if self._table_id(self.staging_identifier) is None:
+                return None
+            raise
+
+    def _owned_staging(self, staged: DataFrame, load_time: datetime) -> DataFrame:
+        """The staged rows, failing the reading job if any row belongs to another run.
+
+        The staging table has one fixed name per target, so an overlapping run can
+        drop and rewrite it between this run's staging write and its target load (a
+        target that does not exist yet has no lease that would prevent it). Two checks
+        are part of the query that writes the target, so a failure commits nothing:
+
+        * every staged row carries this run's __x_run_id and load time;
+        * the number of rows is the number this load staged, which finds a replacement
+          without rows. The count reads the staging files themselves. Dropping the
+          table removes them before a new one can exist, so the count and the rows
+          cannot come from different tables without the query failing.
+        """
+
+        owned = (F.col(RUN_ID_COLUMN) == F.lit(self.configuration_context.run_id)) & (
+            F.col(INGESTION_DATE_COLUMN) == F.lit(load_time).cast("timestamp")
+        )
+        foreign = F.raise_error(F.lit(_FOREIGN_STAGING))
+        rows = staged.where(F.when(owned, F.lit(True)).otherwise(foreign))
+        if self.staged_commit is None or not self.staged_commit[2]:
+            return rows
+        # Never a row: either the count is right, or reading it fails the query.
+        count = rows.agg(F.count(F.lit(1)).alias("staged"))
+        guard = count.where(
+            F.when(F.col("staged") == F.lit(self.staged_commit[2]), F.lit(False)).otherwise(foreign)
+        )
+        return rows.unionByName(
+            guard.select(
+                *[F.lit(None).cast(item.dataType).alias(item.name) for item in staged.schema]
+            )
+        )
+
+    def _check_partition_values(self, staged: DataFrame, partition_columns: list[str]) -> None:
+        """PARTITION_VALUE_EMPTY when a partition value of a row to write would become NULL.
+
+        See ``_null_partition_value``. Only rows that are written count, not the deletes
+        of a change set.
+        """
+
+        empty = _null_partition_value(staged, partition_columns)
+        if empty is None:
+            return
+        if CHANGE_COLUMN in staged.columns:
+            empty = empty & (F.col(CHANGE_COLUMN) == UPSERT)
+        try:
+            row = staged.where(empty).select(*_texts(staged, partition_columns)).first()
+        except Exception as error:
+            if self._staging_replaced(error):
+                raise TargetMoved("another run replaced the staging table") from error
+            raise
+        if row is not None:
+            raise DataFlowError(
+                LoadErrors.PARTITION_VALUE_EMPTY,
+                feed=self.feed_id,
+                target=self.load_manifest.target_address.table_identifier,
+                columns=[
+                    name for name, value in row.asDict().items() if value in _NULL_PARTITION_TEXTS
+                ],
+            )
+
+    def _staging_replaced(self, error: BaseException) -> bool:
+        """Whether a job failed because another run replaced this load's staging table."""
+
+        if _FOREIGN_STAGING in _error_chain_text(error):
+            return True
+        if self.staged_commit is None:
+            return False
+        try:
+            return self._staging_version(self.staged_commit[0]) is None
+        except Exception:  # the job's own error is the one to report
+            return False
+
+    def _check_staging_unchanged(self) -> None:
+        """Plan again when the staging table is no longer the one this load wrote."""
+
+        if self.staged_commit is None:
+            return
+        if self._staging_version(self.staged_commit[0]) is None:
+            raise TargetMoved("another run replaced the staging table")
 
     def _table_id(self, table_identifier: str) -> str | None:
         """The Delta table id of a table, or None when it does not exist."""
@@ -1021,7 +1232,7 @@ class LoadStrategy(ABC):
 
         self._fence.check_unfenced("optimize")
         try:
-            self.spark_session.sql(command)  # pyright: ignore[reportUnknownMemberType]
+            strict_session(self.spark_session).sql(command)  # pyright: ignore[reportUnknownMemberType]
         except Exception as error:
             raise DataFlowError(
                 LoadErrors.OPTIMIZE_FAILED,
@@ -1036,7 +1247,9 @@ class LoadStrategy(ABC):
         A change of partitioning rewrites the table with an overwrite that keeps
         its Delta table id and its table properties (CREATE OR REPLACE would
         drop both, and with them handuflow.sourceVersion). Any failure is raised
-        as PARTITIONING_FAILED, with the feed, the target and the columns.
+        as PARTITIONING_FAILED, with the feed, the target and the columns. The commit
+        is marked, so an APPEND_LOAD that reads this table does not take the rewritten
+        rows for new ones.
         """
 
         try:
@@ -1081,20 +1294,24 @@ class LoadStrategy(ABC):
         ]:
             return
 
-        writer = (
-            self.spark_session.table(table_identifier)
-            .write.format("delta")
-            .mode("overwrite")
-            .option("overwriteSchema", "true")
-        )
+        frame = strict_session(self.spark_session).table(table_identifier)
+        empty = _null_partition_value(frame, requested_partition_columns)
+        if empty is not None and frame.where(empty).limit(1).count():
+            raise ValueError(
+                "a partition column holds an empty value (or the text "
+                "__HIVE_DEFAULT_PARTITION__), which Delta would store as NULL"
+            )
+        writer = frame.write.format("delta").mode("overwrite").option("overwriteSchema", "true")
         if requested_partition_columns:
             writer = writer.partitionBy(*requested_partition_columns)
         if self._fence.lease is None:
-            writer.saveAsTable(table_identifier)
+            tag = mirror_user_metadata(self.configuration_context.run_id, None, rewrite=True)
+            writer.option("userMetadata", tag).saveAsTable(table_identifier)
         else:
             self._fence.commit(
                 "partitioning",
                 lambda write: writer.options(**write.options).saveAsTable(table_identifier),
+                rewrite=True,
             )
 
     # -------------------------------------------------------------- result
@@ -1243,66 +1460,35 @@ def _error_chain_text(error: BaseException) -> str:
     return "\n".join(parts)
 
 
-# The alias of the subquery a custom selection query is parsed as.
-_CUSTOM_SELECTION_ALIAS = "hf_custom_selection"
-
-# The first words of Spark SQL statements that are not queries (DDL, DML, commands).
-# A custom selection starting with one is CUSTOM_SELECTION_NOT_A_QUERY; any other
-# text that is not a single query fails to parse as a subquery.
-_STATEMENT_KEYWORDS = frozenset(
-    {
-        "add", "alter", "analyze", "begin", "cache", "call", "clear", "clone", "comment",
-        "convert", "create", "declare", "delete", "desc", "describe", "drop", "execute",
-        "explain", "fsck", "generate", "grant", "insert", "list", "load", "merge", "msck",
-        "optimize", "refresh", "reorg", "repair", "replace", "reset", "restore", "revoke",
-        "set", "show", "truncate", "uncache", "update", "use", "vacuum",
-    }
-)  # fmt: skip
-_SQL_SKIP = re.compile(r"(\s+|--[^\n]*(\n|$)|/\*.*?\*/|\()", re.DOTALL)
-_SQL_WORD = re.compile(r"[A-Za-z_]+")
+# The values Delta stores as the null partition: the empty one, and the directory name
+# that stands for NULL. Both were seen to read back as NULL (Delta 4.5.0).
+_NULL_PARTITION_TEXTS = ("", "__HIVE_DEFAULT_PARTITION__")
 
 
-def _strip_statement_end(query: str) -> str:
-    """The query without surrounding blanks and trailing semicolons."""
+def _texts(frame: DataFrame, names: list[str]) -> list[Column]:
+    """The STRING and BINARY columns of ``frame`` among ``names``, as text.
 
-    body = query.strip()
-    while body.endswith(";"):
-        body = body[:-1].rstrip()
-    return body
-
-
-_COMMENTS_AFTER_STATEMENT_END = re.compile(r";(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/)*\Z", re.DOTALL)
-
-
-def _strip_comments_after_statement_end(query: str) -> str | None:
-    """The query without a last ';' that only blanks and comments follow, or None if none.
-
-    Further trailing semicolons and comments before it are removed too.
+    Names are compared as Spark resolves them.
     """
 
-    body = query
-    changed = False
-    while True:
-        match = _COMMENTS_AFTER_STATEMENT_END.search(body)
-        if match is None:
-            break
-        body = _strip_statement_end(body[: match.start()])
-        changed = True
-    return body if changed and body else None
+    wanted = {name.lower() for name in names}
+    return [
+        col(item.name).cast("string").alias(item.name)
+        for item in frame.schema.fields
+        if item.name.lower() in wanted
+        and isinstance(item.dataType, (StringType, CharType, VarcharType, BinaryType))
+    ]
 
 
-def _first_word(query: str) -> str:
-    """The first word of a query, after blanks, comments and opening parentheses."""
+def _null_partition_value(frame: DataFrame, names: list[str]) -> Column | None:
+    """Whether a row has a value in ``names`` that Delta would store as NULL.
 
-    position = 0
-    while True:
-        skipped = _SQL_SKIP.match(query, position)
-        if skipped is None or skipped.end() == position:
-            break
-        position = skipped.end()
-    word = _SQL_WORD.match(query, position)
-    return word.group(0) if word else ""
+    None when no column of ``names`` can hold one.
+    """
 
-
-def _starts_like_a_statement(query: str) -> bool:
-    return _first_word(query).lower() in _STATEMENT_KEYWORDS
+    columns = _texts(frame, names)
+    if not columns:
+        return None
+    return functools.reduce(
+        operator.or_, [column.isin(*_NULL_PARTITION_TEXTS) for column in columns]
+    )

@@ -182,6 +182,7 @@ Raised as `DataQualityError`.
 | `HF-DATA-QUALITY-015` | `INVALID_FEED_TARGET_CONFIGURATION` | The feed target configuration specified in YML is invalid, please check the YML file and ensure that the target configuration is correct. |
 | `HF-DATA-QUALITY-016` | `INVALID_RUN_TYPE` | Unsupported data quality run type; expected PRE_LOAD or POST_LOAD. |
 | `HF-DATA-QUALITY-017` | `SOURCE_CHANGED_DURING_CHECK` | A table a data quality check reads moved away from the version this run pinned (a commit landed or the table was replaced) before or while the check ran, so the check may not have seen the pinned version. Run the checks again. |
+| `HF-DATA-QUALITY-018` | `CUSTOM_CHECK_NOT_A_QUERY` | A custom_check holds a statement, not a read-only query: sql_query_full_dataset and sql_query_fail_dataset must each hold exactly one query (SELECT, WITH, VALUES, TABLE or FROM ... SELECT). Statements such as INSERT, DELETE, DROP, CREATE or SET are refused before anything runs. |
 | `HF-DATA-QUALITY-999` | `UNKNOWN` | An unexpected error occurred while executing data quality checks. |
 
 ## ManifestErrors
@@ -251,3 +252,4 @@ Raised as `DataFlowError`.
 | `HF-LOAD-027` | `PARTITIONING_FAILED` | Applying feed_specs.partition_columns to the target table failed (for example a partition column the target does not have). The load's data and progress were already committed; fix partition_columns, and the next run that loads a source change partitions the target. |
 | `HF-LOAD-028` | `CUSTOM_SELECTION_NOT_A_QUERY` | The custom selection SQL file holds a statement, not a read-only query: it must hold exactly one query (SELECT, WITH, VALUES, TABLE or FROM ... SELECT). Statements such as INSERT, DELETE, DROP, CREATE or SET are refused before anything runs. |
 | `HF-LOAD-029` | `LOAD_TIME_NOT_AFTER_TARGET` | The load time (the driver's clock, UTC) is not later than the newest validity time already in the SCD_TYPE_2 target, so the new versions would break the target's history. Nothing was written. Check the driver's clock and run the load again. |
+| `HF-LOAD-030` | `PARTITION_VALUE_EMPTY` | A row to load has an empty value (or the text __HIVE_DEFAULT_PARTITION__) in a partition column of the target. Delta stores it as NULL, so the target would not equal the source. Nothing was written to the target. Map it to another value in the source. An APPEND_LOAD, or a target already partitioned on that column, needs one more step: see "Empty partition values" in docs/load-types.md. |

@@ -3,19 +3,12 @@
 Every project has one valid FULL_LOAD feed, so a run that wrongly got past
 configuration and validation would create its target and staging tables.
 
-Contract:
-- CONFIGURATION.md, introduction: "Orchestrator.run() validates the directory,
-  config.ini and every feed before it reads any data. Each rule below is enforced by a
-  validation [...]; a violation stops the run with stage VALIDATION and an
-  HF-VALIDATION-* code". The [DEFAULT], [STAGING_LAYER] and [LOGGING] tables list the
-  required keys, and [LOGGING] type is "standard [...] or rotating".
-- ARCHITECTURE.md, Run lifecycle 2: "Any failure -> RunResult(success=False,
-  stage=VALIDATION)".
-- API_REFERENCE.md, RunResult: "run_id: UUID4 of the run; None if configuration failed
-  first" (a configuration failure is reported as a RunResult).
-- API_REFERENCE.md also says of SystemConfigurator: "A missing or invalid config.ini
-  raises ConfigurationError". That describes the configurator, not Orchestrator.run();
-  the two statements conflict for Orchestrator.run() (candidate C07).
+Contract (C07, decided by the owner on 2026-12-24: the documented ConfigurationError):
+- CONFIGURATION.md, introduction: validation runs on the context the configurator
+  builds, so a config.ini the configurator itself cannot use makes Orchestrator.run()
+  raise ConfigurationError (HF-CONFIGURATION-002 or -003 here); every other violation
+  stops the run with stage VALIDATION and an HF-VALIDATION-* code.
+- ARCHITECTURE.md, Run lifecycle 1 and 2, and API_REFERENCE.md, Orchestrator: the same.
 - ERROR_CODES.md: HF-VALIDATION-003, 007, 014 .. 022 for config.ini problems.
 """
 
@@ -33,6 +26,7 @@ from hf_qa_validation_support import (
     assert_catalog_unchanged,
     capture_catalog,
     check_rejected_at_validation,
+    code_of,
     default_config_sections,
     good_feed,
     render_ini,
@@ -41,6 +35,7 @@ from hf_qa_validation_support import (
 from pyspark.sql import SparkSession
 
 from handuflow.orchestrator.run_result import RunStage
+from handuflow.platform.exceptions import ConfigurationError
 
 Sections = dict[str, dict[str, str]]
 
@@ -189,35 +184,59 @@ def test_config_ini_problem_changes_nothing(
     assert outcome.rejected, f"{case}: the run was not rejected: {outcome.describe()}"
 
 
-# blank_staging_format is not rejected at all and loads; it fails (and is reported) in
-# test_config_ini_problem_changes_nothing, so it is not run a second time here.
-STOP_CASES = sorted(set(CONFIG_CASES) - {"blank_staging_format"})
+# Problems SystemConfigurator meets before validation can run -> documented code.
+# 002: config.ini cannot be read, or a [DEFAULT] / [STAGING_LAYER] value cannot be used.
+# 003: a [LOGGING] value the logger needs is missing or not an integer.
+CONFIGURATOR_CASES: dict[str, str] = {
+    "missing_config_ini": "HF-CONFIGURATION-002",
+    "ini_without_section_header": "HF-CONFIGURATION-002",
+    "duplicate_section": "HF-CONFIGURATION-002",
+    "duplicate_key": "HF-CONFIGURATION-002",
+    "missing_system_name": "HF-CONFIGURATION-002",
+    "missing_environment": "HF-CONFIGURATION-002",
+    "missing_staging_layer_section": "HF-CONFIGURATION-002",
+    "missing_staging_format": "HF-CONFIGURATION-002",
+    "missing_staging_table_prefix": "HF-CONFIGURATION-002",
+    "blank_staging_namespace": "HF-CONFIGURATION-002",
+    "missing_logging_section": "HF-CONFIGURATION-003",
+    "missing_logging_type": "HF-CONFIGURATION-003",
+    "missing_log_directory_name": "HF-CONFIGURATION-003",
+    "missing_log_file_name": "HF-CONFIGURATION-003",
+    "missing_default_log_level": "HF-CONFIGURATION-003",
+    "blank_default_log_level": "HF-CONFIGURATION-003",
+    "default_log_level_not_integer": "HF-CONFIGURATION-003",
+    "max_bytes_not_integer": "HF-CONFIGURATION-003",
+    "backup_count_not_integer": "HF-CONFIGURATION-003",
+    "log_retention_days_not_integer": "HF-CONFIGURATION-003",
+}
 
 
 @pytest.mark.usefixtures("root_logger_guard")
-@pytest.mark.parametrize("case", STOP_CASES)
+@pytest.mark.parametrize("case", sorted(CONFIG_CASES))
 def test_config_ini_problem_stops_run_at_validation(
     case: str, names: Names, tmp_path: Path, val_spark: SparkSession
 ) -> None:
-    """QA-DEFECT C07 (for the cases the configurator rejects before validation runs).
+    """Regression for QA defect C07: each problem stops the run in its documented way.
 
-    CONFIGURATION.md (introduction): every rule "is enforced by a validation [...]; a
-    violation stops the run with stage VALIDATION and an HF-VALIDATION-* code".
-    ARCHITECTURE.md lifecycle step 2: "Any failure -> RunResult(success=False,
-    stage=VALIDATION)". API_REFERENCE.md: RunResult.run_id is "None if configuration
-    failed first", i.e. a configuration failure is still returned as a RunResult.
-    ERROR_CODES.md documents HF-VALIDATION-003/007/014..022 for exactly these keys; for
-    [STAGING_LAYER] no code exists, so any HF-VALIDATION code is accepted.
-
-    Cases whose problem is first seen by SystemConfigurator raise ConfigurationError
-    (HF-CONFIGURATION-002/003) from Orchestrator.run() instead, so the documented
-    HF-VALIDATION codes for them are unreachable; [STAGING_LAYER] values are not
-    validated at all.
+    A problem the configurator meets raises ConfigurationError with exactly the code in
+    CONFIGURATOR_CASES and returns no RunResult; any other returns
+    RunResult(success=False, stage=VALIDATION) with its documented HF-VALIDATION code
+    (any HF-VALIDATION code where CONFIG_CASES names none). Either way no database,
+    table, row, property or commit changes.
     """
     project = _project(names, tmp_path, case)
-    _, _, expected_code = CONFIG_CASES[case]
+    configuration_code = CONFIGURATOR_CASES.get(case)
+    if configuration_code is None:
+        _, _, expected_code = CONFIG_CASES[case]
+        check_rejected_at_validation(project, val_spark, expected_code, label=case)
+        return
 
-    check_rejected_at_validation(project, val_spark, expected_code, label=case)
+    before = capture_catalog(val_spark)
+    outcome = run_project(project, val_spark)
+    assert_catalog_unchanged(before, capture_catalog(val_spark), case)
+    assert outcome.result is None, f"{case}: {outcome.describe()}"
+    assert type(outcome.error) is ConfigurationError, f"{case}: {outcome.describe()}"
+    assert code_of(outcome.error) == configuration_code, f"{case}: {outcome.describe()}"
 
 
 def test_config_ini_with_utf8_bom_runs(

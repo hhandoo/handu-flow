@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -25,6 +26,7 @@ from delta import configure_spark_with_delta_pip
 from pyspark.sql import SparkSession
 
 SCALE_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCALE_DIR.parent / "qa"))  # hf_qa_helpers
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

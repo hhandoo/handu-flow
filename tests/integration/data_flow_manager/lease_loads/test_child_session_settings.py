@@ -12,7 +12,9 @@ and the created table's properties from DESCRIBE DETAIL.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterator
+from types import SimpleNamespace
 
 import pytest
 from hf_lease_load_helpers import LOAD_TYPES, LeaseLoadRig
@@ -77,6 +79,72 @@ def test_the_commit_confs_win_over_the_same_keys_in_the_caller(spark: SparkSessi
             spark.conf.unset(USER_METADATA_CONF)
         else:
             spark.conf.set(USER_METADATA_CONF, previous)
+
+
+class _Conf:
+    def __init__(self, values: dict[str, str]) -> None:
+        self.getAll = values
+
+    def set(self, key: str, value: str) -> None:
+        self.getAll = {**self.getAll, key: value}
+
+    def unset(self, key: str) -> None:
+        self.getAll = {k: v for k, v in self.getAll.items() if k != key}
+
+
+def test_a_setting_the_caller_unset_is_unset_in_the_child() -> None:
+    """A key of the SparkContext's configuration that the caller unset stays unset.
+
+    Stand-in sessions: the shared test session has no such key that Spark lets a test
+    change. newSession() starts from the context's configuration, as Spark's does.
+    """
+    context = {"spark.sql.ansi.enabled": "false", "spark.app.name": "x"}
+    catalog = SimpleNamespace(currentCatalog=lambda: "spark_catalog")
+    child = SimpleNamespace(conf=_Conf(dict(context)), catalog=catalog)
+    caller = SimpleNamespace(
+        conf=_Conf({"spark.app.name": "x"}), catalog=catalog, newSession=lambda: child
+    )
+
+    assert child_session(caller, {}) is child  # type: ignore[arg-type]
+
+    assert "spark.sql.ansi.enabled" not in child.conf.getAll
+    assert child.conf.getAll["spark.app.name"] == "x"
+
+
+@pytest.mark.parametrize(
+    "key", ["spark.sql.files.ignoreMissingFiles", "spark.sql.files.ignoreCorruptFiles"]
+)
+def test_a_fenced_write_never_skips_unreadable_files(spark: SparkSession, key: str) -> None:
+    spark.conf.set(key, "true")
+    try:
+        assert child_session(spark, {}).conf.get(key) == "false"
+        assert spark.conf.get(key) == "true"
+    finally:
+        spark.conf.unset(key)
+
+
+def test_the_child_uses_the_callers_current_catalog(spark: SparkSession) -> None:
+    """An address without a catalog means the caller's current catalog in both sessions."""
+    name = f"hf_second_{uuid.uuid4().hex[:8]}"
+    key = f"spark.sql.catalog.{name}"
+    previous = spark.catalog.currentCatalog()
+    settings = {
+        key: "org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCTableCatalog",
+        f"{key}.url": f"jdbc:derby:memory:{name}",
+        f"{key}.driver": "org.apache.derby.jdbc.EmbeddedDriver",
+    }
+    for setting, value in settings.items():
+        spark.conf.set(setting, value)
+    try:
+        spark.catalog.setCurrentCatalog(name)
+        child = child_session(spark, {})
+        assert child.catalog.currentCatalog() == name
+        assert spark.catalog.currentCatalog() == name
+    finally:
+        spark.catalog.setCurrentCatalog(previous)
+        for setting in settings:
+            spark.conf.unset(setting)
+    assert child_session(spark, {}).catalog.currentCatalog() == previous
 
 
 @pytest.mark.parametrize("load_type", LOAD_TYPES)

@@ -17,6 +17,7 @@ from hf_qa_helpers import World, close_logger, feed_yaml, latest_version, table_
 from pyspark.sql import SparkSession
 
 from handuflow.data_flow_manager.lease import TargetLease, read_lease_state
+from handuflow.data_flow_manager.load_manager import LoadManager
 from handuflow.data_flow_manager.run_snapshot import (
     address_identity,
     resolve_run_snapshot,
@@ -26,7 +27,6 @@ from handuflow.data_quality import DataQualityError, DataQualityManager
 from handuflow.data_quality.base import BaseDataQualityCheck
 from handuflow.data_quality.checks.custom_check import CustomCheck
 from handuflow.dataclasses.address import Address
-from handuflow.orchestrator.run_guard import build_manifests
 from handuflow.orchestrator.run_result import RunStage
 from handuflow.platform.configurator.dataclasses.context import ConfigurationContext
 from handuflow.platform.configurator.dataclasses.load_lease import LoadLeaseConfiguration
@@ -61,7 +61,9 @@ def _pinned_context(project: DQProject, spark: SparkSession) -> Iterator[Configu
     context = project.configure(spark)
     try:
         pre_load = DataQualityManager(context).feeds_with_checks("PRE_LOAD")
-        snapshot = resolve_run_snapshot(context, build_manifests(context), pre_load_feeds=pre_load)
+        snapshot = resolve_run_snapshot(
+            context, LoadManager(context).build_manifests(), pre_load_feeds=pre_load
+        )
         yield replace(context, run_snapshot=snapshot)
     finally:
         close_logger(project.system_name)

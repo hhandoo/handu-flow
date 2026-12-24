@@ -32,7 +32,6 @@ from hf_qa_concurrency_harness import (
     wait,
 )
 from hf_qa_helpers import (
-    Project,
     World,
     assert_same_rows,
     close_logger,
@@ -43,6 +42,7 @@ from hf_qa_helpers import (
     table_property,
     table_rows,
 )
+from hf_qa_lease_support import LeaseProject
 
 from handuflow.data_flow_manager.load_strategy.append_load import AppendLoadStrategy
 from handuflow.data_flow_manager.load_strategy.base import LoadStrategy
@@ -51,8 +51,10 @@ from handuflow.data_flow_manager.load_strategy.incremental import IncrementalLoa
 TRIALS = 5
 
 
-def _one_feed_project(world: World, tmp_path: Path, load_type: str) -> Project:
-    project = Project(tmp_path / "project", staging_db=world.staging_db)
+def _one_feed_project(
+    world: World, tmp_path: Path, load_type: str, lease: dict[str, str] | None = None
+) -> LeaseProject:
+    project = LeaseProject(tmp_path / "project", staging_db=world.staging_db, lease=lease)
     project.add_feed(
         "feed.yml",
         feed_yaml("feed", load_type, (world.source_db, "s"), (world.target_db, "t")),
@@ -60,8 +62,9 @@ def _one_feed_project(world: World, tmp_path: Path, load_type: str) -> Project:
     return project
 
 
+@pytest.mark.parametrize("leased", [True, False], ids=["lease", "no_lease"])
 def test_overlapping_append_load_runs_do_not_append_a_range_twice(
-    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, leased: bool
 ) -> None:
     """Regression for QA defect C30 (fixed).
 
@@ -79,17 +82,18 @@ def test_overlapping_append_load_runs_do_not_append_a_range_twice(
 
     Interleaving, repeated in 5 trials: the first run to pass the __x_source_version
     check (right after AppendLoadStrategy._start_version) holds there until the other
-    run has either passed the same check or finished. Without the target lease (the
-    defect) both pass it before either appends; the second then waits until the first
-    run's load has finished and continues. With the lease (the fix, design C30) the
-    other run is refused at its start with HF-LOAD-023 TARGET_LEASE_HELD and writes
-    nothing. Both are accepted interleavings; the data oracle below is the same for
-    both. Every trial's result is recorded; the assertion is made once over all trials.
+    run has either passed the same check or finished. With the lease (the default, design
+    C30) the other run must be refused at its start with HF-LOAD-023 TARGET_LEASE_HELD.
+    With ``[LOAD_LEASE] enabled = false`` both must pass the check before either appends;
+    the second then waits until the first run's load has finished and continues, and the
+    guards without a lease must keep the range from being appended twice. The data
+    oracle below is the same for both. Every trial's result is recorded; the assertion is made once over all trials.
     """
 
     spark = world.spark
     source = Source(world, "s", random.Random(30), append_only=True).create(rows=8)
-    project = _one_feed_project(world, tmp_path, "APPEND_LOAD")
+    lease = None if leased else {"enabled": "false"}
+    project = _one_feed_project(world, tmp_path, "APPEND_LOAD", lease)
     first = run_project(spark, project)
     assert first.success, (first.result, repr(first.error))
 
@@ -170,14 +174,15 @@ def test_overlapping_append_load_runs_do_not_append_a_range_twice(
             for n, o in outcomes.items()
             if o.result is not None and o.result.error_code == "HF-LOAD-023"
         ]
-        assert roles == ["first", "second"] or (roles == ["first"] and len(refused) == 1), (
+        expected = (["first"], 1) if leased else (["first", "second"], 0)
+        assert (roles, len(refused)) == expected, (
             sync["roles"],
             {n: (o.result, repr(o.error)) for n, o in outcomes.items()},
         )
         assert any(o.success for o in outcomes.values()), outcomes
     monkeypatch.undo()
     record_evidence(
-        "overlap_append",
+        "overlap_append" if leased else "overlap_append_no_lease",
         {"trials": trials, "target_history": history_operations(spark, world.tgt("t"))},
     )
     wrong = [t for t in trials if t["duplicated"] or t["missing"]]

@@ -12,6 +12,8 @@ starting a release, rename `Unreleased` to the version and date.
 
 ### Added
 
+- A GitHub Release names the Spark, Delta Lake, Java and Python versions it was tested
+  with in its title and notes, and has a pip constraints file with all exact versions.
 - `ValidationError` and its catalog `ValidationErrors` are exported from `handuflow`, as
   `docs/API_REFERENCE.md` already documented.
 - Errors `HF-LOAD-021` `CHANGE_FEED_READ_FAILED` and `HF-LOAD-022` `CONCURRENT_LOAD`
@@ -48,6 +50,16 @@ starting a release, rename `Unreleased` to the version and date.
 
 ### Changed
 
+- `custom_check` queries must be exactly one read-only query each. A statement (`DROP`,
+  `DELETE`, `INSERT`, ...), which used to run, is refused before anything runs:
+  `HF-DATA-QUALITY-018`. (QA C16)
+- A load with an empty `STRING` or `BINARY` value, or the text
+  `__HIVE_DEFAULT_PARTITION__`, in a partition column fails with `HF-LOAD-030` before the
+  target is written. Delta stored it as `NULL`, so the target silently
+  differed from the source. (QA NEW-adversarial-7)
+- A load fails on a missing or corrupt source file also when
+  `spark.sql.files.ignoreMissingFiles` or `ignoreCorruptFiles` is on; the rows of that
+  file were left out silently.
 - Importing `handuflow` with PySpark but without delta-spark raises an `ImportError`
   that names delta-spark and the install command, instead of a bare
   `ModuleNotFoundError`.
@@ -64,6 +76,35 @@ starting a release, rename `Unreleased` to the version and date.
 
 ### Fixed
 
+- A `custom_selection` or `custom_check` text with many blanks after a `;` followed by
+  more text could keep the run busy for hours instead of being refused.
+- An `APPEND_LOAD` feed keeps working when an `APPEND_LOAD`, `INCREMENTAL_CDC` or
+  `SCD_TYPE_2` feed changes the `partition_columns` of the table it reads: it skips that
+  rewrite instead of failing with `HF-LOAD-012` or, in later development builds, appending
+  every row again. A partitioning change by a `FULL_LOAD` feed or by something else still
+  fails with `HF-LOAD-012`; docs/load-types.md, step 8, has the limits. (QA C48)
+- Two overlapping first runs of a `FULL_LOAD` feed: a run whose staging table another run
+  rewrote could create the target from the other run's rows and record its own source
+  version, so the target stayed stale while later runs reported `UNCHANGED`. An empty
+  replacement could do the same to a first load of every load type. A load now reads
+  exactly its own staging commit, and plans the load again when another run replaced it.
+- With `[LOAD_LEASE] enabled = false`, a first load that lost the race to create the
+  target is planned again instead of failing with a raw "table already exists" error.
+- A write under the target lease uses the caller's current catalog and keeps settings the
+  caller unset.
+- Loading a target from staging, applying `partition_columns` and `OPTIMIZE` fail on a
+  missing or corrupt file, whatever `spark.sql.files.ignoreMissingFiles` and
+  `ignoreCorruptFiles` say; with them on, rows could be left out silently.
+- `HF-LOAD-022` (`CONCURRENT_LOAD`) carries the error of the last attempt as its cause.
+- An `SCD_TYPE_2` load that waited for another run's lease takes its load time after the
+  wait, so it no longer fails with `HF-LOAD-029`; that check also runs before the first
+  commit to the target.
+- A `FULL_LOAD` records the table id of the source version it pinned, not of a source
+  recreated during the load.
+- `feed_meta.lease_wait_seconds` given as text is refused by the load manager too, as
+  validation (`HF-VALIDATION-115`) already did.
+- An error while the run takes its target leases or pins its sources is written to the run
+  log, as load errors are.
 - `__x_row_hash` no longer depends on session settings: `ignoreNullFields` is passed to
   `to_json` explicitly, and `DATE`/`TIMESTAMP` values are formatted from their calendar
   fields, so `spark.sql.jsonGenerator.ignoreNullFields` and
@@ -307,11 +348,18 @@ starting a release, rename `Unreleased` to the version and date.
 
 ### Documentation
 
+- README.md says that handu-flow is not affiliated with the owners of the names it uses,
+  and CODE_OF_CONDUCT.md names the licence of the text it adapts (CC BY 4.0).
+- docs/CONFIGURATION.md and docs/ARCHITECTURE.md say which `config.ini` problems raise
+  `ConfigurationError` and which stop the run with stage `VALIDATION` (QA C07).
+- docs/TESTING.md describes `scripts/run_full_regression.sh`.
+- docs/load-types.md says how to load again after correcting a value `enforce_schema`
+  refused.
 - docs/load-types.md states the limits that remain: a `custom_selection` query reads
   the latest snapshot of every table it names, and `FULL_LOAD` only follows the declared
-  source (QA C40); an empty `STRING` partition value is stored as `NULL` (QA
-  NEW-adversarial-7); changing `partition_columns` of a target whose change feed another
-  feed reads breaks that feed (QA C48).
+  source (QA C40); `MAP` entries stored in another order change
+  the row hash (QA C29); and Delta's change feed itself alters invalid UTF-8 strings and
+  dates from 1582-10-05 to 1582-10-14 (QA NEW-adversarial-2 and -3).
 
 ## [1.0.1] - 2026-12-22
 

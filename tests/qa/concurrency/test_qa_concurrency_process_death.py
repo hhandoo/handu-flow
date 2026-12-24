@@ -105,13 +105,21 @@ def test_a_driver_killed_mid_wave_leaves_only_whole_feeds_committed_then_recover
     assert t_c["rows"] == first["t_c"]["rows"]
     assert t_c["sourceVersion"] == str(died["t_a_version_after_first"])
 
+    # The dead run's leases stop the next run, which changes nothing (docs/load-types.md
+    # "Overlapping runs"), until they are broken.
+    assert seen["refused"] == {"success": False, "error_code": "HF-LOAD-023", "changed": False}
+
     # Recovery run.
     assert seen["recovery"]["success"], seen["recovery"]
     assert after["t_a"]["history"] == t_a["history"], "A should be UNCHANGED (no new commit)"
     assert_same_rows(src[f"s2@{v2['s2']}"], after["t_b"]["rows"], BUSINESS, label="t_b recovered")
     assert after["t_b"]["sourceVersion"] == str(v2["s2"])
     assert_same_rows(src[f"s1@{v2['s1']}"], after["t_c"]["rows"], BUSINESS, label="t_c recovered")
-    assert after["t_c"]["sourceVersion"] == str(t_a["history"][-1][0])
+    # C records the version of t_a it read. That is A's last data commit or a later lease
+    # commit (breaking the lease and the recovery run add some): the unchanged history above
+    # proves that every later version is a lease commit that changes nothing.
+    read = int(after["t_c"]["sourceVersion"])
+    assert t_a["history"][-1][0] <= read <= after["t_a"]["latest"]
     record_evidence(
         "process_death_atomicity",
         {

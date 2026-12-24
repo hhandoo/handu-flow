@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import configparser
 import datetime as dt
+import json
 import logging
 import math
 import uuid
@@ -159,25 +160,54 @@ _CHANGE_METRICS = (
 )
 
 
+def _commit_actions(location: str, version: int) -> list[dict[str, Any]]:
+    """The actions of one commit, read from the table's JSON log file."""
+
+    path = Path(location.removeprefix("file:")) / "_delta_log" / f"{version:020d}.json"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
 def change_free_lease_versions(spark: SparkSession, table: str) -> set[int]:
-    """Versions of the table's lease commits, each checked to change nothing.
+    """Versions of the table's lease commits, each proven to change nothing.
 
     A commit whose userMetadata is a lease record and that is not the creating
     commit (design 3.4: the create is the acquire and carries the first load's data)
-    must add and remove no file and change no row, by DESCRIBE HISTORY's
-    operationMetrics. One that changed anything fails the calling test here: it is
-    never left out of a history silently.
+    must be an UPDATE whose log file holds only ``commitInfo`` and ``txn`` actions: no
+    file added or removed, no change file, no metadata or protocol change. On a
+    ``delta.appendOnly`` target, where Delta refuses UPDATE, it is a WRITE that may add
+    files of zero rows. Operation metrics, where Delta reports them, must be zero.
+    Anything else fails the calling test here: a lease commit is never left out of a
+    history silently, and a missing metric or log file is not taken for "no change".
     """
 
+    detail = spark.sql(f"DESCRIBE DETAIL {table}").first()
+    assert detail is not None, table
+    append_only = str(detail["properties"].get("delta.appendOnly", "")).lower() == "true"
     versions: set[int] = set()
     for r in spark.sql(f"DESCRIBE HISTORY {table}").collect():
         metadata = r["userMetadata"] or ""
         if not metadata.startswith(LEASE_RECORD_PREFIX) or r["operation"] in _CREATE_OPERATIONS:
             continue
+        version = int(r["version"])
+        label = f"{table} v{version}: a lease commit"
+        empty_append = append_only and r["operation"] == "WRITE"
+        assert r["operation"] == "UPDATE" or empty_append, f"{label} is a {r['operation']}"
+        for action in _commit_actions(detail["location"], version):
+            (kind,) = action.keys()
+            if kind == "add" and empty_append:
+                stats = json.loads(action["add"].get("stats") or "{}")
+                assert stats.get("numRecords") == 0, f"{label} added rows: {action}"
+                continue
+            assert kind in {"commitInfo", "txn"}, f"{label} changed the table: {action}"
         metrics = dict(r["operationMetrics"] or {})
-        changed = {k: metrics[k] for k in _CHANGE_METRICS if str(metrics.get(k, "0")) != "0"}
-        assert not changed, f"{table} v{r['version']}: a lease commit changed data: {changed}"
-        versions.add(int(r["version"]))
+        ignored = {"numAddedFiles"} if empty_append else set()
+        changed = {
+            k: metrics[k]
+            for k in _CHANGE_METRICS
+            if k not in ignored and str(metrics.get(k, "0")) != "0"
+        }
+        assert not changed, f"{label} changed data: {changed}"
+        versions.add(version)
     return versions
 
 

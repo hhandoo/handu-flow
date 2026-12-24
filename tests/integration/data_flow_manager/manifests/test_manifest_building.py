@@ -18,7 +18,7 @@ from handuflow.data_flow_manager.dataclass.optimize_command import OptimizeComma
 from handuflow.data_flow_manager.dataclass.schema_field import SchemaField
 from handuflow.data_flow_manager.load_manager import LoadManager
 from handuflow.dataclasses.address import Address
-from handuflow.platform.exceptions import HanduflowError
+from handuflow.platform.exceptions import DataFlowError, HanduflowError, ManifestErrors
 
 # ------------------------------------------------------------------ the whole manifest
 
@@ -289,6 +289,17 @@ def test_broken_feed_raises_a_handuflow_error(
         pytest.fail(f"broken feed raised a bare {type(exc).__name__}: {exc!r}")
 
     pytest.fail("a broken feed produced a manifest")
+
+
+@pytest.mark.parametrize("value", ["30", True, -1, 86401, float("nan")])
+def test_lease_wait_seconds_accepts_what_validation_accepts(
+    value: Any, build_manifests: Callable[..., list[Any]]
+) -> None:
+    """Values HF-VALIDATION-115 rejects (a numeric string too) build no manifest either."""
+    with pytest.raises(DataFlowError) as caught:
+        build_manifests({"orders/orders.yml": feed(**{"feed_meta.lease_wait_seconds": value})})
+
+    assert caught.value.code == ManifestErrors.INVALID_FEED_FIELD.code
 
 
 def test_plan_is_handed_to_the_dispatcher(build_one: Callable[..., Any]) -> None:

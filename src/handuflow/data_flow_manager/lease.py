@@ -16,8 +16,8 @@ there is no lease table:
   ``handuflow:lease:{json}``. They describe the holder for operators and for expiry;
   they are never trusted for safety.
 * **Epoch mirror.** The userMetadata of every fenced data commit is
-  ``handuflow:<run_id>:<uuid>;lease=<epoch>``, so a reader finds the epoch even when
-  the lease records scrolled out of the history window that was read.
+  ``handuflow:<run_id>:<uuid>[;step=partitioning];lease=<epoch>``, so a reader finds
+  the epoch even when the lease records scrolled out of the history window that was read.
 * **Heartbeat.** Renewals use their own appId ``handuflow:lease-hb``: a renewal on the
   lease appId would abort the holder's own in-flight MERGE.
 
@@ -83,6 +83,11 @@ _DEEPER_WINDOWS: tuple[int | None, ...] = (200, 800, None)
 # The error conditions of Delta's refusals to name an identity column.
 _IDENTITY_REFUSAL = "DELTA_IDENTITY_COLUMNS"
 _MIRROR = re.compile(r"^handuflow:.*;lease=(\d+)$", re.DOTALL)
+REWRITE_MARK = ";step=partitioning"
+_REWRITE = re.compile(
+    rf"^handuflow:.*:[0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}}{REWRITE_MARK}(?:;lease=\d+)?$",
+    re.DOTALL,
+)
 _NOT_FOUND_CONDITIONS = (
     "TABLE_OR_VIEW_NOT_FOUND",
     "SCHEMA_NOT_FOUND",
@@ -143,10 +148,26 @@ def token_epoch(token: int) -> int:
     return token >> SEQ_BITS
 
 
-def mirror_user_metadata(run_id: str, epoch: int) -> str:
-    """The userMetadata of a fenced data commit: ``handuflow:<run_id>:<uuid>;lease=<epoch>``."""
+def mirror_user_metadata(run_id: str, epoch: int | None, *, rewrite: bool = False) -> str:
+    """The userMetadata of a data commit: ``handuflow:<run_id>:<uuid>;lease=<epoch>``.
 
-    return f"handuflow:{run_id}:{uuid.uuid4()};lease={epoch}"
+    ``rewrite`` marks a commit that rewrote the table without changing a row (a new
+    partitioning) with ``;step=partitioning`` before the lease (``is_rewrite_commit``).
+    ``epoch`` is None when the run holds no lease.
+    """
+
+    step = REWRITE_MARK if rewrite else ""
+    lease = "" if epoch is None else f";lease={epoch}"
+    return f"handuflow:{run_id}:{uuid.uuid4()}{step}{lease}"
+
+
+def is_rewrite_commit(user_metadata: str | None) -> bool:
+    """Whether handu-flow wrote the commit only to rewrite the same rows (a new partitioning).
+
+    The change feed shows such a commit as a delete and an insert of every row.
+    """
+
+    return user_metadata is not None and _REWRITE.match(user_metadata) is not None
 
 
 # ======================================================================== state
@@ -491,15 +512,65 @@ def child_session(spark: SparkSession, confs: Mapping[str, str]) -> SparkSession
     # runtime SQL setting of the caller's session (time zone, ANSI mode, case
     # sensitivity, Delta table-property defaults, schema auto-merge, ...). A write in
     # the child must behave exactly as the same write in the caller's session, so the
-    # caller's settings that differ in the child are copied first.
+    # caller's settings that differ in the child are copied first, and a setting the
+    # caller unset is unset in the child too.
+    wanted = {key: value for key, value in spark.conf.getAll.items() if value is not None}
     inherited = child.conf.getAll
-    for key, value in spark.conf.getAll.items():
-        if key in confs or value is None or inherited.get(key) == value:
-            continue
-        _copy_setting(child, key, value)
+    # A write to the target never skips a missing or corrupt staging or target file: it
+    # would commit without those rows and still record the load's progress. Set only
+    # when needed (off is Spark's default), and not through _copy_setting: a runtime
+    # that refuses to switch a skip off fails the write.
+    strict = dict.fromkeys((key for key in FILE_SKIP_SETTINGS if _is_on(wanted.get(key))), "false")
+    confs = {**strict, **confs}
+    wanted.update(confs)
+    for key in inherited.keys() - wanted.keys():
+        _copy_setting(child, key, None)
+    for key, value in wanted.items():
+        if key not in confs and inherited.get(key) != value:
+            _copy_setting(child, key, value)
     for key, value in confs.items():
         child.conf.set(key, value)
+    # The current catalog is not a setting. An address without a catalog means the
+    # caller's current catalog, so the same name must resolve to the same table here.
+    catalog = spark.catalog.currentCatalog()
+    if child.catalog.currentCatalog() != catalog:
+        child.catalog.setCurrentCatalog(catalog)
     return child
+
+
+# Session settings under which Spark silently skips missing or corrupt files. A read with
+# them on would silently lose rows, so the reads that decide what a load writes are made
+# with them off.
+FILE_SKIP_SETTINGS = ("spark.sql.files.ignoreMissingFiles", "spark.sql.files.ignoreCorruptFiles")
+
+
+def _is_on(value: str | None) -> bool:
+    return str(value).strip().lower() == "true"
+
+
+# Serializes the brief session-setting changes of all loads in this process, so that
+# overlapping loads (load_dispatcher runs feeds in threads) never restore each other's
+# settings out of order. Re-entrant: a strict read may contain a time-travel read.
+SESSION_SETTINGS_LOCK = threading.RLock()
+
+
+def skips_files(spark: SparkSession) -> bool:
+    """Whether the session silently skips missing or corrupt files.
+
+    Read under the lock: another load of this process may have switched the settings off
+    for a moment, and puts them back before it releases the lock.
+    """
+
+    with SESSION_SETTINGS_LOCK:
+        return any(_is_on(spark.conf.get(key, "false")) for key in FILE_SKIP_SETTINGS)
+
+
+def strict_session(spark: SparkSession) -> SparkSession:
+    """``spark``, or a child session like it when ``spark`` skips missing or corrupt files."""
+
+    if skips_files(spark):
+        return child_session(spark, {})
+    return spark
 
 
 # Spark refuses these at runtime in every session: a static SQL setting or a Spark core
@@ -508,9 +579,14 @@ def child_session(spark: SparkSession, confs: Mapping[str, str]) -> SparkSession
 _RUNTIME_REFUSALS = frozenset({"CANNOT_MODIFY_CONFIG", "CANNOT_MODIFY_STATIC_CONFIG"})
 
 
-def _copy_setting(child: SparkSession, key: str, value: str) -> None:
+def _copy_setting(child: SparkSession, key: str, value: str | None) -> None:
+    """Set ``key`` on the child, or unset it when the caller has no value (None)."""
+
     try:
-        child.conf.set(key, value)
+        if value is None:
+            child.conf.unset(key)
+        else:
+            child.conf.set(key, value)
     except AnalysisException as error:
         if (error.getCondition() or "") not in _RUNTIME_REFUSALS:
             raise
@@ -1104,8 +1180,12 @@ class TargetLease:
 
     # ---------------------------------------------------------- fenced writes
 
-    def fenced_write(self, step: str, *, data_committed: bool = False) -> FencedWrite:
+    def fenced_write(
+        self, step: str, *, data_committed: bool = False, rewrite: bool = False
+    ) -> FencedWrite:
         """Prepare one fenced data commit: lease check, next token, epoch mirror.
+
+        ``rewrite`` marks a commit that changes no row (``mirror_user_metadata``).
 
         Attach ``FencedWrite.options`` or use ``FencedWrite.session()``, then call
         ``confirm`` after the commit or ``commit_failed`` when it raised (or use
@@ -1118,7 +1198,7 @@ class TargetLease:
             lease=self,
             step=step,
             token=token,
-            user_metadata=mirror_user_metadata(self.run_id, token_epoch(token)),
+            user_metadata=mirror_user_metadata(self.run_id, token_epoch(token), rewrite=rewrite),
             before=_latest_version(self.spark, self.table_identifier),
             started_at=self._clock(),
             data_committed=data_committed,

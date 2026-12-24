@@ -22,19 +22,20 @@ loads all use the same list and the same file contents, so a file added or edite
 the run is in progress has no effect on it.
 
 `Orchestrator.run()` validates the directory, `config.ini` and every feed before it reads
-any data. Each rule below is enforced by a validation in
+any data. A `config.ini` that cannot be read or used at all raises `ConfigurationError`
+(next paragraph). Every other rule below is enforced by a validation in
 `src/handuflow/platform/validation/validations/`; a violation stops the run with stage
 `VALIDATION` and an `HF-VALIDATION-*` code ([ERROR_CODES.md](ERROR_CODES.md)).
 
 Validation runs on the context that `SystemConfigurator.configure()` builds, so a
 `config.ini` the configurator itself cannot use stops the run earlier:
-`Orchestrator.run()` raises `ConfigurationError` (`HF-CONFIGURATION-002`, `-003` or `-005`,
+`Orchestrator.run()` raises `ConfigurationError` (`HF-CONFIGURATION-002`, `-003`, `-005` or `-006`,
 [API_REFERENCE.md](API_REFERENCE.md)) and returns no `RunResult`. That is the case for a
 missing or unreadable file, invalid INI syntax (no section header, a section or key
 written twice), a missing section or key that the configurator reads (every key marked
 required below), a non-integer `default_log_level`, `max_bytes`, `backup_count` or
-`log_retention_days`, a blank `namespace_comma_separated` part and an unsafe log
-location. Values the configurator accepts but the rules below do not (for example a
+`log_retention_days`, a blank `namespace_comma_separated` part, an unsafe log
+location and an invalid `[LOAD_LEASE]` section. Values the configurator accepts but the rules below do not (for example a
 blank `system_name`, `environment` or `STAGING_LAYER.format`) stop the run with stage
 `VALIDATION`. `config.ini` is read as UTF-8; a leading byte order mark is ignored by the
 configurator and by validation alike.
@@ -137,7 +138,7 @@ acquire_margin_seconds = 60
 
 | Key | Default | Allowed | Meaning |
 |---|---|---|---|
-| `enabled` | `true` | `true`/`false` (also `yes`/`no`, `on`/`off`, `1`/`0`) | `false` turns the lease off: runs behave exactly as without a lease (no lease commits, round-1 guards only). Use it only when every run of the project is scheduled so that runs never overlap. |
+| `enabled` | `true` | `true`/`false` (also `yes`/`no`, `on`/`off`, `1`/`0`) | `false` turns the lease off: no lease is taken, no lease commit is written and nothing fences overlapping runs. Everything else is unchanged; in particular every source is still pinned to one version for the whole run. Use it only when every run of the project is scheduled so that runs never overlap. |
 | `duration_seconds` | `900` | `60`..`86400` | How long a lease lasts without renewal. The holder renews it every `duration_seconds / 3`. Must exceed the longest single commit on a target. |
 | `wait_seconds` | `0` | `0`..`86400` | How long a run waits in total for leases another run holds. `0` refuses at once with `HF-LOAD-023`. A feed's `feed_meta.lease_wait_seconds` overrides it: the run waits for the largest value among its feeds. |
 | `poll_seconds` | `15` | `1`..`duration_seconds - 1` | Pause between two looks at a held lease while waiting (each pause varies by up to 20%). |
@@ -261,7 +262,7 @@ follow that catalog's own rules and are not checked here.
 |---|---|
 | `primary_key` | Required column name. |
 | `composite_key` | Optional list of columns. When given it is the business key instead of `primary_key`. |
-| `partition_columns` | Optional list; the target is partitioned by these columns. A `STRING` partition value `''` is stored as `NULL`, and changing the list on a target whose change feed another feed reads breaks that feed (docs/load-types.md, step 8). |
+| `partition_columns` | Optional list; the target is partitioned by these columns. A row with an empty value (or the text `__HIVE_DEFAULT_PARTITION__`) in a partition column is refused (`HF-LOAD-030`), since Delta would store it as `NULL`. Changing the list on an existing target rewrites the whole table (docs/load-types.md, step 8). |
 | `optimize_command` | Optional: `enabled` (bool), `where` (map of column → value), `zorder_by` (list). Runs `OPTIMIZE` after the load. Each `where` value is one text, number, boolean or date of at most 1024 characters (a list, mapping or null is rejected, `HF-VALIDATION-045`). Columns are quoted as identifiers and values as string literals, so a quote, backslash or comment in them is compared literally; a column the target does not have fails the load with `OPTIMIZE_FAILED`. |
 | `custom_selection` | Optional: `enabled` (bool) and `sql_file`. The SQL file's query replaces reading the source table. The file must hold exactly one read-only query (`SELECT`, `WITH`, `VALUES`, `TABLE` or `FROM ... SELECT`; a trailing `;` is allowed). A statement (`INSERT`, `DELETE`, `DROP`, `CREATE`, `SET`, ...) is refused before it runs with `CUSTOM_SELECTION_NOT_A_QUERY`; text that does not parse as one query (for example a second statement after a `;`) fails with `CUSTOM_SELECTION_QUERY_FAILED`, and nothing runs either. The query reads the latest snapshot of each table it names, not the source at the pinned version, and a change of a table other than `source` is only loaded at the next source commit (docs/load-types.md, "FULL_LOAD"). A relative path is relative to the project directory. `FULL_LOAD` only. |
 | `enforce_schema` | Optional Spark struct: `type: struct` and `fields` with `name`, `type`, `nullable`, `metadata`. Types: `string`, `binary`, `boolean`, `byte`, `short`, `integer`, `long`, `float`, `double`, `date`, `timestamp`, `timestamp_ntz`, `interval` and `decimal(p,s)` with `1 <= p <= 38` and `0 <= s <= p` (otherwise `HF-VALIDATION-055`). Field names must be unique, compared case-insensitively as Spark resolves columns (`HF-VALIDATION-114`). |
@@ -318,6 +319,10 @@ How each check reads its data and counts rows:
   rows of `sql_query_fail_dataset`. Failing rows always count: with an empty full dataset
   and failing rows the check fails (100% failed). When the fail query returns more rows
   than the full query, the check fails, `passed_rows` is 0 and `fail_pct` is 100. A query
-  that fails to analyse or to run raises `HF-DATA-QUALITY-012`.
+  that fails to analyse or to run raises `HF-DATA-QUALITY-012`. Each must be exactly one
+  read-only query, as for `custom_selection`: a statement (`INSERT`, `DELETE`, `DROP`,
+  `CREATE`, `SET`, ...) raises `HF-DATA-QUALITY-018` before anything runs. A second
+  statement after a `;`, or a statement that starts like a query (`WITH ... DELETE`), does
+  not parse as one query: it raises `HF-DATA-QUALITY-012`, and nothing runs either.
 - Any other Spark error while a check runs raises `HF-DATA-QUALITY-013`, with the Spark
   error as its cause.

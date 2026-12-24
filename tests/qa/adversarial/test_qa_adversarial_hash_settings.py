@@ -90,6 +90,11 @@ def test_c29_ignore_null_fields_false_does_not_change_hashes(
 MAP_SCHEMA = "id BIGINT, attrs MAP<STRING, STRING>"
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="C29 (open by the owner's decision of 2026-12-24): the row hash follows the stored order of map entries",
+)
 @pytest.mark.parametrize("load_type", ["INCREMENTAL_CDC", "SCD_TYPE_2"])
 def test_c29_map_entry_order_is_not_a_change(world: World, load_type: str) -> None:
     """QA-DEFECT C29 (map entry order). Invariant, not stated in docs: a map is a set of
@@ -139,6 +144,11 @@ def read_rows_dicts(world: World) -> list[dict[str, object]]:
 GAP_SCHEMA = "id BIGINT, d DATE, note STRING"
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="NEW-adversarial-3 (open by the owner's decision of 2026-12-24): Delta's change feed returns 1582-10-05..14 as 1582-10-15",
+)
 def test_legacy_time_parser_policy_does_not_change_hashes(world: World, set_conf: SetConf) -> None:
     """QA-DEFECT NEW-adversarial-3 (identical rows). Docs quoted in the module docstring.
 
@@ -164,6 +174,11 @@ def test_legacy_time_parser_policy_does_not_change_hashes(world: World, set_conf
     _assert_untouched(world, "SCD_TYPE_2", before, "timeParserPolicy=LEGACY")
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="NEW-adversarial-3 (open by the owner's decision of 2026-12-24): Delta's change feed returns 1582-10-05..14 as 1582-10-15",
+)
 def test_legacy_time_parser_policy_does_not_hide_a_date_update(
     world: World, set_conf: SetConf
 ) -> None:

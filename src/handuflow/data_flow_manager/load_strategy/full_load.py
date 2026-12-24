@@ -10,9 +10,10 @@ from pyspark.sql import functions as F
 
 from ...dataclasses.address import Address
 from ...platform.configurator import ConfigurationContext
-from ...platform.exceptions import DataFlowError, LoadErrors
+from ...platform.exceptions import DataFlowError, HanduflowError, LoadErrors
 from ..dataclass.load_manifest import LoadManifest
 from ..dataclass.load_result import LoadResult
+from ..lease import FencedWrite
 from ..run_snapshot import (
     ProgressAhead,
     classify_progress_ahead,
@@ -28,10 +29,11 @@ from .base import (
     SOURCE_VERSION_PROPERTY,
     LoadStrategy,
     TableState,
+    TargetMoved,
     col,
     load_timestamp,
 )
-from .fencing import CreateRaced, check_pin_table_id, pin_version, snapshot_pin
+from .fencing import CreateRaced, check_pin_table_id, creating, pin_version, snapshot_pin
 
 # How often a FULL_LOAD is planned again after another run created the target first.
 _MAX_ATTEMPTS = 3
@@ -50,30 +52,40 @@ class FullLoadStrategy(LoadStrategy):
     def execute(self) -> LoadResult:
         """Run the standard load sequence with an overwrite of the target.
 
-        Under the run's lease, a first create that lost to another creator plans
-        the load again (the lease is then acquired normally), at most
-        ``_MAX_ATTEMPTS`` times; then the load fails with CONCURRENT_LOAD.
+        A first create that lost to another creator, and a load whose staging table
+        another run replaced (a missing target has no lease yet, so two first runs
+        can both stage), is planned again, at most ``_MAX_ATTEMPTS`` times; then the
+        load fails with CONCURRENT_LOAD. Another run's staging rows are never loaded.
         """
 
+        cause: Exception | None = None
         for _attempt in range(_MAX_ATTEMPTS):
+            self.staged_commit = None
             try:
                 return self._execute_once()
-            except CreateRaced as raced:
-                self.configuration_context.logging.logger.warning(
-                    "Feed %s: %s; nothing was written, the load is planned again.",
-                    self.feed_id,
-                    raced,
-                )
+            except (CreateRaced, TargetMoved) as raced:
+                reason, cause = str(raced), raced
+            except HanduflowError:
+                raise
+            except Exception as error:
+                if not self._staging_replaced(error):
+                    raise
+                reason, cause = "another run rewrote the staging table", error
+            self.configuration_context.logging.logger.warning(
+                "Feed %s: %s; nothing was recorded, the load is planned again.",
+                self.feed_id,
+                reason,
+            )
         raise DataFlowError(
             LoadErrors.CONCURRENT_LOAD,
+            cause=cause,
             feed=self.feed_id,
             target=self.load_manifest.target_address.table_identifier,
             attempts=_MAX_ATTEMPTS,
-        )
+        ) from cause
 
     def _execute_once(self) -> LoadResult:
         started_at = datetime.now()
-        load_time = load_timestamp()
         logger = self.configuration_context.logging.logger
         source = self.load_manifest.source_address
         target = self._delta_target()
@@ -81,6 +93,7 @@ class FullLoadStrategy(LoadStrategy):
         self._check_vacuum_retention()
         self._fence.start_attempt()
         self._fence.ensure_held()
+        load_time = load_timestamp()
 
         # 1. Pin the source version; every read of the source uses it. The run
         # snapshot's version, when the run pinned one, so the load reads what the
@@ -92,7 +105,12 @@ class FullLoadStrategy(LoadStrategy):
         else:
             source_version = self._read_delta_version(source)
         source_df = self._generate_source_data_frame(source_version)
-        source_table_id = self._source_table_id() if source_version >= 0 else None
+        # The pin's own id: a source recreated since the check above must not have its
+        # new id recorded with the version of the old one.
+        if pin is not None:
+            source_table_id = pin.table_id
+        else:
+            source_table_id = self._source_table_id() if source_version >= 0 else None
         self._pinned_from_snapshot = pin is not None
 
         # 2. and 3. The last loaded version, and the preconditions.
@@ -146,7 +164,10 @@ class FullLoadStrategy(LoadStrategy):
             staged = guard_custom_selection(self.spark_session, [pin], stage, feed_id=self.feed_id)
         else:
             staged = stage()
+        # Only this run's rows are read back from staging.
+        staged = self._owned_staging(staged, load_time)
         records = staged.count()
+        self._check_partition_values(staged, list(self.load_manifest.feed_specs.partition_columns))
 
         # 6. Load the target from staging in one commit: data, schema and partitioning.
         self._target_prep()
@@ -184,10 +205,13 @@ class FullLoadStrategy(LoadStrategy):
             writer.options(**options).saveAsTable(target.table_identifier)
 
         if self._fence.lease is None:
+            self._check_staging_unchanged()
             if target_state is None:
-                create(staged, {})
+                with creating(target.table_identifier):
+                    create(staged, {})
             else:
                 overwrite(staged, {})
+                self._check_staging_unchanged()
                 # 7. Record progress.
                 self._set_table_properties(target, properties)
         elif self._fence.deferred:
@@ -196,18 +220,19 @@ class FullLoadStrategy(LoadStrategy):
             # record; the txn id goes in the writer options (create() ignores the
             # session's txn confs). A target another run created meanwhile makes
             # create() fail as a create race: the load is planned again.
-            staging = self.staging_identifier
-            self._fence.create(
-                "create",
-                lambda write: create(
-                    write.session().table(staging),
+            def fenced_create(write: FencedWrite) -> None:
+                frame = self._owned_staging(self._read_staging(write.session()), load_time)
+                create(
+                    frame,
                     {key: value for key, value in write.options.items() if key != "userMetadata"},
-                ),
-            )
+                )
+
+            self._fence.create("create", fenced_create)
         else:
             # saveAsTable overwrite (not createOrReplace) keeps the table's
             # properties, such as delta.enableChangeDataFeed.
             self._fence.commit("overwrite", lambda write: overwrite(staged, write.options))
+            self._check_staging_unchanged()
             # 7. Record progress (ALTER, checked against the lease right before it).
             self._set_table_properties(target, properties)
 

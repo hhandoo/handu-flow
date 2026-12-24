@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
-from typing import Any, cast
 
 from ..data_flow_manager.dataclass.load_manifest import LoadManifest
 from ..data_flow_manager.lease import RunLeases
@@ -26,15 +25,6 @@ from ..data_flow_manager.run_snapshot import (
 from ..dataclasses.address import TableIdentity
 from ..dataclasses.run_snapshot import RunSnapshot
 from ..platform.configurator.dataclasses.context import ConfigurationContext
-
-
-def build_manifests(context: ConfigurationContext) -> list[LoadManifest]:
-    """Return the load manifests of the run, built as the load manager builds them."""
-
-    manager = LoadManager(config_context=context)
-    # The manager keeps manifest building private; the run needs the same manifests.
-    build = cast(Any, manager)._LoadManager__generate_manifest_collection
-    return cast(list[LoadManifest], build())
 
 
 def lease_wait_seconds(context: ConfigurationContext, manifests: Iterable[LoadManifest]) -> float:
@@ -103,7 +93,7 @@ def open_run_guard(context: ConfigurationContext, pre_load_feeds: Collection[str
     leases were taken releases them first.
     """
 
-    manifests = build_manifests(context)
+    manifests = LoadManager(config_context=context).build_manifests()
     guard = RunGuard(context=context, manifests=manifests)
     if context.load_lease.enabled:
         feeds_by_target: dict[str, list[str]] = {}

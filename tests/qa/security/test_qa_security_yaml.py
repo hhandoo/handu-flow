@@ -91,7 +91,7 @@ def test_python_tag_is_not_executed_by_load_manager_or_dq_manager_either(
     context = configurator.configure()
     try:
         with pytest.raises(HanduflowError):
-            LoadManager(config_context=context)._LoadManager__generate_manifest_collection()
+            LoadManager(config_context=context).build_manifests()
         dq_error: BaseException | None = None
         try:
             DataQualityManager(context).run("PRE_LOAD")
@@ -160,9 +160,7 @@ def test_alias_amplified_where_value_is_rejected_by_validation(
         validation_passed = all(r.passed for r in results)
         manifest_where_len = None
         if validation_passed:
-            manifests = LoadManager(
-                config_context=context
-            )._LoadManager__generate_manifest_collection()
+            manifests = LoadManager(config_context=context).build_manifests()
             manifest_where_len = len(manifests[0].feed_specs.optimize_command.where[0]["name"])
     finally:
         close_logger(project.system_name)

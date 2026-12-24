@@ -7,11 +7,16 @@ travel, and the target's own change feed read directly.
 
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Any
+
 import pytest
 from hf_qa_helpers import (
+    Project,
     World,
     assert_same_rows,
     check_scd2_invariants,
+    feed_yaml,
     latest_version,
     snapshot,
     table_property,
@@ -26,6 +31,8 @@ from hf_qa_spark_delta_helpers import (
     non_vacuum,
     ops,
 )
+
+from handuflow import DataFlowError
 
 SCHEMA = "id INT, region STRING, v STRING"
 BUSINESS = ["id", "region", "v"]
@@ -138,11 +145,9 @@ def test_upstream_repartition_does_not_duplicate_a_downstream_append_load(
     Here nobody overwrote cur: A's only data change is an update, so B must append
     nothing (APPEND_LOAD: "Every row ever added to the source").
 
-    QA-DEFECT C48 (also the downstream effect of C41). Observed on Delta 4.5: A's
-    re-partitioning (CREATE OR REPLACE TABLE AS SELECT) is a partitioning change that
-    Delta's change feed refuses to read across (DELTA_CHANGE_DATA_FEED_INCOMPATIBLE_
-    SCHEMA_CHANGE), so B fails with HF-LOAD-012 and can only recover by dropping its
-    APPEND_LOAD target and re-loading from the current snapshot of cur.
+    Regression for QA defect C48 (fixed). Delta refuses to read the change feed across the
+    new partitioning; read in segments, A's rewrite looked like an insert of every row and
+    B appended the whole table again. The rewrite commit is marked and B skips it.
     """
 
     world.create_source(SCHEMA, [(1, "a", "x"), (2, "b", "y"), (3, "c", "z")])
@@ -173,3 +178,193 @@ def test_upstream_repartition_does_not_duplicate_a_downstream_append_load(
     mart_after = table_rows(world.spark, f"{world.target_db}.mart")
     assert result.records_inserted == 0, result
     assert_same_rows(mart_before, mart_after, BUSINESS, label="mart after upstream repartition")
+
+
+def _chain(world: World) -> tuple[tuple[str, str], tuple[str, str], str]:
+    """src -> cur (INCREMENTAL_CDC) -> mart (APPEND_LOAD), both loaded once."""
+
+    world.create_source(SCHEMA, [(1, "a", "x"), (2, "b", "y"), (3, "c", "z")])
+    cur, mart = (world.target_db, "cur"), (world.target_db, "mart")
+    load_between(world, "INCREMENTAL_CDC", (world.source_db, "src"), cur, feed_id="A")
+    table = ".".join(cur)
+    world.sql(f"ALTER TABLE {table} SET TBLPROPERTIES (delta.enableChangeDataFeed = true)")
+    _append(world, cur, mart, "qa-run-1")
+    return cur, mart, table
+
+
+def _append(world: World, cur: tuple[str, str], mart: tuple[str, str], run_id: str) -> int:
+    business = enforce([("id", "integer"), ("region", "string"), ("v", "string")])
+    result = load_between(
+        world, "APPEND_LOAD", cur, mart, feed_id="B", run_id=run_id, enforce_schema=business
+    )
+    return result.records_inserted
+
+
+@pytest.mark.parametrize("rewrite_first", [False, True], ids=["data_first", "rewrite_first"])
+def test_rows_added_around_an_upstream_repartition_are_appended_once(
+    world: World, rewrite_first: bool
+) -> None:
+    """C48: skipping handu-flow's rewrite must not skip real inserts. ``rewrite_first``
+    makes the rewrite the first commit of B's range, where Delta reads the range without
+    any schema error. Oracle: the rows inserted into src, each exactly once."""
+
+    cur, mart, table = _chain(world)
+    raw = (world.source_db, "src")
+    world.insert(SCHEMA, [(4, "a", "four")])
+    load_between(world, "INCREMENTAL_CDC", raw, cur, feed_id="A", run_id="qa-run-2")
+    if rewrite_first:
+        assert _append(world, cur, mart, "qa-run-2") == 1
+    world.insert(SCHEMA, [(5, "b", "five")])
+    before = latest_version(world.spark, table)
+    regions = ["region"]
+    load_between(
+        world, "INCREMENTAL_CDC", raw, cur, feed_id="A", run_id="qa-3", partition_columns=regions
+    )
+    assert detail(world.spark, table)["partitionColumns"] == regions
+    if rewrite_first:
+        marked = [
+            int(r["version"])
+            for r in world.spark.sql(f"DESCRIBE HISTORY {table}").collect()
+            if ";step=partitioning" in (r["userMetadata"] or "")
+        ]
+        assert len(marked) == 1 and marked[0] > before
+        # B had loaded up to the commit right before the rewrite.
+        world.sql(
+            f"ALTER TABLE {'.'.join(mart)} SET TBLPROPERTIES "
+            f"('handuflow.sourceVersion' = '{marked[0] - 1}')"
+        )
+        world.spark.createDataFrame([(5, "b", "five")], SCHEMA).createOrReplaceTempView("five")
+        world.sql(
+            f"INSERT INTO {'.'.join(mart)} BY NAME SELECT f.*, m.__x_run_id, m.__x_row_hash, "
+            f"m.__x_load_type, m.__x_ingestion_date, m.__x_source_version "
+            f"FROM five f CROSS JOIN (SELECT * FROM {'.'.join(mart)} WHERE id = 1) m"
+        )
+    world.insert(SCHEMA, [(6, "c", "six")])
+    load_between(
+        world, "INCREMENTAL_CDC", raw, cur, feed_id="A", run_id="qa-4", partition_columns=regions
+    )
+    assert _append(world, cur, mart, "qa-run-4") == (1 if rewrite_first else 3)
+    expected = snapshot(world.spark, world.src())
+    assert len(expected) == 6
+    assert_same_rows(expected, table_rows(world.spark, ".".join(mart)), BUSINESS, label="mart")
+
+
+def test_a_repartition_by_someone_else_stops_the_append_load(world: World) -> None:
+    """C48: an unmarked re-partitioning cannot be told from new rows. docs/load-types.md
+    step 8: the APPEND_LOAD fails with CHANGE_FEED_UNAVAILABLE and appends nothing."""
+
+    cur, mart, table = _chain(world)
+    before = table_rows(world.spark, ".".join(mart))
+    world.insert(SCHEMA, [(4, "a", "four")])
+    load_between(
+        world, "INCREMENTAL_CDC", (world.source_db, "src"), cur, feed_id="A", run_id="qa-run-2"
+    )
+    (
+        world.spark.table(table)
+        .write.format("delta")
+        .mode("overwrite")
+        .option("overwriteSchema", "true")
+        .partitionBy("region")
+        .saveAsTable(table)
+    )
+    with pytest.raises(DataFlowError) as caught:
+        _append(world, cur, mart, "qa-run-2")
+    assert caught.value.code == "HF-LOAD-012"
+    assert table_rows(world.spark, ".".join(mart)) == before
+
+
+def test_an_upstream_repartition_under_the_lease_is_skipped_downstream(
+    world: World, tmp_path: Path
+) -> None:
+    """C48 through the Orchestrator, where the rewrite is a commit fenced by the lease."""
+
+    world.create_source(SCHEMA, [(1, "a", "x"), (2, "b", "y"), (3, "c", "z")])
+    raw, cur, mart = (world.source_db, "src"), (world.target_db, "cur"), (world.target_db, "mart")
+    business = [("id", "integer"), ("region", "string"), ("v", "string")]
+    schema = {
+        "type": "struct",
+        "fields": [{"name": n, "type": t, "nullable": True, "metadata": {}} for n, t in business],
+    }
+    project = Project(tmp_path / "project", staging_db=world.staging_db)
+
+    def write(**partitioning: Any) -> None:
+        project.add_feed(
+            "a.yml", feed_yaml("A", "INCREMENTAL_CDC", raw, cur, primary_key="id", **partitioning)
+        )
+        project.add_feed(
+            "b.yml",
+            feed_yaml("B", "APPEND_LOAD", cur, mart, depends_on=["A"], enforce_schema=schema),
+        )
+
+    world.sql("SET spark.databricks.delta.properties.defaults.enableChangeDataFeed = true")
+    try:
+        write()
+        assert project.run(world.spark).success
+        world.insert(SCHEMA, [(4, "a", "four")])
+        write(partition_columns=["region"])
+        assert project.run(world.spark).success
+    finally:
+        world.spark.conf.unset("spark.databricks.delta.properties.defaults.enableChangeDataFeed")
+    assert detail(world.spark, ".".join(cur))["partitionColumns"] == ["region"]
+    marks = [
+        r["userMetadata"]
+        for r in world.spark.sql(f"DESCRIBE HISTORY {'.'.join(cur)}").collect()
+        if ";step=partitioning;lease=" in (r["userMetadata"] or "")
+    ]
+    assert len(marks) == 1, marks
+    expected = snapshot(world.spark, world.src())
+    assert_same_rows(expected, table_rows(world.spark, ".".join(mart)), BUSINESS, label="mart")
+
+
+@pytest.mark.parametrize("load_type", ["INCREMENTAL_CDC", "SCD_TYPE_2"])
+def test_a_keyed_load_reads_across_an_upstream_repartition(world: World, load_type: str) -> None:
+    """docs/load-types.md step 8: the rewritten rows are unchanged rows. The next load
+    applies the one real change and writes no other row."""
+
+    cur, _mart, table = _chain(world)
+    copy = (world.target_db, "copy")
+    business = enforce([("id", "integer"), ("region", "string"), ("v", "string")])
+    load_between(world, load_type, cur, copy, feed_id="K", enforce_schema=business)
+    before = {r["id"]: r for r in table_rows(world.spark, ".".join(copy))}
+    world.sql(f"UPDATE {world.src()} SET v = 'x2' WHERE id = 1")
+    load_between(
+        world,
+        "INCREMENTAL_CDC",
+        (world.source_db, "src"),
+        cur,
+        feed_id="A",
+        run_id="qa-run-2",
+        partition_columns=["region"],
+    )
+    assert detail(world.spark, table)["partitionColumns"] == ["region"]
+    load_between(
+        world, load_type, cur, copy, feed_id="K", run_id="qa-run-2", enforce_schema=business
+    )
+    after = table_rows(world.spark, ".".join(copy))
+    current = [r for r in after if r.get("__x_is_current", True)]
+    assert_same_rows(snapshot(world.spark, world.src()), current, BUSINESS, label=load_type)
+    assert len(after) == (4 if load_type == "SCD_TYPE_2" else 3)
+    assert {r["id"]: r for r in after if r["id"] != 1} == {k: before[k] for k in (2, 3)}
+
+
+def test_a_full_load_upstream_that_repartitions_stops_the_append_load(world: World) -> None:
+    """docs/load-types.md step 8: a FULL_LOAD writes new rows and partitioning in one
+    commit, so the rows cannot be told apart and nothing is appended."""
+
+    world.create_source(SCHEMA, [(1, "a", "x"), (2, "b", "y")])
+    raw, cur, mart = (world.source_db, "src"), (world.target_db, "cur"), (world.target_db, "mart")
+    load_between(world, "FULL_LOAD", raw, cur, feed_id="A")
+    table = ".".join(cur)
+    world.sql(f"ALTER TABLE {table} SET TBLPROPERTIES (delta.enableChangeDataFeed = true)")
+    _append(world, cur, mart, "qa-run-1")
+    before = table_rows(world.spark, ".".join(mart))
+    # Any commit before the overwrite, as the lease makes one in a real run.
+    world.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ('qa.note' = 'before the overwrite')")
+    world.insert(SCHEMA, [(3, "c", "z")])
+    load_between(
+        world, "FULL_LOAD", raw, cur, feed_id="A", run_id="qa-2", partition_columns=["region"]
+    )
+    with pytest.raises(DataFlowError) as caught:
+        _append(world, cur, mart, "qa-run-2")
+    assert caught.value.code == "HF-LOAD-012"
+    assert table_rows(world.spark, ".".join(mart)) == before

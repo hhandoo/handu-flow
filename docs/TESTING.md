@@ -7,6 +7,7 @@ tests/
 ├── conftest.py        session Spark fixture (local, Delta enabled) and the Excel report
 ├── unit/              no Spark session; under a second
 ├── integration/       Spark + Delta on small local tables (5–100 rows), per lifecycle stage
+├── qa/                black-box QA suite: data-integrity oracles, concurrency, crash, security
 ├── packaging/         checks of the built wheel and sdist (needs `python -m build` first)
 ├── fixtures/          project directories used by the integration tests
 └── scale/             opt-in million-row tests; never run in CI
@@ -22,6 +23,33 @@ pytest tests                            # everything except scale (skipped)
 ```
 
 Every run writes `tests/reports/pytest_report.xlsx` (ignored by Git).
+
+## Full regression on one machine
+
+`scripts/run_full_regression.sh` runs everything in one go: static and security analysis,
+packaging, every suite with coverage and JUnit XML, clean installs of the wheel and
+sdist, the scale tiers and the benchmark. It needs Java 17 or 21 and a virtual
+environment with the dev extras:
+
+```bash
+pip install -e ".[dev]" pytest-cov pytest-xdist
+HF_JOBS=16 HF_SKIP="scale bench" bash scripts/run_full_regression.sh
+```
+
+- Every step runs even if an earlier one failed; exit codes are in `SUMMARY.txt` of the
+  results folder, which is outside the checkout (`HF_RESULTS_DIR`). The header of the
+  script lists all settings.
+- One Spark session warms the Ivy jar cache first: parallel workers that download the
+  Delta jars into a cold cache at once corrupt it and fail with `JAVA_GATEWAY_EXITED`.
+- The wheel and sdist are built (into a cleared `dist/`) before the functional suites,
+  because `tests/qa/packaging` checks the files in `dist/`.
+- Run it as a normal user. A test that needs root (a temporary directory owned by another
+  user) is skipped with that reason, and tests of read-only folders need a user whom
+  file permissions apply to.
+- Each pytest worker has its own JVM (about 2 to 3 GB), warehouse and metastore. Start no
+  other Spark work next to it: lease and concurrency tests depend on timing.
+- To keep editing while it runs, start it in a separate `git worktree` with its own
+  virtual environment.
 
 ## What is covered
 

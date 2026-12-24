@@ -52,6 +52,7 @@ class Run:
     validation_passes: bool = True
     dq_results: dict[str, list[CheckResult]] = field(default_factory=dict)
     load_error: Exception | None = None
+    guard_error: Exception | None = None
     calls: list[str] = field(default_factory=list)
     orchestrator: Orchestrator | None = None
 
@@ -84,13 +85,18 @@ class Run:
                     raise run.load_error
                 self.context.logging.logger.info("stand-in: loads finished")
 
+        def stand_in_guard(context: Any, _feeds: Any) -> RunGuard:
+            if run.guard_error is not None:
+                raise run.guard_error
+            return RunGuard(context=context, manifests=[])
+
         self.monkeypatch.setattr(orchestrator_module, "DataQualityManager", StandInDQ)
         self.monkeypatch.setattr(orchestrator_module, "LoadManager", StandInLoadManager)
         # No real tables: no leases and no run snapshot (tested in ../lease_snapshot).
         self.monkeypatch.setattr(
             orchestrator_module,
             "open_run_guard",
-            lambda context, _feeds: RunGuard(context=context, manifests=[]),
+            stand_in_guard,
         )
         self.monkeypatch.setattr(
             Orchestrator,

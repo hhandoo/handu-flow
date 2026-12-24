@@ -82,7 +82,7 @@ def _rows(spark: Any, table: str, version: int | None = None) -> list[dict[str, 
 
 def _facts(spark: Any, tables: dict[str, str]) -> dict[str, Any]:
     from hf_qa_concurrency_harness import history, table_exists
-    from hf_qa_helpers import table_property
+    from hf_qa_helpers import latest_version, table_property
 
     facts: dict[str, Any] = {}
     for name, table in tables.items():
@@ -92,6 +92,7 @@ def _facts(spark: Any, tables: dict[str, str]) -> dict[str, Any]:
         facts[name] = {
             "rows": _rows(spark, table),
             "history": history(spark, table),
+            "latest": latest_version(spark, table),
             "sourceVersion": table_property(spark, table, "handuflow.sourceVersion"),
         }
     return facts
@@ -131,7 +132,7 @@ def _tables(world: Any) -> dict[str, str]:
 
 def phase_die(root: Path) -> None:
     from hf_qa_concurrency_harness import Source, run_project
-    from hf_qa_helpers import World, latest_version
+    from hf_qa_helpers import World, latest_data_version, latest_version
 
     from handuflow.data_flow_manager.load_strategy.full_load import FullLoadStrategy
     from handuflow.data_flow_manager.load_strategy.incremental_cdc import IncrementalCDCStrategy
@@ -159,7 +160,7 @@ def phase_die(root: Path) -> None:
         },
         "after_first": after_first,
         "first_run_id": first.result.run_id,
-        "t_a_version_after_first": latest_version(spark, world.tgt("t_a")),
+        "t_a_version_after_first": latest_data_version(spark, world.tgt("t_a")),
     }
     _write(root, "die", payload)
 
@@ -194,11 +195,19 @@ def phase_inspect(root: Path) -> None:
     from hf_qa_concurrency_harness import run_project
     from hf_qa_helpers import World
 
+    from handuflow import break_target_lease
+
     spark = _spark(root)
     world = World(spark, tag="death")
     survived = _facts(spark, _tables(world))
     staging = [r["tableName"] for r in spark.sql(f"SHOW TABLES IN {world.staging_db}").collect()]
     project = _project(world, root)
+    # The dead run still holds the leases of its targets (15 minutes by default): a new run
+    # is refused until they expire or an operator breaks them, as done here.
+    refused = run_project(spark, project)
+    refused_facts = _facts(spark, _tables(world))
+    for name in ("t_a", "t_b", "t_c"):
+        break_target_lease(spark, world.tgt(name), "the driver of the QA run was killed")
     recovery = run_project(spark, project)
     _write(
         root,
@@ -206,6 +215,11 @@ def phase_inspect(root: Path) -> None:
         {
             "survived": survived,
             "staging_tables_after_death": staging,
+            "refused": {
+                "success": getattr(refused.result, "success", None),
+                "error_code": getattr(refused.result, "error_code", None),
+                "changed": refused_facts != survived,
+            },
             "recovery": {
                 "success": recovery.success,
                 "error": repr(recovery.error),

@@ -83,6 +83,11 @@ class Orchestrator:
             )
         except DataFlowError as error:
             if error.code != LoadErrors.TARGET_LEASE_HELD.code:
+                logger.exception(
+                    "Taking the target leases or pinning the sources failed, "
+                    "terminating workflow: %s",
+                    error,
+                )
                 raise
             return RunResult(
                 run_id=self.run_id,
@@ -91,6 +96,12 @@ class Orchestrator:
                 reason=f"{error}; nothing was loaded.",
                 error_code=error.code,
             )
+        except Exception as error:
+            logger.exception(
+                "Taking the target leases or pinning the sources failed, terminating workflow: %s",
+                error,
+            )
+            raise
         failure: BaseException | None = None
         try:
             return self.__run_guarded_stages(guard)

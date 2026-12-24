@@ -51,16 +51,27 @@ Every load type, every run, follows the same steps in this order:
    retention is kept. A failure of this step is raised as `PARTITIONING_FAILED`,
    `OPTIMIZE_FAILED` or `VACUUM_FAILED`; the data and progress are already committed.
    Two limits of partitioning (Delta's, not handu-flow's) apply:
-   - A `STRING` partition value `''` is stored by Delta as the null partition, so it
-     reads back as `NULL`, and the stored `__x_row_hash` (computed on `''`) no longer
-     matches the row. Do not partition on a column that can hold `''`, or map `''` to
-     another value in the source first.
-   - Changing `partition_columns` of an existing target rewrites the whole table. A
-     consumer that reads the target's change feed (an `APPEND_LOAD`, `INCREMENTAL_CDC`
-     or `SCD_TYPE_2` feed whose source is this target) cannot read across that rewrite
-     and fails with `CHANGE_FEED_UNAVAILABLE`; see "Recovering from
-     CHANGE_FEED_UNAVAILABLE". Choose the partition columns of a chained target when it
-     is created.
+   - Delta stores an empty `STRING` (`''`) or `BINARY` partition value, and the text
+     `__HIVE_DEFAULT_PARTITION__`, as the null partition, so it would read back as
+     `NULL`. A load with such a row to write fails with `PARTITION_VALUE_EMPTY`
+     before the target is written. A change of `partition_columns` on an existing target
+     that holds one fails with `PARTITIONING_FAILED` and leaves the partitioning as it
+     was. Do not partition on a column that can hold one; to recover, see "Empty
+     partition values" below.
+   - Changing `partition_columns` of an existing target rewrites the whole table, and
+     the target's change feed shows that commit as a delete and an insert of every row.
+     For an `APPEND_LOAD`, `INCREMENTAL_CDC` or `SCD_TYPE_2` target this is a commit of
+     its own, which handu-flow marks (`;step=partitioning` in its `userMetadata`). A feed
+     that reads the target as its source is not affected: `APPEND_LOAD` skips a marked
+     commit, and for `INCREMENTAL_CDC` and `SCD_TYPE_2` the rows are unchanged.
+   - A `FULL_LOAD` target gets its new partitioning in the same commit as its new rows, so
+     that commit is not marked. An `APPEND_LOAD` that has to read across it, or across a
+     partitioning change made by something else, fails with `CHANGE_FEED_UNAVAILABLE`
+     instead of appending every row again; see "Recovering from CHANGE_FEED_UNAVAILABLE".
+     This is not noticed, and every row is appended again as for any overwrite (see
+     `APPEND_LOAD` below), when the load's range starts at that commit or when the commit
+     changed the columns too. Do not repartition a source of an `APPEND_LOAD` by hand.
+     Other consumers of the change feed see the rewrite.
 9. **Report.** Return a `LoadResult` with the rows read, inserted, updated, deleted and
    written.
 
@@ -120,12 +131,30 @@ change. Any other failure while reading it (a network or storage error, a lost e
 is `CHANGE_FEED_READ_FAILED`. Nothing has been written then and the change data may
 still exist: run the load again, and do not drop the target.
 
-The change feed and the older snapshot of a snapshot comparison are never read with
-Spark's `spark.sql.files.ignoreMissingFiles` or `spark.sql.files.ignoreCorruptFiles`
-on, since those would silently skip vacuumed change data. When the session has either
+A load never reads its source (a table, the change feed, an older snapshot, or a
+`custom_selection` query) with Spark's `spark.sql.files.ignoreMissingFiles` or `spark.sql.files.ignoreCorruptFiles`
+on, since those would silently leave out rows. When the session has either
 set to `true`, the load switches both off while it reads them (for the whole
 SparkSession, so reads of other feeds running at that moment are strict too), keeps the
-change rows it read for the rest of the load, and puts the settings back.
+change rows it read for the rest of the load, and puts the settings back. Loads that do
+this wait for each other, so leave both settings off for feeds to load side by side.
+
+### Empty partition values
+
+A load refused with `PARTITION_VALUE_EMPTY` (`HF-LOAD-030`) wrote nothing to the target.
+Map the value (`''` below; an empty `BINARY` and `__HIVE_DEFAULT_PARTITION__` are the
+same) to another one in the source and run it again. Two cases need more:
+
+- **`APPEND_LOAD`:** the change feed still holds the original insert, so every later run is
+  refused too. Correct the source, then set `handuflow.nextLoadMode` to
+  `SNAPSHOT_COMPARISON` on the target (next section): the corrected row is appended. So is
+  the new version of every other row that was updated in the source since the last load,
+  which the change feed would have ignored; check for such rows first.
+- **`''` is a valid value and the target is already partitioned on the column:** removing
+  the column from `partition_columns` is not enough, because a load applies the new
+  partitioning only after it has written its rows. While no load runs, rewrite the target
+  without that partition column yourself (an overwrite with `overwriteSchema`), and remove
+  the column from `partition_columns`.
 
 ### Recovering from CHANGE_FEED_UNAVAILABLE
 
@@ -399,6 +428,12 @@ type cannot hold (`'x'` or `3000000000` as an `integer`, `99999999999.99` as
 written, whatever `spark.sql.ansi.enabled` says; it is never loaded as `NULL` or as a
 wrapped number.
 
+For `INCREMENTAL_CDC` and `SCD_TYPE_2`, correcting the value in the source is not enough:
+the change feed of `L+1 … V` still holds the row with the bad value, so every run keeps
+failing. After correcting it, set `handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON'` on the
+target ("Recovering from CHANGE_FEED_UNAVAILABLE" above): the next run reads only the
+snapshots at `L` and `V`.
+
 ## Re-runs
 
 A load can stop after writing the target but before recording `handuflow.sourceVersion`.
@@ -493,7 +528,8 @@ change-feed row.
   targets that already committed stay committed. Staging tables and sources are not
   leased.
 - **Not every commit is fenced.** The progress `ALTER TABLE ... SET TBLPROPERTIES`, the
-  `handuflow.nextLoadMode` removal, `OPTIMIZE` and `VACUUM` cannot carry a token; they
+  one that sets the `VACUUM` retention, the one that enables the `timestampNtz` table
+  feature, the `handuflow.nextLoadMode` removal, `OPTIMIZE` and `VACUUM` cannot carry a token; they
   are only guarded by a lease check right before them. At worst a stale progress write
   lowers `handuflow.sourceVersion` to a version whose data is already in the target
   (re-work on the next run, not duplicates or lost rows).
@@ -540,8 +576,8 @@ it was pinned. Nothing is written in either case. Limits:
 
 ### Without the lease
 
-`[LOAD_LEASE] enabled = false` restores the earlier behaviour exactly: no lease, and
-only these guards, which narrow the window but are not a lock:
+`[LOAD_LEASE] enabled = false` turns the lease off; sources are still pinned (see
+above). Only these guards remain, which narrow the window but are not a lock:
 
 - Right before writing the target, an incremental load checks that the target's
   `handuflow.sourceVersion` and Delta table id are what it planned with. If another run
@@ -552,11 +588,14 @@ only these guards, which narrow the window but are not a lock:
   have overwritten the other run's changes: it sets `handuflow.sourceVersion` to the
   lower of the two versions (so the range is applied again) and starts again.
 - The staging table has one name per target, so another run can rewrite it between this
-  run's staging write and its target load. Staged rows carry this run's `__x_run_id` and
-  load time; reading a row of another run fails the target commit (nothing is
-  committed), and a staging table that was replaced is detected after the target load.
-  Either way progress is not recorded and the run starts again from step 1. These
-  checks also stay on with the lease.
+  run's staging write and its target load. The staging commit carries a tag of its own;
+  if the tag is gone before the target write, nothing is written. The query that writes
+  the target also fails, committing nothing, when a staged row does not carry this run's
+  `__x_run_id` and load time, or when the number of staged rows is not the number this
+  run staged. (A MERGE that has nothing to insert from an emptied staging table may
+  succeed without changing the target; the tag, checked again before progress is
+  recorded, finds that.) The run then starts again from step 1. These checks also stay on with the
+  lease.
 - `APPEND_LOAD` appends with Delta transaction ids keyed on the target and `V`
   (`handuflow:APPEND_LOAD:<target id>`), so two runs that pinned the same `V` never both
   append it.
@@ -648,6 +687,7 @@ as described above; otherwise only the later inserts are appended.
 | `SOURCE_CHANGED_SINCE_CHECKS` (the source changed after the `PRE_LOAD` checks pinned it; recoverable) | `HF-LOAD-026` |
 | `PARTITIONING_FAILED` (applying `partition_columns` in step 8 failed, after the data and progress commits) | `HF-LOAD-027` |
 | `CUSTOM_SELECTION_NOT_A_QUERY` (the custom selection SQL file is not one read-only query; nothing ran) | `HF-LOAD-028` |
+| `PARTITION_VALUE_EMPTY` (a row to load has an empty value in a partition column; the target was not written) | `HF-LOAD-030` |
 | `LOAD_TIME_NOT_AFTER_TARGET` (`SCD_TYPE_2`: the driver's clock is not later than the target's newest validity time; recoverable) | `HF-LOAD-029` |
 
 The validation errors are `LOAD_TYPE_REQUIRES_DELTA` (`HF-VALIDATION-103`),

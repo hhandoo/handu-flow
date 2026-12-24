@@ -236,6 +236,7 @@ def test_partitioning_failure_after_commit_is_reported_as_a_handuflow_error(
         f"step-8 partitioning failure raised {type(info.value).__module__}."
         f"{type(info.value).__name__}, not a HanduflowError: {str(info.value)[:200]}"
     )
+    assert info.value.code == "HF-LOAD-027", info.value
 
 
 def test_fixed_partition_columns_apply_with_the_next_source_change(

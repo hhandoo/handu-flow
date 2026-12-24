@@ -15,6 +15,7 @@ Children (hf_qa_failure_child.py), one JVM at a time, own warehouse and Derby me
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import pytest
@@ -56,7 +57,9 @@ def test_read_only_target_log_folder_fails_the_load_without_a_commit(
     read_only = prepared["read_only_log_dir"]
     error = read_only["error"]
     assert error["raised"], error
-    assert "_delta_log" in error["chain"] and "Operation not permitted" in error["chain"], error
+    # chattr +i (root) and missing write bits (any other user) give different messages.
+    cause = "Operation not permitted" if os.geteuid() == 0 else "Permission denied"
+    assert "_delta_log" in error["chain"] and cause in error["chain"], error
     initial = prepared["rigs"]["INCREMENTAL_CDC"]
     assert read_only["after"]["ops"] == initial["after_initial"]["ops"]
     assert read_only["after"]["source_version"] == str(initial["initial_version"])

@@ -98,26 +98,48 @@ def test_custom_selection_statement_is_not_executed_and_target_is_kept(
     after = table_rows(world.spark, world.tgt())
     assert_same_rows(target_before, after, ["id", "name"], label="target after statement")
     assert error is not None, "a non-query custom selection was accepted"
+    assert getattr(error, "code", None) == "HF-LOAD-028", repr(error)
 
 
 @pytest.mark.parametrize(
-    ("slot", "statement"),
+    ("slot", "statement", "code"),
     [
-        ("sql_query_full_dataset", "DROP TABLE {victim}"),
-        ("sql_query_fail_dataset", "INSERT INTO {victim} VALUES (999)"),
-        ("sql_query_fail_dataset", "DELETE FROM {victim}"),
+        ("sql_query_full_dataset", "DROP TABLE {victim}", "HF-DATA-QUALITY-018"),
+        ("sql_query_fail_dataset", "INSERT INTO {victim} VALUES (999)", "HF-DATA-QUALITY-018"),
+        ("sql_query_fail_dataset", "DELETE FROM {victim}", "HF-DATA-QUALITY-018"),
+        # Not one query: a parse error, before anything runs.
+        (
+            "sql_query_fail_dataset",
+            "WITH x AS (SELECT 999 AS v) DELETE FROM {victim} WHERE v IN (SELECT v FROM x)",
+            "HF-DATA-QUALITY-012",
+        ),
+        ("sql_query_full_dataset", "SELECT 1; DROP TABLE {victim}", "HF-DATA-QUALITY-012"),
+        ("sql_query_fail_dataset", "SELECT 1) x; DROP TABLE {victim} --", "HF-DATA-QUALITY-012"),
+        (
+            "sql_query_fail_dataset",
+            "FROM {victim} INSERT INTO {victim} SELECT v",
+            "HF-DATA-QUALITY-012",
+        ),
     ],
-    ids=["full-drop", "fail-insert", "fail-delete"],
+    ids=[
+        "full-drop",
+        "fail-insert",
+        "fail-delete",
+        "with-delete",
+        "second-drop",
+        "closed-alias",
+        "from-insert",
+    ],
 )
 def test_custom_check_statement_does_not_modify_data(
-    world: World, tmp_path: Path, slot: str, statement: str
+    world: World, tmp_path: Path, slot: str, statement: str, code: str
 ) -> None:
-    """QA-DEFECT C16. README "Data quality checks": custom_check counts the rows "your
+    """Regression for QA defect C16 (fixed). README "Data quality checks": custom_check counts the rows "your
     SQL returns". A check is a read: a statement in a query slot must not change any
     table, and the check must not pass on it (a PRE_LOAD failure stops the run).
 
-    Expected: ``victim`` unchanged, the run does not complete successfully. Current code
-    executes the statement while building the check's DataFrame.
+    Expected: ``victim`` unchanged, the run does not complete successfully. The
+    statement used to run while the check's DataFrame was built.
     """
     world.create_source(SCHEMA, ROWS)
     victim, victim_version, victim_rows = _victim(world)
@@ -152,6 +174,7 @@ def test_custom_check_statement_does_not_modify_data(
     assert_same_rows(victim_rows, table_rows(world.spark, victim), ["v"], label="victim")
     assert latest_version(world.spark, victim) == victim_version
     assert not (outcome.result is not None and outcome.result.success), outcome
+    assert getattr(outcome.error, "code", None) == code, outcome
 
 
 def test_custom_selection_select_still_loads_the_query_result(world: World, tmp_path: Path) -> None:

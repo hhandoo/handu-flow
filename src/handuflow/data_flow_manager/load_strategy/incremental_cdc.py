@@ -38,7 +38,7 @@ class IncrementalCDCStrategy(IncrementalLoadStrategy):
         target = self.load_manifest.target_address
         matches = " AND ".join(f"t.{quote(name)} = s.{quote(name)}" for name in context.key)
         assignments: dict[str, str | Column] = dict(self._business_assignments(context))
-        with self._fence.merging("merge", self.spark_session) as session:
+        with self._fence.merging("merge", staged.sparkSession) as session:
             result = (
                 DeltaTable.forName(session, target.table_identifier)
                 .alias("t")

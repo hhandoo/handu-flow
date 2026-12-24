@@ -27,10 +27,13 @@ Orchestrator(spark, directory).run()
 │                    config.ini → DefaultConfiguration, StagingLayerConfiguration,
 │                    LoggingConfiguration; logger for this run; list of feed YAML files.
 │                    A new run_id (UUID4) identifies the run.
+│                    A config.ini that cannot be read or used → ConfigurationError
+│                    (HF-CONFIGURATION-*) is raised; there is no RunResult.
 │
 ├─ 2. Validate       ValidationRunner: directory layout, config.ini, feed_meta,
-│                    load_details, source/target, feed_specs, data_quality_checks.
-│                    Any failure → RunResult(success=False, stage=VALIDATION).
+│                    load_details, source/target, feed_specs, data_quality_checks,
+│                    depends_on (unknown ids and cycles).
+│                    Any failure of a validation → RunResult(success=False, stage=VALIDATION).
 │
 ├─ 3. Lease         RunLeases over every feed's target (skipped with [LOAD_LEASE]
 │                    enabled = false): acquire all, in sorted order, waiting up to
@@ -49,7 +52,8 @@ Orchestrator(spark, directory).run()
 │
 ├─ 6. Manifests      LoadManager builds one LoadManifest per feed from its YAML.
 ├─ 7. Plan           LoadPlanner orders feeds by depends_on into waves
-│                    (Kahn's algorithm; cycles are rejected).
+│                    (Kahn's algorithm). Validation has already rejected cycles;
+│                    the planner rejects them again when used on its own.
 ├─ 8. Dispatch       LoadDispatcher runs the waves in order; the feeds of one wave run
 │                    in a thread pool (one thread per feed) with the caller's Spark
 │                    local properties. A failed feed (an exception, a LoadResult with

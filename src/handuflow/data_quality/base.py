@@ -8,6 +8,7 @@ from pyspark.errors import AnalysisException
 from pyspark.sql import DataFrame, SparkSession
 
 from ..data_flow_manager.run_snapshot import TableKind, TableReplacedWhileRead, observe_table
+from ..data_flow_manager.single_query import NotAQuery, single_query
 from ..dataclasses.run_snapshot import PinnedTable
 from ..platform.configurator.dataclasses.context import ConfigurationContext
 from ..platform.exceptions.base import HanduflowError
@@ -215,7 +216,16 @@ class BaseDataQualityCheck(ABC):
             )
 
         try:
-            return self._spark.sql(sqlQuery=self.sql_query_full_dataset)
+            return single_query(self._spark, self.sql_query_full_dataset)
+        except NotAQuery as exc:
+            self._raise_data_quality_error(
+                self._logger,
+                DataQualityErrors.CUSTOM_CHECK_NOT_A_QUERY,
+                cause=exc,
+                parameter="sql_query_full_dataset",
+                starts_with=exc.starts_with,
+                check_group_identifier=self.check_obj.check_group_identifier,
+            )
         except Exception as exc:
             self._raise_data_quality_error(
                 self._logger,
@@ -234,7 +244,16 @@ class BaseDataQualityCheck(ABC):
             )
 
         try:
-            return self._spark.sql(sqlQuery=self.sql_query_fail_dataset)
+            return single_query(self._spark, self.sql_query_fail_dataset)
+        except NotAQuery as exc:
+            self._raise_data_quality_error(
+                self._logger,
+                DataQualityErrors.CUSTOM_CHECK_NOT_A_QUERY,
+                cause=exc,
+                parameter="sql_query_fail_dataset",
+                starts_with=exc.starts_with,
+                check_group_identifier=self.check_obj.check_group_identifier,
+            )
         except Exception as exc:
             self._raise_data_quality_error(
                 self._logger,

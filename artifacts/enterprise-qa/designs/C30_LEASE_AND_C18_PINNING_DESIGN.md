@@ -454,5 +454,5 @@ All under Scratch unless noted; outputs are next to the scripts.
 1. **Release after POST_LOAD, or right after the loads?** Recommended: after POST_LOAD (matches your order; avoids spurious custom_check failures). Cost: targets stay locked during POST_LOAD.
 2. **Default `wait_seconds`: 0 (refuse at once) or a bounded wait?** Recommended: 0, so a scheduler sees HF-LOAD-023 at once and retries on its own schedule; feeds can override.
 3. **Allow an opt-in read-only "UNCHANGED" pre-check before acquiring, to save 2 commits on idle schedules?** Recommended: not in this change; it deviates from acquire -> pin and can be added later as opt-in.
-4. **Lease enabled by default?** Recommended: yes (`enabled=true`), with `enabled=false` as a documented opt-out that restores round-1 behaviour exactly.
+4. **Lease enabled by default?** Recommended: yes (`enabled=true`), with `enabled=false` as a documented opt-out. Correction (2026-12-24): the opt-out removes the lease only (no lease commits, no fencing); the run snapshot (C18) and the later fixes stay in force, so it does not restore round-1 behaviour exactly.
 5. **Verification on cloud storage / Unity Catalog before merge to `main`?** Recommended: yes, one pass on whatever cloud workspace you have; until then the docs state these are untested.

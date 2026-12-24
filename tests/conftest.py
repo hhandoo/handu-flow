@@ -253,6 +253,12 @@ def spark(
             "derby.system.home",
             str(root),
         )
+        # Spark exits the JVM when none of 17 UI ports is free, so more than 17 sessions
+        # at once (pytest -n 16 and another run) killed test workers.
+        .config("spark.ui.enabled", "false")
+        # Only the number of tasks that list files (default 10000): each VACUUM of a tiny
+        # table took about 8 seconds.
+        .config("spark.sql.sources.parallelPartitionDiscovery.parallelism", "2")
     )
     spark = configure_spark_with_delta_pip(builder).getOrCreate()
     yield spark

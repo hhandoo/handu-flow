@@ -10,6 +10,7 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import ArrayType, DataType, MapType, StructType, VariantType
 
 from ...platform.exceptions import DataFlowError, LoadErrors
+from ..lease import is_rewrite_commit
 from .base import MODE_INCREMENTAL, MODE_SNAPSHOT_COMPARISON, SOURCE_VERSION_COLUMN, col, row_hash
 from .incremental import (
     CHANGE_TYPE,
@@ -99,11 +100,53 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         )
         return appended
 
+    def _rewrite_commits(self) -> list[int]:
+        """Commits of the range in which handu-flow only changed the source's partitioning."""
+
+        return [int(r["version"]) for r in self._history if is_rewrite_commit(r["userMetadata"])]
+
+    def _check_segments(self, boundaries: list[int]) -> None:
+        """CHANGE_FEED_UNAVAILABLE at an unmarked commit that changed only the source's layout.
+
+        Delta refuses to read a change feed across a new partitioning, and the feed
+        shows that commit as an insert of every row. handu-flow's own commits are known
+        to change no row (``_rewrite_commits``); for any other commit that kept the
+        columns the rows cannot be told from new ones, so nothing is appended.
+        """
+
+        source = self.load_manifest.source_address.table_identifier
+        own = self._rewrite_commits()
+
+        def columns(version: int) -> list[tuple[str, str]]:
+            reader = self.spark_session.read.format("delta").option("versionAsOf", version)
+            fields = reader.table(source).schema.fields
+            return [(field.name, field.dataType.simpleString()) for field in fields]
+
+        for version in boundaries:
+            if version not in own and columns(version - 1) == columns(version):
+                raise DataFlowError(
+                    LoadErrors.CHANGE_FEED_UNAVAILABLE,
+                    feed=self.feed_id,
+                    source=source,
+                    versions=str(version),
+                    reason="this commit kept the source's columns but changed its layout "
+                    "(such as the partitioning), so its change feed can show every row as new",
+                )
+
     def _change_feed_change_set(
         self, changes: DataFrame, probe: list[Any], context: LoadContext
     ) -> ChangeSet:
         """The inserted rows of the change feed, each with its commit version."""
 
+        rewrites = self._rewrite_commits()
+        if rewrites:
+            self.configuration_context.logging.logger.info(
+                "Feed %s: source commits %s only changed the partitioning; their rows are not new.",
+                self.feed_id,
+                rewrites,
+            )
+            changes = changes.where(~F.col(COMMIT_VERSION).isin(rewrites))
+            probe = [row for row in probe if int(row[COMMIT_VERSION]) not in rewrites]
         rows_read = sum(int(row["rows"]) for row in probe)
         not_append_only = sorted(
             {int(row[COMMIT_VERSION]) for row in probe if row[CHANGE_TYPE] != INSERT}

@@ -22,11 +22,10 @@ SECURITY_MD = Path(__file__).resolve().parents[3] / "SECURITY.md"
 
 CAPABILITIES = {
     # test_qa_security_custom_sql.py
-    "non-query statements (DDL/DML) in custom SQL run and can change or drop tables": [
-        r"\bDDL\b",
-        r"\bDML\b",
-        r"non-query",
-        r"any statement",
+    # Statements were once run (C16, fixed); a query can still read every table.
+    "custom SQL must be one read-only query, which can read any table the session can": [
+        r"exactly one read-only query[\s\S]*is refused before anything runs"
+        r"[\s\S]*read any table the session can reach",
     ],
     # test_qa_security_paths.py (C61)
     "sql_file can read any file the driver can read; contents can reach the logs": [

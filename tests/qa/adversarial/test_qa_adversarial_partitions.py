@@ -4,7 +4,7 @@ CONFIGURATION.md "feed_specs": "partition_columns: Optional list; the target is 
 by these columns." docs/load-types.md: FULL_LOAD "An exact copy of the source";
 INCREMENTAL_CDC "After every load, the target's business columns hold exactly the source
 snapshot at V"; step 8 "Apply partition_columns". Partitioning is a physical layout, so it
-must not change any value: '' must stay '' (not NULL), path-hostile text must survive, and
+must not change any value: '' is refused (Delta would store NULL), path-hostile text must survive, and
 TIMESTAMP partition values must keep their instants when the session time zone changes.
 """
 
@@ -23,6 +23,8 @@ from hf_qa_adversarial_oracle import (
     utc,
 )
 from hf_qa_helpers import World, latest_version
+
+from handuflow.platform.exceptions import DataFlowError
 
 SetConf = Callable[[str, str | None], None]
 PART_SCHEMA = "id BIGINT, region STRING, amount INT"
@@ -66,24 +68,125 @@ def test_partition_values_with_hostile_text_survive(world: World, load_type: str
     assert_documented_hashes(source, schema_of(spark, world.src(), v), target, ["id"], columns)
 
 
-@pytest.mark.parametrize("load_type", ["FULL_LOAD", "INCREMENTAL_CDC"])
-def test_empty_string_partition_value_is_not_turned_into_null(world: World, load_type: str) -> None:
-    """Invariant (module docstring): partitioning must not change values. A STRING
-    partition value '' must read back as '' (not NULL) and keep the hash the load stored
-    for it; otherwise the target differs from the source and, for INCREMENTAL_CDC, an
-    upsert of the same '' row has the same hash, so the wrong NULL is never repaired.
+LOAD_TYPES = ["FULL_LOAD", "APPEND_LOAD", "INCREMENTAL_CDC", "SCD_TYPE_2"]
+
+
+def _refused(world: World, load_type: str, **specs: object) -> None:
+    with pytest.raises(DataFlowError) as caught:
+        world.load(load_type, **specs)
+    assert caught.value.code == "HF-LOAD-030", caught.value
+    assert caught.value.context["columns"] == ["region"]
+
+
+@pytest.mark.parametrize("load_type", LOAD_TYPES)
+def test_empty_string_partition_value_is_refused_not_turned_into_null(
+    world: World, load_type: str
+) -> None:
+    """Regression for QA NEW-adversarial-7 (fixed; owner decision 2026-12-24). Delta stores
+    '' as the null partition, so docs/load-types.md step 8 refuses the row: on the first
+    load no target is created, later the target keeps its version and rows. Once the
+    source maps the value, the load succeeds and equals the source.
     """
 
     spark = world.spark
-    world.create_source(PART_SCHEMA, [(1, "", 10), (2, None, 20), (3, "x", 30)])
-    v = latest_version(spark, world.src())
+    world.create_source(PART_SCHEMA, [(2, None, 20), (3, "x", 30)])
     assert world.load(load_type, partition_columns=["region"]).success
-    source = read_rows(spark, world.src(), v)
-    target = read_rows(spark, world.tgt())
-    assert {r["id"]: r["region"] for r in target} == {1: "", 2: None, 3: "x"}
-    assert_documented_hashes(
-        source, schema_of(spark, world.src(), v), target, ["id"], ["id", "region", "amount"]
+    before = latest_version(spark, world.tgt())
+    world.insert(PART_SCHEMA, [(1, "", 10)])
+    # Upper case: Spark resolves the partition column case-insensitively.
+    _refused(world, load_type, partition_columns=["REGION"])
+    assert latest_version(spark, world.tgt()) == before
+    assert {r["id"]: r["region"] for r in read_rows(spark, world.tgt())} == {2: None, 3: "x"}
+
+    spark.sql(f"UPDATE {world.src()} SET region = 'none' WHERE region = ''")
+    if load_type == "APPEND_LOAD":
+        # The change feed still holds the '' insert; "Empty partition values" has the way out.
+        _refused(world, load_type, partition_columns=["region"])
+        spark.sql(
+            f"ALTER TABLE {world.tgt()} SET TBLPROPERTIES "
+            "('handuflow.nextLoadMode' = 'SNAPSHOT_COMPARISON')"
+        )
+    assert world.load(load_type, partition_columns=["region"]).success
+    current = "__x_is_current" if load_type == "SCD_TYPE_2" else None
+    target = read_rows(spark, world.tgt(), where=current)
+    assert {r["id"]: r["region"] for r in target} == {1: "none", 2: None, 3: "x"}
+
+
+@pytest.mark.parametrize("load_type", LOAD_TYPES)
+def test_empty_string_partition_value_on_a_first_load_creates_no_target(
+    world: World, load_type: str
+) -> None:
+    world.create_source(PART_SCHEMA, [(1, "", 10), (3, "x", 30)])
+    _refused(world, load_type, partition_columns=["region"])
+    assert not world.spark.catalog.tableExists(world.tgt())
+    # Without partitioning '' is an ordinary value.
+    assert world.load(load_type).success
+    assert {r["id"]: r["region"] for r in read_rows(world.spark, world.tgt())} == {1: "", 3: "x"}
+
+
+@pytest.mark.parametrize(
+    ("kind", "value"),
+    [
+        ("STRING", "'__HIVE_DEFAULT_PARTITION__'"),
+        ("BINARY", "X''"),
+        ("BINARY", "CAST('__HIVE_DEFAULT_PARTITION__' AS BINARY)"),
+    ],
+    ids=["null_directory_name", "empty_binary", "null_directory_name_binary"],
+)
+def test_other_values_delta_stores_as_null_are_refused(world: World, kind: str, value: str) -> None:
+    """Delta reads each of these partition values back as NULL, like ''."""
+
+    world.create_source(f"id BIGINT, region {kind}, amount INT", [])
+    world.spark.sql(f"INSERT INTO {world.src()} VALUES (1, {value}, 10), (2, NULL, 20)")
+    _refused(world, "INCREMENTAL_CDC", partition_columns=["region"])
+    assert not world.spark.catalog.tableExists(world.tgt())
+    assert world.load("INCREMENTAL_CDC").success
+    world.insert(f"id BIGINT, region {kind}, amount INT", [(3, None, 30)])
+    with pytest.raises(DataFlowError) as caught:
+        world.load("INCREMENTAL_CDC", partition_columns=["region"])
+    assert caught.value.code == "HF-LOAD-027", caught.value
+    kept = world.spark.sql(f"SELECT id FROM {world.tgt()} WHERE region <=> {value}").collect()
+    assert [r["id"] for r in kept] == [1]
+
+
+def test_empty_string_is_refused_in_the_targets_own_partition_column(world: World) -> None:
+    """partition_columns was removed from the feed, but the target is still partitioned
+    when the MERGE runs (step 8 changes the partitioning afterwards)."""
+
+    world.create_source(PART_SCHEMA, [(3, "x", 30)])
+    assert world.load("INCREMENTAL_CDC", partition_columns=["region"]).success
+    world.insert(PART_SCHEMA, [(1, "", 10)])
+    _refused(world, "INCREMENTAL_CDC")
+
+
+def test_a_target_repartitioned_by_hand_accepts_the_empty_string(world: World) -> None:
+    """docs/load-types.md "Empty partition values", the second case."""
+    world.create_source(PART_SCHEMA, [(3, "x", 30)])
+    assert world.load("INCREMENTAL_CDC", partition_columns=["region"]).success
+    world.insert(PART_SCHEMA, [(1, "", 10)])
+    _refused(world, "INCREMENTAL_CDC")
+    (
+        world.spark.table(world.tgt())
+        .write.format("delta")
+        .mode("overwrite")
+        .option("overwriteSchema", "true")
+        .saveAsTable(world.tgt())
     )
+    assert world.load("INCREMENTAL_CDC").success
+    assert {r["id"]: r["region"] for r in read_rows(world.spark, world.tgt())} == {1: "", 3: "x"}
+
+
+def test_partitioning_an_existing_target_that_holds_an_empty_string_is_refused(
+    world: World,
+) -> None:
+    world.create_source(PART_SCHEMA, [(1, "", 10), (3, "x", 30)])
+    assert world.load("INCREMENTAL_CDC").success
+    world.insert(PART_SCHEMA, [(4, "y", 40)])
+    with pytest.raises(DataFlowError) as caught:
+        world.load("INCREMENTAL_CDC", partition_columns=["region"])
+    assert caught.value.code == "HF-LOAD-027", caught.value
+    rows = {r["id"]: r["region"] for r in read_rows(world.spark, world.tgt())}
+    assert rows == {1: "", 3: "x", 4: "y"}
 
 
 TS_PART_SCHEMA = "id BIGINT, ts TIMESTAMP, d DATE, note STRING"

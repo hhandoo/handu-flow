@@ -128,6 +128,37 @@ def test_ansi_on_enforce_schema_bad_value_in_incremental_load_is_a_schema_mismat
     assert_exact_rows(before, read_rows(world.spark, world.tgt()), list(before[0].keys()))
 
 
+@pytest.mark.parametrize("load_type", ["INCREMENTAL_CDC", "SCD_TYPE_2"])
+def test_a_corrected_bad_value_loads_again_after_next_load_mode_snapshot_comparison(
+    world: World, load_type: str
+) -> None:
+    """docs/load-types.md "Schema changes in the source", enforce_schema: the change feed
+    keeps the bad value after the source was corrected, so the load keeps failing with
+    HF-LOAD-005 until handuflow.nextLoadMode asks for a snapshot comparison, which then
+    makes the current rows equal the source again.
+    """
+
+    enforce = _schema(("id", "long"), ("code", "integer"))
+    world.create_source("id BIGINT, code STRING", [(1, "1")])
+    assert world.load(load_type, enforce_schema=enforce).success
+    world.insert("id BIGINT, code STRING", [(2, "x")])
+    world.sql(f"UPDATE {world.src()} SET code = '2' WHERE id = 2")
+    with pytest.raises(HanduflowError) as caught:
+        world.load(load_type, enforce_schema=enforce)
+    assert caught.value.code == ENFORCE_SCHEMA_MISMATCH, caught.value
+
+    world.sql(
+        f"ALTER TABLE {world.tgt()} SET TBLPROPERTIES "
+        "('handuflow.nextLoadMode' = 'SNAPSHOT_COMPARISON')"
+    )
+    assert world.load(load_type, enforce_schema=enforce).success
+
+    current = world.spark.table(world.tgt())
+    if load_type == "SCD_TYPE_2":
+        current = current.where(IS_CURRENT)
+    assert sorted(tuple(r) for r in current.select("id", "code").collect()) == [(1, 1), (2, 2)]
+
+
 EXACT_SCHEMA = (
     "id BIGINT, txt STRING, small INT, f FLOAT, dec DECIMAL(38,18), ntz TIMESTAMP_NTZ, "
     "bin BINARY, d DOUBLE, extra STRING"

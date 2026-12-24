@@ -108,6 +108,16 @@ class DataQualityErrors:
         recoverable=True,
     )
 
+    CUSTOM_CHECK_NOT_A_QUERY = ErrorDefinition(
+        code="HF-DATA-QUALITY-018",
+        message=(
+            "A custom_check holds a statement, not a read-only query: sql_query_full_dataset "
+            "and sql_query_fail_dataset must each hold exactly one query (SELECT, WITH, "
+            "VALUES, TABLE or FROM ... SELECT). Statements such as INSERT, DELETE, DROP, "
+            "CREATE or SET are refused before anything runs."
+        ),
+    )
+
     UNKNOWN = ErrorDefinition(
         code="HF-DATA-QUALITY-999",
         message="An unexpected error occurred while executing data quality checks.",

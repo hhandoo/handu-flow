@@ -27,7 +27,7 @@ error as `__cause__`. Loads committed before a post-load check are not undone.
 ```python
 @dataclass(frozen=True)
 class RunResult:
-    run_id: str | None      # UUID4 of the run; None if configuration failed first
+    run_id: str | None      # UUID4 of the run
     success: bool
     stage: RunStage         # where the run stopped
     reason: str | None = None

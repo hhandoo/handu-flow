@@ -243,3 +243,15 @@ class LoadErrors:
         ),
         recoverable=True,
     )
+
+    PARTITION_VALUE_EMPTY = ErrorDefinition(
+        code="HF-LOAD-030",
+        message=(
+            "A row to load has an empty value (or the text __HIVE_DEFAULT_PARTITION__) in a "
+            "partition column of the target. Delta stores it as NULL, so the target would "
+            "not equal the source. Nothing was written to the target. Map it to another "
+            "value in the source. An APPEND_LOAD, or a target already partitioned on that "
+            'column, needs one more step: see "Empty partition values" in '
+            "docs/load-types.md."
+        ),
+    )

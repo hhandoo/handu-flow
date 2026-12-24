@@ -21,10 +21,8 @@ staging is loaded into the target.
 from __future__ import annotations
 
 import json
-import threading
 from abc import abstractmethod
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import reduce
@@ -38,11 +36,11 @@ from pyspark.sql.types import StructType
 
 from ...platform.exceptions import DataFlowError, HanduflowError, LoadErrors
 from ..dataclass.load_result import LoadResult
-from ..lease import FencedWrite
+from ..lease import FencedWrite, skips_files
 from ..run_snapshot import ProgressAhead, classify_progress_ahead, superseded_error
 from .base import (
+    CHANGE_COLUMN,
     CHANGE_FEED_COLUMNS,
-    INGESTION_DATE_COLUMN,
     LOAD_TYPE_PROPERTY,
     METADATA_COLUMNS,
     MODE_INCREMENTAL,
@@ -50,18 +48,19 @@ from .base import (
     MODE_SNAPSHOT_COMPARISON,
     MODE_UNCHANGED,
     ROW_HASH_COLUMN,
-    RUN_ID_COLUMN,
     SOURCE_TABLE_ID_PROPERTY,
     SOURCE_VERSION_COLUMN,
     SOURCE_VERSION_PROPERTY,
+    UPSERT,
     LoadStrategy,
     TableState,
+    TargetMoved,
     col,
     load_timestamp,
     quote,
     row_hash,
 )
-from .fencing import CreateRaced, check_pin_table_id, pin_version, snapshot_pin
+from .fencing import CreateRaced, check_pin_table_id, creating, pin_version, snapshot_pin
 
 # Change feed columns used while building the change set.
 CHANGE_TYPE = "_change_type"
@@ -71,10 +70,7 @@ UPDATE_PREIMAGE = "update_preimage"
 UPDATE_POSTIMAGE = "update_postimage"
 DELETE = "delete"
 
-# Staging column of INCREMENTAL_CDC and SCD_TYPE_2: "upsert" or "delete".
-# It is never written to the target.
-CHANGE_COLUMN = "__x_change"
-UPSERT = "upsert"
+# CHANGE_COLUMN of a staged row that removes its key (else UPSERT).
 DELETE_CHANGE = "delete"
 
 # Working columns; never staged. Names starting with __x_ are reserved (RESERVED_COLUMN),
@@ -129,11 +125,6 @@ _SCHEMA_INCOMPATIBLE_MARKERS = (
     "DELTA_CHANGE_DATA_FEED_INCOMPATIBLE_SCHEMA_CHANGE",
 )
 
-# Session settings under which Spark silently skips missing or corrupt files. A change
-# feed or snapshot read with them on would silently lose change data, so the reads
-# that decide what a load writes are made with them off (see _strict_file_reads).
-_FILE_SKIP_SETTINGS = ("spark.sql.files.ignoreMissingFiles", "spark.sql.files.ignoreCorruptFiles")
-
 # Delta setting that lets a change feed read take its schema from versionAsOf. It only
 # affects change feed reads that pass a time travel option, which only
 # _change_feed_segment does, so setting it briefly never changes another read.
@@ -141,20 +132,8 @@ _CDF_TIME_TRAVEL_SCHEMA_SETTING = (
     "spark.databricks.delta.changeDataFeed.allowTimeTravelOptionsForSchema"
 )
 
-# Serializes the brief session-setting changes of all loads in this process, so that
-# overlapping loads (load_dispatcher runs feeds in threads) never restore each other's
-# settings out of order. Re-entrant: a strict read may contain a time-travel read.
-_SESSION_SETTINGS_LOCK = threading.RLock()
-
-# Message of the check that the staging rows a load reads are its own.
-_FOREIGN_STAGING = "HF-LOAD-022: the staging table holds the change set of another run"
-
 # How often a load is planned again when another run loaded the target meanwhile.
 _MAX_ATTEMPTS = 3
-
-
-class _TargetMoved(Exception):
-    """Another run loaded the target (or replaced the staging table) during this load."""
 
 
 @dataclass(slots=True)
@@ -241,13 +220,15 @@ class IncrementalLoadStrategy(LoadStrategy):
 
         started_at = datetime.now()
         logger = self.configuration_context.logging.logger
+        cause: TargetMoved | None = None
         for _attempt in range(_MAX_ATTEMPTS):
             try:
                 try:
                     return self._execute_once(started_at)
                 except CreateRaced as raced:
-                    raise _TargetMoved(str(raced)) from raced
-            except _TargetMoved as moved:
+                    raise TargetMoved(str(raced)) from raced
+            except TargetMoved as moved:
+                cause = moved
                 self._release_cached()
                 logger.warning(
                     "Feed %s: %s while this run was loading %s; nothing was recorded, the "
@@ -258,10 +239,11 @@ class IncrementalLoadStrategy(LoadStrategy):
                 )
         raise DataFlowError(
             LoadErrors.CONCURRENT_LOAD,
+            cause=cause,
             feed=self.feed_id,
             target=self.load_manifest.target_address.table_identifier,
             attempts=_MAX_ATTEMPTS,
-        )
+        ) from cause
 
     def _execute_once(self, started_at: datetime) -> LoadResult:
         try:
@@ -285,11 +267,12 @@ class IncrementalLoadStrategy(LoadStrategy):
             frame.unpersist()
 
     def _run_sequence(self, started_at: datetime) -> LoadResult:
-        load_time = load_timestamp()
         self._cached_frames = []
         self._history = []
         logger = self.configuration_context.logging.logger
-        self.staging_table_id = None
+        self.staged_commit = None
+        # Asked before _strict_file_reads switches the settings off.
+        self._session_skips_files = skips_files(self.spark_session)
         source = self.load_manifest.source_address
         target = self.load_manifest.target_address
 
@@ -297,6 +280,9 @@ class IncrementalLoadStrategy(LoadStrategy):
         self._check_vacuum_retention()
         self._fence.start_attempt()
         self._fence.ensure_held()
+        # After ensure_held, which may wait for another run: that run's validity times
+        # must not be later than this load's.
+        load_time = load_timestamp()
 
         # 1. Pin the source version.
         pinned = self._pin_source()
@@ -358,7 +344,8 @@ class IncrementalLoadStrategy(LoadStrategy):
         )
 
         if target_state is None:
-            change_set = self._initial_change_set(snapshot, context)
+            with self._strict_file_reads():
+                change_set = self._initial_change_set(snapshot, context)
         else:
             start = self._start_version(context)
             if start is None:
@@ -374,11 +361,16 @@ class IncrementalLoadStrategy(LoadStrategy):
                     target_version=self._read_delta_version(target),
                 )
             context.start_version = start
-            change_set = self._incremental_change_set(snapshot, start, context)
+            with self._strict_file_reads():
+                change_set = self._incremental_change_set(snapshot, start, context)
 
         # 5. Write the staging table. Only this run's rows are read back from it.
-        staged = self._owned_staging(self._write_staging(change_set.frame), context)
+        staged = self._owned_staging(self._write_staging(change_set.frame), context.load_time)
         self._release_cached()
+        partitions = list(self.load_manifest.feed_specs.partition_columns)
+        if target_state is not None:
+            partitions += target_state.partition_columns
+        self._check_partition_values(staged, partitions)
 
         # 6. Load the target from staging, in one commit.
         self._target_prep()
@@ -386,6 +378,7 @@ class IncrementalLoadStrategy(LoadStrategy):
             counts = self._from_staging(lambda: self._create_target(staged, context, pinned))
         else:
             self._check_target_unchanged(target_state)
+            self._check_before_target_write(context)
             self._enable_required_features(staged.schema)
             counts = self._from_staging(lambda: self._load_target(staged, context))
             self._check_staging_unchanged()
@@ -435,6 +428,11 @@ class IncrementalLoadStrategy(LoadStrategy):
     def _load_target(self, staged: DataFrame, context: LoadContext) -> TargetCounts:
         """Load staging into the existing target in one Delta commit."""
 
+    def _check_before_target_write(self, context: LoadContext) -> None:
+        """Checks of an incremental load that must pass before any commit to the target."""
+
+        return None
+
     def _start_version(self, context: LoadContext) -> int | None:
         """The version after which changes are read; None when there is nothing to load."""
 
@@ -459,11 +457,11 @@ class IncrementalLoadStrategy(LoadStrategy):
 
         current = self._describe_table(self.load_manifest.target_address)
         if current is None:
-            raise _TargetMoved("the target was dropped")
+            raise TargetMoved("the target was dropped")
         if current.table_id != planned.table_id:
-            raise _TargetMoved("the target was recreated")
+            raise TargetMoved("the target was recreated")
         if current.source_version != planned.source_version:
-            raise _TargetMoved(
+            raise TargetMoved(
                 f"another run recorded {SOURCE_VERSION_PROPERTY} = {current.source_version} "
                 f"(this run planned from {planned.source_version})"
             )
@@ -479,7 +477,7 @@ class IncrementalLoadStrategy(LoadStrategy):
 
         current = self._describe_table(self.load_manifest.target_address)
         if current is None or current.table_id != planned.table_id:
-            raise _TargetMoved("the target was dropped or recreated")
+            raise TargetMoved("the target was dropped or recreated")
         if current.source_version == planned.source_version:
             return
         recorded = current.source_version
@@ -488,26 +486,9 @@ class IncrementalLoadStrategy(LoadStrategy):
             self._set_table_property(
                 self.load_manifest.target_address, SOURCE_VERSION_PROPERTY, str(lowered)
             )
-        raise _TargetMoved(
+        raise TargetMoved(
             f"another run recorded {SOURCE_VERSION_PROPERTY} = {recorded} while this run "
             f"wrote the target ({SOURCE_VERSION_PROPERTY} is now {lowered})"
-        )
-
-    def _owned_staging(self, staged: DataFrame, context: LoadContext) -> DataFrame:
-        """The staged rows, failing the reading job if any row belongs to another run.
-
-        The staging table has one fixed name per target, so an overlapping run can
-        drop and rewrite it between this run's staging write and its target load.
-        Every staged row carries this run's __x_run_id and load time; the filter makes
-        the target commit fail (nothing is committed) instead of loading the other
-        run's change set.
-        """
-
-        owned = (F.col(RUN_ID_COLUMN) == F.lit(self.configuration_context.run_id)) & (
-            F.col(INGESTION_DATE_COLUMN) == F.lit(context.load_time).cast("timestamp")
-        )
-        return staged.where(
-            F.when(owned, F.lit(True)).otherwise(F.raise_error(F.lit(_FOREIGN_STAGING)))
         )
 
     def _from_staging(self, load: Callable[[], TargetCounts]) -> TargetCounts:
@@ -518,23 +499,9 @@ class IncrementalLoadStrategy(LoadStrategy):
         except HanduflowError:
             raise
         except Exception as error:
-            if _FOREIGN_STAGING in _error_text(error):
-                raise _TargetMoved("another run rewrote the staging table") from error
+            if self._staging_replaced(error):
+                raise TargetMoved("another run rewrote the staging table") from error
             raise
-
-    def _check_staging_unchanged(self) -> None:
-        """Plan again when the staging table was replaced before the target load read it.
-
-        A replacement with rows is caught by ``_owned_staging``; this catches one
-        without rows (or a staging table dropped and recreated in between). Progress
-        is not recorded, so the next attempt applies the range again, which every
-        load type does safely (see "Re-runs" in docs/load-types.md).
-        """
-
-        if self.staging_table_id is None:
-            return
-        if self._table_id(self.staging_identifier) != self.staging_table_id:
-            raise _TargetMoved("another run replaced the staging table")
 
     # ------------------------------------------------- requested load mode
 
@@ -816,50 +783,6 @@ class IncrementalLoadStrategy(LoadStrategy):
             **context,
         )
 
-    @contextmanager
-    def _session_settings(self, settings: dict[str, str]) -> Iterator[None]:
-        """Change session settings for the block, then put the previous values back.
-
-        Changes of all loads in the process are serialized (_SESSION_SETTINGS_LOCK).
-        """
-
-        conf = self.spark_session.conf
-        with _SESSION_SETTINGS_LOCK:
-            previous = {key: conf.get(key, None) for key in settings}
-            for key, value in settings.items():
-                conf.set(key, value)
-            try:
-                yield
-            finally:
-                for key, earlier in previous.items():
-                    if earlier is None:
-                        conf.unset(key)
-                    else:
-                        conf.set(key, earlier)
-
-    def _skips_files(self) -> bool:
-        """Whether the session silently skips missing or corrupt files."""
-
-        conf = self.spark_session.conf
-        return any(
-            str(conf.get(key, "false")).strip().lower() == "true" for key in _FILE_SKIP_SETTINGS
-        )
-
-    @contextmanager
-    def _strict_file_reads(self) -> Iterator[None]:
-        """Run the block with spark.sql.files.ignoreMissingFiles / ignoreCorruptFiles off.
-
-        Nothing changes when both are already off (the default). Otherwise they are
-        switched off for the whole session while the block runs: a read that must not
-        silently lose rows (the change feed, an older snapshot) fails instead.
-        """
-
-        if not self._skips_files():
-            yield
-            return
-        with self._session_settings(dict.fromkeys(_FILE_SKIP_SETTINGS, "false")):
-            yield
-
     def _read_change_feed(self, start: int, end: int) -> DataFrame:
         """The change feed for versions start..end: business columns, change type, version."""
 
@@ -874,7 +797,7 @@ class IncrementalLoadStrategy(LoadStrategy):
         return self._business(frame, keep=(CHANGE_TYPE, COMMIT_VERSION))
 
     def _range_history(self, start: int, end: int) -> list[Row]:
-        """The source's history rows (version, operation, parameters) for versions start..end.
+        """The source's history rows for versions start..end.
 
         Only the commits from ``start`` to the source's latest version are read
         (``DeltaTable.history(n)`` returns the latest n commits), so the work does not
@@ -889,7 +812,9 @@ class IncrementalLoadStrategy(LoadStrategy):
             latest = max(self._read_delta_version(source), end)
             limit = latest - start + 1
             rows = (
-                table.history(limit).select("version", "operation", "operationParameters").collect()
+                table.history(limit)
+                .select("version", "operation", "operationParameters", "userMetadata")
+                .collect()
             )
             oldest = min((int(row["version"]) for row in rows), default=start)
             if len(rows) < limit or oldest <= start:
@@ -935,7 +860,7 @@ class IncrementalLoadStrategy(LoadStrategy):
         data that is gone is never silently skipped.
         """
 
-        pin = self._skips_files()
+        pin = self._session_skips_files
         with self._strict_file_reads():
             try:
                 changes = self._pin_rows(self._read_change_feed(start, end), pin)
@@ -998,6 +923,7 @@ class IncrementalLoadStrategy(LoadStrategy):
         """
 
         segments = self._change_feed_segments(start, end, error)
+        self._check_segments([first for first, _last, _frame in segments[1:]])
         target_schema = self._source_schema_at_v()
         renames = self._renames()
         aligned = [
@@ -1015,6 +941,9 @@ class IncrementalLoadStrategy(LoadStrategy):
         )
         union = reduce(lambda left, right: left.unionByName(right), aligned)
         return self._business(union, keep=(CHANGE_TYPE, COMMIT_VERSION))
+
+    def _check_segments(self, boundaries: list[int]) -> None:
+        """Refuse commits the change feed was split at. Keyed loads converge on any of them."""
 
     def _change_feed_segments(
         self, start: int, end: int, error: Exception
@@ -1470,13 +1399,15 @@ class IncrementalLoadStrategy(LoadStrategy):
             writer.create()
 
         if self._fence.lease is None:
-            create(staged, {})
+            self._check_staging_unchanged()
+            with creating(target):
+                create(staged, {})
         else:
             # The creating commit is the acquire (C30): the frame is read in the
             # write's own session, whose conf carries the acquire record; the
             # txn id goes in the writer options (create() ignores the session's).
             def fenced(write: FencedWrite) -> None:
-                frame = self._owned_staging(write.session().table(self.staging_identifier), context)
+                frame = self._owned_staging(self._read_staging(write.session()), context.load_time)
                 create(
                     frame,
                     {key: value for key, value in write.options.items() if key != "userMetadata"},

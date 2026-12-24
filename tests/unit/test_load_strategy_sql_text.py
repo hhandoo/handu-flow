@@ -7,16 +7,16 @@ and a custom selection that starts like a statement is recognised before it runs
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
-from handuflow.data_flow_manager.load_strategy.base import (
+from handuflow.data_flow_manager.load_strategy.base import _interval_hours, _sql_literal, quote
+from handuflow.data_flow_manager.single_query import (
     _first_word,
-    _interval_hours,
-    _sql_literal,
     _starts_like_a_statement,
     _strip_comments_after_statement_end,
     _strip_statement_end,
-    quote,
 )
 
 
@@ -111,3 +111,14 @@ def test_interval_hours_is_none_for_unreadable_durations(text: str) -> None:
 )
 def test_comments_after_the_statement_end_are_removed(text: str, expected: str | None) -> None:
     assert _strip_comments_after_statement_end(text) == expected
+
+
+@pytest.mark.parametrize(
+    "tail", [" " * 5000 + "DROP TABLE b", "/*a*/" * 2000 + "x", "--a\n" * 2000 + "x"]
+)
+def test_text_after_a_semicolon_is_checked_in_linear_time(tail: str) -> None:
+    """The check once took twice as long for every blank after the ';' (hours at 40)."""
+
+    started = time.perf_counter()
+    assert _strip_comments_after_statement_end("SELECT 1;" + tail) is None
+    assert time.perf_counter() - started < 2

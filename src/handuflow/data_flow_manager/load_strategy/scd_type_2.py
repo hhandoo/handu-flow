@@ -47,6 +47,9 @@ class SCDType2Strategy(IncrementalLoadStrategy):
             *[value.alias(name) for name, value in self._new_version_columns(context).items()],
         )
 
+    def _check_before_target_write(self, context: LoadContext) -> None:
+        self._check_load_time_after_target(context)
+
     def _check_load_time_after_target(self, context: LoadContext) -> None:
         """LOAD_TIME_NOT_AFTER_TARGET unless the load time is later than every validity time.
 
@@ -107,10 +110,9 @@ class SCDType2Strategy(IncrementalLoadStrategy):
 
         target = self.load_manifest.target_address
         key = context.key
-        self._check_load_time_after_target(context)
         load_time = F.lit(context.load_time).cast("timestamp")
         current = (
-            self.spark_session.table(target.table_identifier)
+            staged.sparkSession.table(target.table_identifier)
             .where(F.col(IS_CURRENT_COLUMN))
             .select(*[col(name) for name in key], col(ROW_HASH_COLUMN))
         )
@@ -145,7 +147,7 @@ class SCDType2Strategy(IncrementalLoadStrategy):
             **self._business_assignments(context),
             **self._new_version_columns(context),
         }
-        with self._fence.merging("merge", self.spark_session) as session:
+        with self._fence.merging("merge", staged.sparkSession) as session:
             result = (
                 DeltaTable.forName(session, target.table_identifier)
                 .alias("t")

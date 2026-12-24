@@ -36,7 +36,7 @@ class LoadManager:
         dispatcher = LoadDispatcher(self.config_context)
 
         planner = LoadPlanner()
-        plan = planner.build_plan(self.__generate_manifest_collection())
+        plan = planner.build_plan(self.build_manifests())
         self.__log_execution_tree(plan)
         return dispatcher.dispatch_plan(plan)
 
@@ -46,7 +46,8 @@ class LoadManager:
         for line in str(plan).splitlines():
             logger.info(line)
 
-    def __generate_manifest_collection(self) -> list[LoadManifest]:
+    def build_manifests(self) -> list[LoadManifest]:
+        """Read every configured feed file and return one LoadManifest per feed."""
         list_of_feed_ymls = self.config_context.list_of_feed_ymls
 
         load_manifest_list: list[LoadManifest] = []
@@ -290,7 +291,7 @@ def _lease_wait_seconds(value: Any) -> float | None:
 
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, int | float | str):
+    if isinstance(value, bool) or not isinstance(value, int | float):
         raise ValueError(f"{value!r} is not a number of seconds")
     seconds = float(value)
     if not 0 <= seconds <= 86400:
