@@ -8,7 +8,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
 
-from ....dataclasses.address import normalize_catalog, normalize_namespace
+from ....dataclasses.address import (
+    TableIdentity,
+    normalize_catalog,
+    normalize_namespace,
+    table_identity,
+)
 from ...configurator.dataclasses.context import ConfigurationContext
 from ...exceptions.definition import ErrorDefinition
 from ...exceptions.errors.validation import ValidationErrors
@@ -54,9 +59,6 @@ _CATALOG_CONF_PREFIX = "spark.sql.catalog."
 # The names Spark's session catalog accepts for a schema or table (SessionCatalog
 # validateName: ASCII letters, digits and underscores; INVALID_SCHEMA_OR_RELATION_NAME).
 SESSION_CATALOG_NAME_PATTERN = re.compile(r"[A-Za-z0-9_]+")
-
-# A table as Spark resolves it: (catalog, namespace, name), all lower case.
-TableIdentity = tuple[str, tuple[str, ...], str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,15 +201,13 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
         """
 
         try:
-            catalog = normalize_catalog(section.get("catalog"))
-            parts = [
-                _unquote(part)
-                for part in (
-                    *((catalog,) if catalog is not None else ()),
-                    *normalize_namespace(section.get("namespace")),
-                    str(section.get("name")),
-                )
-            ]
+            return table_identity(
+                section.get("catalog"),
+                section.get("namespace"),
+                str(section.get("name")),
+                current_catalog=catalogs.current,
+                known_catalogs=catalogs.known,
+            )
         except ValueError:
             logger.warning(
                 "%s catalog, namespace or name contains a backtick: %s",
@@ -216,13 +216,6 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
             )
 
             self._raise_validation_error(_IDENTIFIER_ERRORS[section_name])
-
-        name = parts.pop()
-        if catalog is not None:
-            return parts[0], tuple(parts[1:]), name
-        if len(parts) > 1 and parts[0] in catalogs.known:
-            return parts[0], tuple(parts[1:]), name
-        return catalogs.current, tuple(parts), name
 
     def __validate_target_names(
         self,
@@ -366,20 +359,6 @@ def _is_valid(normalize: Callable[[object], object], value: object) -> bool:
     except ValueError:
         return False
     return True
-
-
-def _unquote(part: str) -> str:
-    """Return a name part without surrounding blanks and backticks, in lower case.
-
-    Raises ValueError when a backtick remains, or nothing does.
-    """
-
-    text = part.strip()
-    if len(text) >= 2 and text[0] == "`" and text[-1] == "`":
-        text = text[1:-1]
-    if "`" in text or not text.strip():
-        raise ValueError("a name part must not contain a backtick")
-    return text.lower()
 
 
 def _display(identity: TableIdentity) -> str:

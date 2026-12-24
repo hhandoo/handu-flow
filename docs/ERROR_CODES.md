@@ -17,6 +17,7 @@ Raised as `ConfigurationError`.
 | `HF-CONFIGURATION-003` | `LOGGER_ERROR` | Something went wrong while creating the logger. |
 | `HF-CONFIGURATION-004` | `UNKNOWN_CONFIGURATION_ERROR` | Unknown configuration error. |
 | `HF-CONFIGURATION-005` | `INVALID_LOG_LOCATION` | Invalid log location: log_directory_name must be a relative folder under the project directory and log_file_name a plain file name. |
+| `HF-CONFIGURATION-006` | `INVALID_LOAD_LEASE` | Invalid [LOAD_LEASE] section in config.ini: a key is unknown or a value is not a valid boolean or whole number in its allowed range. |
 
 ## StorageErrors
 
@@ -241,3 +242,6 @@ Raised as `DataFlowError`.
 | `HF-LOAD-020` | `CUSTOM_SELECTION_NOT_SUPPORTED` | feed_specs.custom_selection cannot be enabled for this load type. |
 | `HF-LOAD-021` | `CHANGE_FEED_READ_FAILED` | Reading the source's change data or an older source snapshot failed for a reason other than missing change data (for example a network, storage or cluster error). Nothing was written; the change data may still exist. Run the load again; do not drop the target. |
 | `HF-LOAD-022` | `CONCURRENT_LOAD` | Another run loaded the same target while this run was loading it (the target's handuflow.sourceVersion or this run's staging table changed under it). This run did not record progress. Run the load again, and do not run the same feed twice at the same time. |
+| `HF-LOAD-023` | `TARGET_LEASE_HELD` | Another run holds the lease on the target table, so this run did not load it. Nothing was written. Run the load again once the other run has finished; if that run is known to be gone, the lease expires on its own, or an operator can break it with handuflow.break_target_lease (see the error context). |
+| `HF-LOAD-024` | `TARGET_LEASE_LOST` | This run lost its lease on the target table (it expired, another run took it over, or an operator broke it). No data commit of this run landed after the loss; the target's recorded progress may be lower than its data, and the next run re-applies that range safely. Run the load again. |
+| `HF-LOAD-025` | `TARGET_LEASE_UNSUPPORTED` | The target table cannot hold a handu-flow lease: it sets delta.setTransactionRetentionDuration (Delta would forget the lease), or a lease commit cannot be written to it. Nothing was written. Unset the property or fix the table's permissions, or set [LOAD_LEASE] enabled = false. |
