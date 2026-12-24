@@ -562,15 +562,30 @@ def table_location(spark: SparkSession, table: str) -> Path:
 
 @contextmanager
 def immutable(path: Path) -> Iterator[None]:
-    """``chattr +i`` on a directory: nothing can be created or removed in it, even by root."""
+    """Make a directory refuse new and removed entries for the duration.
 
+    As root, permission bits are not enforced, so ``chattr +i`` is used (nothing can be
+    created or removed in the directory, even by root). As a normal user, ``chattr``
+    needs a capability the user lacks, but permission bits are enforced, so removing
+    the write bits has the same effect on the process under test.
+    """
+
+    import stat
     import subprocess
 
-    subprocess.run(["chattr", "+i", str(path)], check=True)
+    if os.geteuid() == 0:
+        subprocess.run(["chattr", "+i", str(path)], check=True)
+        try:
+            yield
+        finally:
+            subprocess.run(["chattr", "-i", str(path)], check=True)
+        return
+    mode = stat.S_IMODE(path.stat().st_mode)
+    path.chmod(mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
     try:
         yield
     finally:
-        subprocess.run(["chattr", "-i", str(path)], check=True)
+        path.chmod(mode)
 
 
 def enospc() -> OSError:

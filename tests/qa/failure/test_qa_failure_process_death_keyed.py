@@ -6,7 +6,7 @@ range again. Every load type is safe to re-run in that case."
 
 Children (hf_qa_failure_child.py), one JVM at a time, own warehouse and Derby metastore:
 - prepare: initial loads and source changes for INCREMENTAL_CDC and SCD_TYPE_2; then the
-  INCREMENTAL_CDC load with its target's ``_delta_log`` folder immutable (``chattr +i``:
+  INCREMENTAL_CDC load with its target's ``_delta_log`` folder immutable (``chattr +i`` as root, write bits removed otherwise;
   a filesystem permission failure of a warehouse sub-folder, even for root), then the
   same load with ``SparkSession.stop()`` called between steps 5 and 6;
 - kill SCD_TYPE_2: a task of the MERGE SIGKILLs the driver and the JVM;

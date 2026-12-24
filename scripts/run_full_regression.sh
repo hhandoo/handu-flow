@@ -140,27 +140,29 @@ spark.stop()
 # Every pytest process (and xdist worker) gets its own Spark warehouse and metastore
 # under pytest's tmp dir, so parallel workers never share tables.
 if ! skipped functional; then
-    export COVERAGE_FILE="$OUT/functional/.coverage"
+    # pytest-cov erases every .coverage.* file next to its data file when a run starts,
+    # so each suite keeps its data in its own folder.
+    mkdir -p "$OUT/functional/cov_existing" "$OUT/functional/cov_qa"
+    export COVERAGE_FILE="$OUT/functional/cov_existing/.coverage"
     HF_PYTEST_REPORT_FILE="$OUT/functional/existing_report.xlsx" run_step \
         "pytest existing (unit+integration)" "$OUT/functional/existing.txt" \
         python -m pytest tests/unit tests/integration -p no:cacheprovider \
         "${XDIST[@]}" "${COV[@]}" --junitxml="$OUT/functional/existing_junit.xml" \
         --basetemp="$OUT/functional/tmp_existing"
-    [[ ${#COV[@]} -gt 0 ]] && cp "$COVERAGE_FILE" "$OUT/functional/.coverage.existing" 2>/dev/null
+    export COVERAGE_FILE="$OUT/functional/cov_qa/.coverage"
     HF_PYTEST_REPORT_FILE="$OUT/functional/qa_report.xlsx" run_step \
         "pytest QA (tests/qa)" "$OUT/functional/qa.txt" \
         python -m pytest tests/qa -p no:cacheprovider \
         "${XDIST[@]}" "${COV[@]}" --junitxml="$OUT/functional/qa_junit.xml" \
         --basetemp="$OUT/functional/tmp_qa"
     if [[ ${#COV[@]} -gt 0 ]]; then
-        cp "$COVERAGE_FILE" "$OUT/functional/.coverage.qa" 2>/dev/null
-        (cd "$OUT/functional" && COVERAGE_FILE=.coverage.all coverage combine --keep \
-            .coverage.existing .coverage.qa >/dev/null 2>&1)
-        COVERAGE_FILE="$OUT/functional/.coverage.all" coverage report \
-            >"$OUT/functional/coverage_all.txt" 2>&1
-        COVERAGE_FILE="$OUT/functional/.coverage.all" coverage xml \
-            -o "$OUT/functional/coverage_all.xml" >/dev/null 2>&1
-        COVERAGE_FILE="$OUT/functional/.coverage.existing" coverage report \
+        ALL="$OUT/functional/.coverage.all"
+        COVERAGE_FILE="$ALL" coverage combine --keep \
+            "$OUT/functional/cov_existing/.coverage" "$OUT/functional/cov_qa/.coverage" \
+            >"$OUT/functional/coverage_combine.txt" 2>&1
+        COVERAGE_FILE="$ALL" coverage report >"$OUT/functional/coverage_all.txt" 2>&1
+        COVERAGE_FILE="$ALL" coverage xml -o "$OUT/functional/coverage_all.xml" >/dev/null 2>&1
+        COVERAGE_FILE="$OUT/functional/cov_existing/.coverage" coverage report \
             >"$OUT/functional/coverage_existing.txt" 2>&1
     fi
     unset COVERAGE_FILE

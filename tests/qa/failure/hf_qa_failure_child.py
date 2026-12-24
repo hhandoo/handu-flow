@@ -9,7 +9,7 @@ Phases (``python -c "import hf_qa_failure_child as c; c.main()" <phase> <root> [
 - ``prepare``: for each load type in ``tags.json`` create a source, do the initial load and commit the
   changes (``Rig.change``). Then (when INCREMENTAL_CDC is one of them) two in-process
   failures of the INCREMENTAL_CDC load:
-  its target's ``_delta_log`` folder made read-only (``chattr +i``) so the MERGE cannot
+  its target's ``_delta_log`` folder made read-only (``chattr +i`` as root, write bits removed otherwise) so the MERGE cannot
   commit, and ``SparkSession.stop()`` called from inside the load (step 6 starts on a
   stopped session). Writes ``prepare.json``; the process then exits normally.
 - ``kill <load_type>``: run that load with a Spark task of its target write (FULL_LOAD
