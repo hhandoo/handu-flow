@@ -107,6 +107,10 @@ def test_log_is_written_even_when_the_shared_temp_path_is_taken(
     assert any(MARKER in t for t in texts), f"log files: {list(logs.rglob('*'))}"
 
 
+@pytest.mark.skipif(
+    os.geteuid() != 0,
+    reason="needs root: only root can create a directory owned by another user (os.chown)",
+)
 def test_log_content_is_never_written_into_a_temp_dir_owned_by_another_user(
     world: World, tmp_path: Path, fake_tmp: Path, move_spy: list[dict[str, Any]]
 ) -> None:
