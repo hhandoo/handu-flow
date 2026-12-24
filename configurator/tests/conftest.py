@@ -24,9 +24,16 @@ def data_folder(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Mo
 
 @pytest.fixture
 def example(tmp_path: Path) -> Path:
-    """A copy of examples/handuflow_dir (three feeds)."""
+    """A copy of examples/handuflow_dir (three feeds), with LF line ends.
 
-    return Path(shutil.copytree(REPOSITORY / "examples" / "handuflow_dir", tmp_path / "project"))
+    Git on Windows may check the files out with CRLF; tests that need CRLF write it.
+    """
+
+    folder = Path(shutil.copytree(REPOSITORY / "examples" / "handuflow_dir", tmp_path / "project"))
+    for file in folder.rglob("*"):
+        if file.suffix in {".ini", ".yml", ".yaml", ".sql"}:
+            file.write_bytes(file.read_bytes().replace(b"\r\n", b"\n"))
+    return folder
 
 
 def link_folder(link: Path, target: Path) -> None:
