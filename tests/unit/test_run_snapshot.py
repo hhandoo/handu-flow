@@ -271,3 +271,76 @@ def test_new_error_codes() -> None:
     assert LoadErrors.SOURCE_CHANGED_SINCE_CHECKS.recoverable
     assert DataQualityErrors.SOURCE_CHANGED_DURING_CHECK.code == "HF-DATA-QUALITY-017"
     assert DataQualityErrors.SOURCE_CHANGED_DURING_CHECK.recoverable
+
+
+# ------------------------------------------------------------ missing sources
+
+
+def test_not_found_conditions_match_data_quality() -> None:
+    from handuflow.data_flow_manager import run_snapshot
+    from handuflow.data_quality import base
+
+    assert run_snapshot._NOT_FOUND_CONDITIONS == base._TABLE_NOT_FOUND_CONDITIONS
+
+
+@pytest.mark.parametrize(
+    ("identifier", "namespace"),
+    [
+        ("`c`.`db`.`t`", "`c`.`db`"),
+        ("`c`.`a`.`b`.`t`", "`c`.`a`.`b`"),
+        ("`db`.`t`", "`db`"),
+        ("`t`", ""),
+        ("db.t", ""),
+        ("`c`.db.`t`", ""),
+    ],
+)
+def test_namespace_of(identifier: str, namespace: str) -> None:
+    from handuflow.data_flow_manager.run_snapshot import _namespace_of
+
+    assert _namespace_of(identifier) == namespace
+
+
+class _Catalog:
+    def __init__(self, table: object, database: object) -> None:
+        self._table, self._database = table, database
+        self.asked: list[str] = []
+
+    @staticmethod
+    def _answer(answer: object) -> bool:
+        if isinstance(answer, BaseException):
+            raise answer
+        return bool(answer)
+
+    def tableExists(self, name: str) -> bool:  # noqa: N802 - the Spark API name
+        self.asked.append(f"table {name}")
+        return self._answer(self._table)
+
+    def databaseExists(self, name: str) -> bool:  # noqa: N802 - the Spark API name
+        self.asked.append(f"database {name}")
+        return self._answer(self._database)
+
+
+class _Spark:
+    def __init__(self, catalog: _Catalog) -> None:
+        self.catalog = catalog
+
+
+@pytest.mark.parametrize(
+    ("table", "database", "missing"),
+    [
+        (False, True, True),  # the catalog says the table does not exist
+        (True, True, False),  # it exists: the DESCRIBE failure is real
+        (RuntimeError("no answer"), False, True),  # the namespace does not exist
+        (RuntimeError("no answer"), True, False),
+        (RuntimeError("no answer"), RuntimeError("no answer"), False),  # not known
+    ],
+)
+def test_is_missing_decides_like_data_quality(
+    table: object, database: object, missing: bool
+) -> None:
+    from handuflow.data_flow_manager.run_snapshot import _is_missing
+
+    catalog = _Catalog(table, database)
+    assert _is_missing(_Spark(catalog), "`c`.`db`.`t`", RuntimeError("describe")) is missing  # type: ignore[arg-type]
+    if isinstance(table, BaseException):
+        assert catalog.asked == ["table `c`.`db`.`t`", "database `c`.`db`"]

@@ -199,8 +199,8 @@ class LoadErrors:
         message=(
             "The source changed after this run pinned the version its PRE_LOAD checks "
             "checked: the source table was replaced (its Delta table id changed), or "
-            "feed_specs.custom_selection read a different source version than the pinned "
-            "one. Nothing was written. Run the load again."
+            "feed_specs.custom_selection would read or read a different source version "
+            "than the pinned one. Nothing was written. Run the load again."
         ),
         recoverable=True,
     )

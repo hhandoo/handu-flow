@@ -102,7 +102,8 @@ class FeedSource:
     ``upstream_feed`` names the feed of this feed's ``depends_on`` closure that
     writes the source (``CHAINED`` only). ``undeclared_writer`` names a feed of the
     run that writes the source but is not in the closure; such a source is pinned
-    like an external one, and the read and the write are not ordered.
+    like an external one. The read comes before the write when the writer depends
+    on this feed; otherwise the read and the write are not ordered.
     """
 
     feed_id: str

@@ -71,8 +71,17 @@ from .dataclass.load_manifest import LoadManifest
 _SESSION_CATALOG = "spark_catalog"
 _CATALOG_CONF_PREFIX = "spark.sql.catalog."
 
-# Spark error conditions of DESCRIBE DETAIL.
-_NOT_FOUND_CONDITIONS = ("TABLE_OR_VIEW_NOT_FOUND", "SCHEMA_NOT_FOUND")
+# Spark error conditions meaning "this identifier names no table": the table, its
+# namespace or its catalog does not exist, or the namespace has more parts than the
+# catalog supports. The same list as _TABLE_NOT_FOUND_CONDITIONS in
+# data_quality/base.py (a unit test keeps the two equal), so the snapshot calls a
+# source missing exactly when a data quality check reports TABLE_NOT_FOUND.
+_NOT_FOUND_CONDITIONS = (
+    "TABLE_OR_VIEW_NOT_FOUND",
+    "SCHEMA_NOT_FOUND",
+    "CATALOG_NOT_FOUND",
+    "REQUIRES_SINGLE_PART_NAMESPACE",
+)
 _VIEW_CONDITIONS = ("EXPECT_TABLE_NOT_VIEW",)
 
 # How often a pin is read again when the table id changed while it was read.
@@ -146,22 +155,71 @@ class ObservedTable:
     version: int | None = None
 
 
-def _condition(error: AnalysisException) -> str:
-    return error.getCondition() or ""
+def _condition(error: BaseException) -> str:
+    if isinstance(error, AnalysisException):
+        return error.getCondition() or ""
+    return ""
+
+
+def _namespace_of(table_identifier: str) -> str:
+    """The namespace identifier of a backtick-quoted table identifier, or "".
+
+    For example ```c`.`db`.`t``` gives ```c`.`db```. An identifier that is not
+    fully backtick-quoted (as ``Address.table_identifier`` writes it) gives "".
+    """
+
+    if not (table_identifier.startswith("`") and table_identifier.endswith("`")):
+        return ""
+    parts = table_identifier[1:-1].split("`.`")
+    if len(parts) < 2 or any("`" in part for part in parts):
+        return ""
+    return ".".join(f"`{part}`" for part in parts[:-1])
+
+
+def _is_missing(spark: SparkSession, table_identifier: str, error: BaseException) -> bool:
+    """Whether a failed DESCRIBE DETAIL means the table does not exist.
+
+    Decided as the data quality checks decide TABLE_NOT_FOUND
+    (``BaseDataQualityCheck`` in data_quality/base.py): the error's condition is a
+    not-found condition, or ``catalog.tableExists`` answers False, or it raises a
+    not-found condition, or it raises and ``catalog.databaseExists`` says the
+    namespace does not exist. A failure of ``databaseExists`` itself means "not
+    known" (False), so the caller re-raises the original error.
+    """
+
+    if _condition(error).startswith(_NOT_FOUND_CONDITIONS):
+        return True
+    try:
+        return not bool(spark.catalog.tableExists(table_identifier))
+    except Exception as exists_error:  # noqa: BLE001 - only decides how the caller reports
+        if _condition(exists_error).startswith(_NOT_FOUND_CONDITIONS):
+            return True
+    namespace = _namespace_of(table_identifier)
+    if not namespace:
+        return False
+    try:
+        return not bool(spark.catalog.databaseExists(namespace))
+    except Exception:  # noqa: BLE001 - "not known": the caller re-raises the original error
+        return False
 
 
 def _describe(spark: SparkSession, table_identifier: str) -> ObservedTable:
-    """DESCRIBE DETAIL a table: its kind and table id (no version)."""
+    """DESCRIBE DETAIL a table: its kind and table id (no version).
+
+    MISSING when the table does not exist, decided as the data quality checks
+    decide TABLE_NOT_FOUND (``_is_missing``); VIEW for a view. Any other failure
+    is re-raised unchanged.
+    """
 
     try:
         row = spark.sql(  # pyright: ignore[reportUnknownMemberType]
             f"DESCRIBE DETAIL {table_identifier}"
         ).first()
-    except AnalysisException as error:
-        if _condition(error).startswith(_NOT_FOUND_CONDITIONS):
-            return ObservedTable(TableKind.MISSING)
+    except Exception as error:
         if _condition(error).startswith(_VIEW_CONDITIONS):
             return ObservedTable(TableKind.VIEW)
+        if _is_missing(spark, table_identifier, error):
+            return ObservedTable(TableKind.MISSING)
         raise
     if row is None:
         return ObservedTable(TableKind.MISSING)
@@ -377,16 +435,23 @@ def resolve_snapshot(
         kind = SourceKind.PINNED if pin.is_pinned else SourceKind.UNPINNED
         feeds[feed_id] = FeedSource(feed_id, source, kind, undeclared_writer=undeclared)
         if undeclared is not None:
+            # The writer depends on this feed: this feed is loaded first, so it reads
+            # the source before the write. Otherwise nothing orders the two.
+            order = (
+                f"this feed is loaded before feed {undeclared}, which depends on it"
+                if feed_id in closure.get(undeclared, frozenset())
+                else "nothing orders this feed's read before or after that feed's write"
+            )
             logger.warning(
                 "Run %s, feed %s: its source %s is the target of feed %s, which is not in its "
-                "depends_on; the source is pinned before the run (version %s), and the order "
-                "of the read and the write is not defined. Add %s to depends_on to load "
-                "that feed's output in the same run.",
+                "depends_on; the source is pinned before the run (version %s), and %s. "
+                "Add %s to depends_on to load that feed's output in the same run.",
                 run_id,
                 feed_id,
                 pin.display_name,
                 undeclared,
                 pin.version,
+                order,
                 undeclared,
             )
         if not pin.is_pinned and pin.unpinned_reason is not UnpinnedReason.MISSING:
