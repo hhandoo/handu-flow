@@ -89,7 +89,7 @@ def test_removed_column(world: World) -> None:
 
 
 def test_renamed_column_keeps_target_equal_to_source(world: World) -> None:
-    """QA-DEFECT NEW-cdc-1. Invariant, not stated in docs ("Schema changes in the source"
+    """Regression for QA defect NEW-cdc-1 (fixed). Invariant, not stated in docs ("Schema changes in the source"
     describes added and removed columns, not renames): docs/load-types.md,
     "INCREMENTAL_CDC": "After every load, the target's business columns hold exactly the
     source snapshot at V."
@@ -172,3 +172,48 @@ def test_reordered_columns_do_not_look_like_a_change(world: World) -> None:
         0,
         0,
     )
+
+
+def test_dropped_and_added_again_column_is_refused(world: World) -> None:
+    """Regression for QA defect NEW-cdc-1 (fixed), drop-and-add-again variant.
+    docs/load-types.md, "Schema changes in the source", "Renamed columns": a column
+    dropped and added again under the same name is NULL for every source row, which the
+    change feed does not show, so INCREMENTAL_CDC refuses with SCHEMA_CHANGE_INCOMPATIBLE
+    before anything is written.
+    """
+
+    _mapped_source(world)
+    checker = CdcChecker(world)
+    checker.load(expect_mode="INITIAL")
+    world.sql(f"ALTER TABLE {checker.src} DROP COLUMN qty")
+    world.sql(f"ALTER TABLE {checker.src} ADD COLUMNS (qty INT)")
+    world.sql(f"UPDATE {checker.src} SET qty = 5 WHERE id = 1")
+
+    error = expect_error(checker, LoadErrors.SCHEMA_CHANGE_INCOMPATIBLE, staging=False)
+    assert "nextLoadMode" in str(error.context.get("recovery"))
+
+
+def test_renamed_column_loads_with_the_documented_recovery(world: World) -> None:
+    """Regression for QA defect NEW-cdc-1 (fixed): the recovery that SCHEMA_CHANGE_INCOMPATIBLE
+    names for a rename (handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON') loads the renamed
+    column for every key. docs/load-types.md, "INCREMENTAL_CDC": "After every load, the
+    target's business columns hold exactly the source snapshot at V."
+    """
+
+    _mapped_source(world)
+    checker = CdcChecker(world)
+    checker.load(expect_mode="INITIAL")
+    world.sql(f"ALTER TABLE {checker.src} RENAME COLUMN name TO title")
+    world.sql(f"UPDATE {checker.src} SET title = 't1' WHERE id = 1")
+    expect_error(checker, LoadErrors.SCHEMA_CHANGE_INCOMPATIBLE, staging=False)
+
+    world.sql(
+        f"ALTER TABLE {checker.tgt} SET TBLPROPERTIES "
+        "('handuflow.nextLoadMode' = 'SNAPSHOT_COMPARISON')"
+    )
+    result = world.load("INCREMENTAL_CDC", run_id="qa-run-recovery")
+    assert result.success and result.load_mode == "SNAPSHOT_COMPARISON"
+    source = {r["id"]: r["title"] for r in world.spark.table(checker.src).collect()}
+    target = {r["id"]: (r["title"], r["name"]) for r in world.spark.table(checker.tgt).collect()}
+    assert {key: value[0] for key, value in target.items()} == source
+    assert {value[1] for value in target.values()} == {None}

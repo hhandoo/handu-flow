@@ -56,7 +56,7 @@ def _recreate_source(world: World, rows_per_commit: list[list[tuple]]) -> int:
 
 
 def test_recreated_source_at_a_lower_version_is_reloaded(world: World) -> None:
-    """QA-DEFECT C37. docs/load-types.md "Reference / Table properties": handuflow.sourceTableId
+    """Regression for QA defect C37 (fixed). docs/load-types.md "Reference / Table properties": handuflow.sourceTableId
     "Delta table id of the source. If it changes, the source was recreated: FULL_LOAD
     reloads, the other load types fail with SOURCE_VERSION_REGRESSED." A FULL_LOAD source
     dropped and recreated (new id, versions restart below L) must be reloaded, recording
@@ -117,7 +117,7 @@ def test_recreated_source_at_the_same_version_is_reloaded(world: World) -> None:
 def test_recreated_source_is_not_reported_unchanged_when_its_id_cannot_be_read(
     world: World, monkeypatch
 ) -> None:
-    """QA-DEFECT C37 (variant). docs/load-types.md handuflow.sourceTableId: "If it changes,
+    """Regression for QA defect C37 (fixed) (variant). docs/load-types.md handuflow.sourceTableId: "If it changes,
     the source was recreated: FULL_LOAD reloads." Invariant, not stated in docs: a load
     that cannot read the source's table id (fault injected: DESCRIBE DETAIL of the source
     raises, while the source itself stays readable) must not report success with a stale

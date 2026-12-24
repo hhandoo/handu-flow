@@ -44,7 +44,7 @@ def test_initial_load_is_one_data_commit_carrying_the_properties(
     sequence step 6: "Load the target from staging ... in a single Delta commit".
     Step 8 only adds maintenance (VACUUM; no OPTIMIZE or partitioning here).
 
-    QA-DEFECT C38 for FULL_LOAD (properties recorded by a separate ALTER commit).
+    Regression for QA defect C38 (fixed) for FULL_LOAD (properties recorded by a separate ALTER commit).
     """
 
     world.create_source(SCHEMA, [(1, "a", "x"), (2, "b", "y")])

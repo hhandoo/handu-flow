@@ -75,7 +75,7 @@ APPEND_COLUMNS = ["id", "txt", "d", "f", "ts", "bin", "arr", "st"]
 
 
 def test_append_snapshot_comparison_appends_exact_values(world: World) -> None:
-    """QA-DEFECT NEW-adversarial-6. docs/load-types.md: APPEND_LOAD "Every row ever added to
+    """Regression for QA defect NEW-adversarial-6 (fixed). docs/load-types.md: APPEND_LOAD "Every row ever added to
     the source"; snapshot comparison: "rows present at V and not at L (EXCEPT ALL on the
     business columns) are appended" (module docstring).
 

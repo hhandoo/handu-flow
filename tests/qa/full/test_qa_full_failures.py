@@ -156,15 +156,24 @@ def test_stop_between_data_commit_and_progress_rerun_produces_the_same_table(
     assert world.load(FULL, run_id="third").load_mode == "UNCHANGED"
 
 
-def test_stop_after_the_initial_data_commit_is_recovered_by_a_rerun(
+def test_stop_after_the_reload_data_commit_is_recovered_by_a_rerun(
     world: World, monkeypatch
 ) -> None:
     """docs/load-types.md "Re-runs": "A load can stop after writing the target but before
     recording handuflow.sourceVersion ... none of the load types duplicates or loses data".
-    The first load stops after its data commit; the target exists without progress, and the
-    next run loads the snapshot at V again (no duplicates) and records V."""
+    A reload stops after its data commit; the target holds the new rows with the old
+    progress, and the next run loads the snapshot at V again (no duplicates) and records V.
+
+    (This test used to stop the *initial* load after its data commit. That window no longer
+    exists: docs/load-types.md "Table properties": "An initial load creates the target with
+    these properties in the same commit as its data", fixed for FULL_LOAD with QA defect
+    C38. Later loads still record progress in a separate ALTER TABLE commit, so the re-run
+    contract is checked on a reload.)"""
     spark = world.spark
     world.create_source(SCHEMA, ROWS)
+    world.load(FULL, run_id="initial")
+    first = latest_version(spark, world.src())
+    world.insert(SCHEMA, [(100, "new", 1000)])
     version = latest_version(spark, world.src())
 
     def stop(self, table, properties):
@@ -173,7 +182,7 @@ def test_stop_after_the_initial_data_commit_is_recovered_by_a_rerun(
     monkeypatch.setattr(FullLoadStrategy, "_set_table_properties", stop)
     with pytest.raises(RuntimeError, match="QA injected stop"):
         world.load(FULL, run_id="crashed")
-    assert P_SOURCE_VERSION not in handuflow_properties(spark, world.tgt())
+    assert handuflow_properties(spark, world.tgt())[P_SOURCE_VERSION] == str(first)
 
     monkeypatch.undo()
     rerun = world.load(FULL, run_id="rerun")

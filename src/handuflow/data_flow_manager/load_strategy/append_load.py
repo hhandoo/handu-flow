@@ -5,11 +5,12 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from pyspark.sql import DataFrame
+from pyspark.sql import DataFrame, Window
 from pyspark.sql import functions as F
+from pyspark.sql.types import ArrayType, DataType, MapType, StructType, VariantType
 
 from ...platform.exceptions import DataFlowError, LoadErrors
-from .base import MODE_INCREMENTAL, MODE_SNAPSHOT_COMPARISON, SOURCE_VERSION_COLUMN
+from .base import MODE_INCREMENTAL, MODE_SNAPSHOT_COMPARISON, SOURCE_VERSION_COLUMN, col, row_hash
 from .incremental import (
     CHANGE_TYPE,
     COMMIT_VERSION,
@@ -20,6 +21,14 @@ from .incremental import (
     TargetCounts,
     aligned_columns,
 )
+
+# Working columns of the snapshot comparison; __x_ names never collide with a business
+# column (RESERVED_COLUMN).
+_ROW_KEY = "__x_hf_row_key"
+_OCCURRENCE = "__x_hf_occurrence"
+_L_ROW_KEY = "__x_hf_l_row_key"
+_L_OCCURRENCE = "__x_hf_l_occurrence"
+_L_COLUMN = "__x_hf_l_"
 
 
 class AppendLoadStrategy(IncrementalLoadStrategy):
@@ -114,10 +123,45 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
     def _snapshot_change_set(
         self, snapshot: DataFrame, old: DataFrame, context: LoadContext
     ) -> ChangeSet:
-        """Rows present at V and not at L (EXCEPT ALL on the business columns)."""
+        """Rows present at V and not at L (EXCEPT ALL on the business columns).
+
+        The multiset difference keeps EXCEPT ALL's row equality, but is worked out with
+        an occurrence number per group of equal rows and an anti join, so the rows
+        appended are the snapshot's own rows. A plain ``EXCEPT ALL`` returns its
+        grouping values, which turns -0.0 into 0.0 (and normalizes NaN), and it cannot
+        compare MAP or VARIANT columns at all. Columns of those types (also nested) are
+        compared by the documented row hash of just those columns (JSON, see "Metadata
+        columns"); every other column is compared by value, as EXCEPT ALL does.
+        """
 
         rows_read = snapshot.count() + old.count()
-        added = snapshot.exceptAll(old.select(*aligned_columns(old, snapshot.schema)))
+        columns = list(snapshot.columns)
+        types = {field_.name: field_.dataType for field_ in snapshot.schema.fields}
+        by_value = [name for name in columns if not _needs_hash(types[name])]
+        by_hash = [name for name in columns if _needs_hash(types[name])]
+        row_key = row_hash(by_hash) if by_hash else F.lit("")
+        occurrence = Window.partitionBy(*[col(name) for name in by_value], col(_ROW_KEY)).orderBy(
+            col(_ROW_KEY)
+        )
+
+        def numbered(frame: DataFrame) -> DataFrame:
+            return frame.withColumn(_ROW_KEY, row_key).withColumn(
+                _OCCURRENCE, F.row_number().over(occurrence)
+            )
+
+        # The snapshot at L, with its compared columns under positional working names
+        # (so the join condition never needs a qualified name).
+        at_l = numbered(old.select(*aligned_columns(old, snapshot.schema))).select(
+            col(_ROW_KEY).alias(_L_ROW_KEY),
+            col(_OCCURRENCE).alias(_L_OCCURRENCE),
+            *[col(name).alias(f"{_L_COLUMN}{index}") for index, name in enumerate(by_value)],
+        )
+        condition = (col(_ROW_KEY) == col(_L_ROW_KEY)) & (col(_OCCURRENCE) == col(_L_OCCURRENCE))
+        for index, name in enumerate(by_value):
+            condition = condition & col(name).eqNullSafe(col(f"{_L_COLUMN}{index}"))
+        added = (
+            numbered(snapshot).join(at_l, on=condition, how="left_anti").drop(_ROW_KEY, _OCCURRENCE)
+        )
         frame = self._stage_frame(added, context, F.lit(context.source_version), F.lit(True))
         return ChangeSet(frame=frame, rows_read=rows_read, mode=MODE_SNAPSHOT_COMPARISON)
 
@@ -220,3 +264,15 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
             .limit(1)
             .count()
         )
+
+
+def _needs_hash(data_type: DataType) -> bool:
+    """Whether Spark cannot compare a column of this type (MAP or VARIANT, also nested)."""
+
+    if isinstance(data_type, MapType | VariantType):
+        return True
+    if isinstance(data_type, ArrayType):
+        return _needs_hash(data_type.elementType)
+    if isinstance(data_type, StructType):
+        return any(_needs_hash(field_.dataType) for field_ in data_type.fields)
+    return False

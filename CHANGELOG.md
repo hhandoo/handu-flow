@@ -203,6 +203,49 @@ starting a release, rename `Unreleased` to the version and date.
   `DataQualityError` `HF-DATA-QUALITY-013` with the error as cause, never as a raw
   exception; a `HanduflowError` raised by a check is re-raised unchanged (QA defect
   NEW-failure-4).
+- `APPEND_LOAD`, `INCREMENTAL_CDC`, `SCD_TYPE_2`: a change range that Delta cannot read
+  with one schema (a column dropped or renamed through column mapping, or an overwrite
+  with `overwriteSchema`, after an earlier commit of the range) is read in segments of
+  one schema each and aligned onto the schema at `V`, instead of failing every run with
+  `CHANGE_FEED_UNAVAILABLE`. A removed column stays in the target, `NULL` for the rows
+  loaded after the removal, as documented. (QA C26, NEW-spark_delta-2)
+- `INCREMENTAL_CDC`, `SCD_TYPE_2`: a source column renamed, or dropped and added again,
+  in the range is refused with `SCHEMA_CHANGE_INCOMPATIBLE` (`HF-LOAD-019`) before
+  anything is written, instead of loading the column as `NULL` (or stale) for every key
+  the change feed does not show. The error names the recovery
+  (`handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON'`). (QA NEW-cdc-1)
+- A `TIMESTAMP_NTZ` column added to the source no longer fails every later load with
+  Delta's `DELTA_FEATURES_REQUIRE_MANUAL_ENABLEMENT`: the load enables the target's
+  `timestampNtz` table feature right before its data commit. (QA NEW-adversarial-4)
+- `APPEND_LOAD` snapshot comparison keeps `EXCEPT ALL`'s row equality but appends the
+  snapshot's own rows (`-0.0` stays `-0.0`), and compares `MAP` and `VARIANT` columns by
+  the row hash of those columns instead of failing with a raw `AnalysisException`. The
+  snapshot at `L` is aligned onto the schema at `V` before `enforce_schema`, so an
+  enforce_schema field added with a source column loads.
+  (QA C44, NEW-adversarial-6, C43)
+- `DUPLICATE_KEY` is raised (not a Python `ValueError`) when the duplicated key holds a
+  value Python cannot represent, such as a TIMESTAMP in year 1; the key values are
+  reported as strings. A key column named `count` no longer fails with
+  `AMBIGUOUS_REFERENCE`. (QA NEW-adversarial-5, C32)
+- Internal working columns use reserved `__x_` names, so source columns named like the
+  old `__hf_*` working columns load their own values. (QA C31)
+- The change feed and the older snapshot of a snapshot comparison are read with Spark's
+  `ignoreMissingFiles` / `ignoreCorruptFiles` off, so vacuumed change data is
+  `CHANGE_FEED_UNAVAILABLE` instead of silently lost updates. (QA C35)
+- A snapshot at `L` with a vacuumed data file, or whose commit log was cleaned up, is
+  `CHANGE_FEED_UNAVAILABLE` before anything is written, instead of a raw Spark error or
+  `SOURCE_UNREADABLE`. (QA C46)
+- A target that is not a Delta table is `TARGET_NOT_MANAGED`, even when it carries
+  copied `handuflow.*` properties (it was reported loaded with `target_version` -1).
+  (QA NEW-failure-3)
+- `FULL_LOAD` reloads a recreated source (its `handuflow.sourceTableId` changed) also
+  when its version restarted below `L` (it failed with `SOURCE_VERSION_REGRESSED`), and
+  reloads instead of reporting `UNCHANGED` when the source's table id cannot be read.
+  `HF-LOAD-010`'s message says which load types it covers. (QA C37)
+- An initial `FULL_LOAD` creates the target with its `handuflow.*` properties in the
+  data commit, as documented, instead of a separate `SET TBLPROPERTIES` commit. (QA C38)
+- Incremental loads read only the source history of their range
+  (`DeltaTable.history(n)`), not the whole retained history. (QA C51)
 
 ### Security
 
