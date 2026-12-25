@@ -200,3 +200,10 @@ def test_a_handuflow_error_while_checks_run_is_re_raised_unchanged(
     with pytest.raises(HanduflowError) as caught:
         enforce(context, "PRE_LOAD")
     assert caught.value is error
+
+
+def test_partition_columns_are_plain_names() -> None:
+    names = ["`a-b`", " r ", "`x``y`", "`", "``", "`a`b`", "plain"]
+    assert FeedSpecs(partition_columns=names).partition_columns == [
+        "a-b", "r", "x`y", "`", "``", "`a`b`", "plain",
+    ]  # fmt: skip

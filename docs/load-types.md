@@ -271,6 +271,12 @@ When a source has such a name, the staging table and a new target are created wi
 right before the load that brings such a column. Older Delta readers cannot read a table with
 column mapping, and it cannot be taken back easily. Other targets are not touched.
 
+Delta refuses to create such a table together with the change data feed. When the session turns the
+feed on by default, a new target is created without it, and the load turns it on with an
+`ALTER TABLE` right after. The property `handuflow.changeDataFeedPending` marks a target for which
+that is still to be done, so that the next run can do it. A feed that reads this target can read
+its changes from that version on.
+
 ## Metadata columns
 
 Staging rows carry these columns, and the target keeps them:
@@ -796,6 +802,7 @@ with `CHANGE_FEED_UNAVAILABLE`; see "Recovering from CHANGE_FEED_UNAVAILABLE".
 | `handuflow.sourceVersion` | target | Source version `V` the target holds (`L` for the next run) |
 | `handuflow.sourceTableId` | target | Delta table id of the source. If it changes, the source was recreated: `FULL_LOAD` reloads, the other load types fail with `SOURCE_VERSION_REGRESSED`. |
 | `handuflow.selectionFingerprint` | target (`FULL_LOAD`) | What a `custom_selection` result depends on: a SHA-256 of the query and its views, and the version of each table, named by a hash. If it changes, the target is loaded again; `unknown`: load every time; empty: loaded without a `custom_selection` |
+| `handuflow.changeDataFeedPending` | target | `true` while the change data feed of a new target with column mapping still has to be turned on ([why](#column-names-that-need-column-mapping)). |
 | `handuflow.nextLoadMode` | target, by an operator | `SNAPSHOT_COMPARISON`: the next incremental load uses a snapshot comparison instead of the change feed, then removes the property. Other values are ignored with a WARNING. |
 
 An initial load creates the target with these properties in the same commit as its

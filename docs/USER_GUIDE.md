@@ -214,7 +214,7 @@ Look at the top of the report, or at `result.stage`.
 | Validate (`VALIDATION`) | nothing | Correct the file the message names. |
 | Reserve targets (`LOAD_LEASE`) | nothing | Another run holds a target. Wait for it, then run again. |
 | Pre-load checks (`PRE_LOAD_CHECKS`) | nothing | Correct the source data, or the check. |
-| Load (raises `HF-DISPATCH-002`) | the feeds shown as loaded, and those shown as "Loaded, maintenance failed" | Correct the cause and run again. Feeds that are up to date are not loaded twice. |
+| Load (raises `HF-DISPATCH-002`) | the feeds shown as loaded, and those shown as "Loaded, maintenance failed" or "Loaded, lease lost" | Correct the cause and run again. Feeds that are up to date are not loaded twice. |
 | Post-load checks (`POST_LOAD_CHECKS`) | every feed | Look at the target. The data is already there. |
 
 Running again is always safe: a load that was interrupted continues from the last version it

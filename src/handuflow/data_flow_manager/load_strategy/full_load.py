@@ -33,9 +33,10 @@ from .base import (
     LoadStrategy,
     TableState,
     TargetMoved,
-    col,
     creation_properties,
     load_timestamp,
+    partition_column,
+    quote,
 )
 from .fencing import CreateRaced, check_pin_table_id, creating, pin_version, snapshot_pin
 from .selection import unchanged_seconds
@@ -128,6 +129,7 @@ class FullLoadStrategy(LoadStrategy):
                 target_load_type=target_state.load_type,
                 load_type=self.LOAD_TYPE,
             )
+        target_state = self._finish_creation(target, target_state)
         business_columns = list(source_df.columns)
         self._check_reserved_columns(business_columns)
 
@@ -204,18 +206,22 @@ class FullLoadStrategy(LoadStrategy):
             # Initial load of a new target (C38): data, schema, partitioning and the
             # progress properties in its one creating commit (7. is part of 6.).
             creator = frame.writeTo(target.table_identifier).using("delta")
-            for key, value in (properties | creation_properties(frame.schema)).items():
+            for key, value in (
+                properties | creation_properties(self.spark_session, frame.schema)
+            ).items():
                 creator = creator.tableProperty(key, value)
             for key, value in options.items():
                 creator = creator.option(key, value)
             if partition_columns:
-                creator = creator.partitionedBy(*[col(name) for name in partition_columns])
+                creator = creator.partitionedBy(
+                    *[partition_column(name) for name in partition_columns]
+                )
             creator.create()
 
         def overwrite(frame: DataFrame, options: dict[str, str]) -> None:
             writer = frame.write.format("delta").mode("overwrite").option("overwriteSchema", "true")
             if partition_columns:
-                writer = writer.partitionBy(*partition_columns)
+                writer = writer.partitionBy(*[quote(name) for name in partition_columns])
             writer.options(**options).saveAsTable(target.table_identifier)
 
         if self._fence.lease is None:
@@ -249,6 +255,9 @@ class FullLoadStrategy(LoadStrategy):
             self._check_staging_unchanged()
             # 7. Record progress (ALTER, checked against the lease right before it).
             self._set_table_properties(target, properties)
+
+        if target_state is None:
+            self._finish_creation(target, self._describe_table(target))
 
         # 8. Maintain.
         self._optimize_table(target)

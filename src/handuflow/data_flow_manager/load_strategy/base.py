@@ -131,6 +131,9 @@ _VARIANT_LEVELS = 4
 # Delta refuses these characters in the column names of a table without column mapping.
 _MAPPED_NAME = re.compile(r"[ ,;{}()\n\t=]")
 COLUMN_MAPPING_PROPERTY = "delta.columnMapping.mode"
+CHANGE_FEED_PROPERTY = "delta.enableChangeDataFeed"
+# 'true' on a target whose change data feed still has to be turned on (creation_properties).
+CHANGE_FEED_PENDING_PROPERTY = "handuflow.changeDataFeedPending"
 
 # LoadResult.load_mode values.
 MODE_INITIAL = "INITIAL"
@@ -299,10 +302,30 @@ def needs_column_mapping(data_type: DataType) -> bool:
     return False
 
 
-def creation_properties(schema: StructType) -> dict[str, str]:
-    """The Delta properties a new table needs to hold columns with these names."""
+def creation_properties(spark: SparkSession, schema: StructType) -> dict[str, str]:
+    """The Delta properties a new table needs to hold columns with these names.
 
-    return {COLUMN_MAPPING_PROPERTY: "name"} if needs_column_mapping(schema) else {}
+    Delta does not create a table with column mapping and the change data feed from a query,
+    so a session default that turns the feed on is overruled; ``_finish_creation`` turns it
+    on for a target afterwards.
+    """
+
+    if not needs_column_mapping(schema):
+        return {}
+    properties = {COLUMN_MAPPING_PROPERTY: "name"}
+    default = spark.conf.get(_DELTA_PROPERTY_DEFAULTS_PREFIX + "enableChangeDataFeed", "false")
+    if str(default).strip().lower() == "true":
+        properties |= {CHANGE_FEED_PROPERTY: "false", CHANGE_FEED_PENDING_PROPERTY: "true"}
+    return properties
+
+
+def partition_column(name: str) -> Column:
+    """A partition column for DataFrameWriterV2.partitionedBy, which parses its name twice.
+
+    ``DataFrameWriter.partitionBy`` parses a name once: it takes ``quote(name)``.
+    """
+
+    return col(quote(name))
 
 
 def sorted_map(value: Column) -> Column:
@@ -944,7 +967,7 @@ class LoadStrategy(ABC):
         tag = f"handuflow:staging:{self.configuration_context.run_id}:{uuid.uuid4()}"
         frame = _without_column_defaults(frame)
         writer = frame.write.format("delta").mode("overwrite").option("userMetadata", tag)
-        writer = writer.options(**creation_properties(frame.schema))
+        writer = writer.options(**creation_properties(self.spark_session, frame.schema))
         try:
             # The scan of the source runs here: an unreadable source file fails the load.
             with self._strict_file_reads():
@@ -1080,6 +1103,20 @@ class LoadStrategy(ABC):
                 target=self.load_manifest.target_address.table_identifier,
                 columns=[name for name, flag in row.asDict().items() if flag],
             )
+
+    def _finish_creation(self, target: Address, state: TableState | None) -> TableState | None:
+        """Turn on the change data feed a new target could not be created with.
+
+        Called after the creating commit, and for an existing target at the start of a load
+        in case an earlier run stopped in between. Returns the state of the target.
+        """
+
+        if state is None or state.properties.get(CHANGE_FEED_PENDING_PROPERTY) != "true":
+            return state
+        self._set_table_properties(
+            target, {CHANGE_FEED_PROPERTY: "true", CHANGE_FEED_PENDING_PROPERTY: "false"}
+        )
+        return self._describe_table(target)
 
     def _enable_column_mapping(self, target: str, schema: StructType) -> None:
         """Turn on column mapping for an existing target that gets a name which needs it.
@@ -1461,7 +1498,7 @@ class LoadStrategy(ABC):
             )
         writer = frame.write.format("delta").mode("overwrite").option("overwriteSchema", "true")
         if requested_partition_columns:
-            writer = writer.partitionBy(*requested_partition_columns)
+            writer = writer.partitionBy(*[quote(name) for name in requested_partition_columns])
         if self._fence.lease is None:
             tag = mirror_user_metadata(self.configuration_context.run_id, None, rewrite=True)
             writer.option("userMetadata", tag).saveAsTable(table_identifier)

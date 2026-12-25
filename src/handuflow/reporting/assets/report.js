@@ -479,7 +479,7 @@ function details(feed, close) {
     load && load.error ? h("div", { class: "message" }, load.error_code && !load.error.includes(load.error_code) ? `[${load.error_code}] ` : null, load.error) : null,
     h("h3", null, "Result"),
     facts([
-      ["Load type", typeName(feed)], ["What it did", load && load.success ? MODES[load.mode] || load.mode : load && load.data_written ? "The data was written; the maintenance after it failed" : load ? "The load failed" : loadText(feed)],
+      ["Load type", typeName(feed)], ["What it did", load && load.success ? MODES[load.mode] || load.mode : load && load.data_written ? "The data was written; a later step failed" : load ? "The load failed" : loadText(feed)],
       ...(load && load.success ? [["Rows read", count(load.rows_read)], ...rowFigures(feed).map(([name, value]) => [name, count(value)])] : []),
       ["Duration", load && lasted(load.duration_seconds)], ["Started", load && moment(load.started_at)], ["Finished", load && moment(load.finished_at)],
       ["Wave", String(feed.wave)],

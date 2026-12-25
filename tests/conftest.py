@@ -253,6 +253,9 @@ def spark(
             "derby.system.home",
             str(root),
         )
+        # Spark keeps plans, metrics and compiled code of a session. Hundreds of tests in one
+        # session filled the default heap of 1 GB (plain Delta commits do the same).
+        .config("spark.driver.memory", "2g")
         # Spark exits the JVM when none of 17 UI ports is free, so more than 17 sessions
         # at once (pytest -n 16 and another run) killed test workers.
         .config("spark.ui.enabled", "false")

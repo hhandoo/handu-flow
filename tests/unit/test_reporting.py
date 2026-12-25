@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import configparser
+import dataclasses
 import hashlib
 import json
 import logging
@@ -453,6 +454,16 @@ def test_failed_maintenance_says_that_the_data_is_there(project: Project, code: 
     assert feed["load"]["data_written"] is True
 
 
+@pytest.mark.parametrize("committed", [False, True])
+def test_a_lease_lost_after_the_commit(project: Project, committed: bool) -> None:
+    recorder = project({"a.yml": _feed("a", "raw")})
+    error = DataFlowError(LoadErrors.TARGET_LEASE_LOST, feed="a", data_committed=committed)
+    recorder.record_loads(_dispatched(_loaded("a", error=error)))
+    feed = recorder.build(None, error)["feeds"][0]
+    assert feed["status_text"] == ("Loaded, lease lost" if committed else "Load failed")
+    assert feed["load"]["data_written"] is committed
+
+
 @pytest.mark.skipif(not hasattr(time, "tzset"), reason="the time zone cannot be set here")
 def test_durations_when_the_clock_changes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TZ", "Europe/Berlin")
@@ -473,6 +484,9 @@ def test_durations_when_the_clock_changes(monkeypatch: pytest.MonkeyPatch) -> No
         (".git/HEAD", True),
         ("outbound/2026-12-25/3f0c-9b1e/load_report.html", True),
         ("old/reports/2026-12-25/3f0c-9b1e/load_report.json", True),
+        ("Load-Reports/2026-12-25/3f0c-9b1e/load_report.json", True),
+        ("Load-Reports/Notes.txt", False),
+        ("Load-Reports/2026-12-25/Extra/Deep/a.txt", False),
         ("old/2026-12-25/3f0c-9b1e/Notes.txt", False),
         ("README.md", False),
         ("feed_configuration/.hidden/a.yml", False),
@@ -490,6 +504,23 @@ def test_names_in_the_project_folder(project: Project, path: str, valid: bool) -
     result = results["enforce_HFdir_structure"]
     assert result.passed is valid
     assert (result.error_code is None) is valid
+
+
+@pytest.mark.parametrize("spelling", ["{parent}//{name}", "{parent}/./{name}", "{parent}/{name}/"])
+def test_an_earlier_report_folder_with_the_project_path_spelled_oddly(
+    project: Project, spelling: str
+) -> None:
+    recorder = project({"a.yml": _feed("a", "raw")}, "[OUTBOUND]\ndirectory_name=reports\n")
+    folder = Path(recorder.context.storage_path.uri)
+    report = folder / "outbound/2026-12-25/3f0c-9b1e/load_report.json"
+    report.parent.mkdir(parents=True)
+    report.write_text("{}", encoding="utf-8")
+    uri = spelling.format(parent=folder.parent, name=folder.name)
+    context = dataclasses.replace(
+        recorder.context, storage_path=dataclasses.replace(recorder.context.storage_path, uri=uri)
+    )
+    results = {r.validation_name: r for r in ValidationRunner(context).run()}
+    assert results["enforce_HFdir_structure"].passed
 
 
 def test_an_interrupted_run_says_so(project: Project) -> None:

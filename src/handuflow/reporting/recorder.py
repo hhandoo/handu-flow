@@ -173,7 +173,10 @@ class RunRecorder:
         if feed["cut_off"]:
             feed["status"], feed["status_text"] = "failed", "Interrupted, result unknown"
         elif load is not None and load["data_written"]:
-            feed["status"], feed["status_text"] = "failed", "Loaded, maintenance failed"
+            after = (
+                "maintenance failed" if load["error_code"] in _AFTER_THE_COMMIT else "lease lost"
+            )
+            feed["status"], feed["status_text"] = "failed", f"Loaded, {after}"
         elif loaded is not None and not loaded.success:
             feed["status"], feed["status_text"] = "failed", "Load failed"
         elif loaded is not None and statuses["POST_LOAD"] & bad:
@@ -266,8 +269,9 @@ def _load(loaded: FeedLoadResult) -> dict[str, Any]:
     code = error.code if isinstance(error, HanduflowError) else None
     return {
         "success": result.success,
-        # The data and the progress were committed; only the maintenance after it failed.
-        "data_written": not result.success and code in _AFTER_THE_COMMIT,
+        # The load failed after its data commit: in the maintenance, or by losing its lease.
+        "data_written": not result.success
+        and (code in _AFTER_THE_COMMIT or _context(error).get("data_committed") is True),
         "mode": result.load_mode,
         "started_at": _iso(result.started_at),
         "finished_at": _iso(result.completed_at),
@@ -285,6 +289,10 @@ def _load(loaded: FeedLoadResult) -> dict[str, Any]:
         "error_code": code,
         "error": shorten(message) if message and not result.success else None,
     }
+
+
+def _context(error: BaseException | None) -> dict[str, Any]:
+    return error.context if isinstance(error, HanduflowError) else {}
 
 
 def _check(result: CheckResult) -> dict[str, Any]:

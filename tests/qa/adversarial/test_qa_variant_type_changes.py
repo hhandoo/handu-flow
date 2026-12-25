@@ -72,3 +72,29 @@ def test_the_hash_of_an_older_release_is_not_a_change(world: World, load_type: s
     assert (result.records_inserted, result.records_updated) == (
         (1, 1) if load_type == "SCD_TYPE_2" else (0, 1)
     )
+
+
+@pytest.mark.parametrize("compare", [False, True], ids=["feed", "snapshot"])
+@pytest.mark.parametrize("load_type", ["INCREMENTAL_CDC", "SCD_TYPE_2"])
+def test_the_hash_of_an_older_release_with_a_dropped_column(
+    world: World, load_type: str, compare: bool
+) -> None:
+    """The target keeps a column the source dropped. Rows without a value in it are unchanged."""
+
+    src = world.create_source("id INT, v VARIANT")
+    world.sql(f"INSERT INTO {src} SELECT id, {TEXT} FROM VALUES (1), (2), (3) AS t(id)")
+    assert world.load(load_type, run_id="run-1", primary_key="id").success
+    world.sql(f"ALTER TABLE {world.tgt()} ADD COLUMN x STRING")
+    world.sql(
+        f"UPDATE {world.tgt()} SET __x_row_hash = "
+        "sha2(to_json(struct(id, v), map('timeZone', 'UTC')), 256)"
+    )
+    world.sql(f"UPDATE {src} SET v = {TEXT} WHERE id = 1")
+    world.sql(f"UPDATE {src} SET v = {DATE} WHERE id = 2")
+    if compare:
+        world.sql(
+            f"ALTER TABLE {world.tgt()} SET TBLPROPERTIES "
+            "('handuflow.nextLoadMode' = 'SNAPSHOT_COMPARISON')"
+        )
+    result = world.load(load_type, run_id="run-2", primary_key="id")
+    assert result.records_updated == 1

@@ -110,6 +110,8 @@ starting a release, rename `Unreleased` to the version and date.
   an upgrade.
 - A source with a space or one of `,;{}()=` in a column name (Delta column mapping) could not be
   loaded by any load type.
+- `partition_columns` with a name that SQL needs in quotes (`sales region`, `sales-region`) failed
+  with every load type.
 - Files and folders whose name starts with a dot, such as `.gitignore`, no longer stop a run when
   they are in the project folder itself.
 - `custom_selection` read the latest version of every table when the query held a table name

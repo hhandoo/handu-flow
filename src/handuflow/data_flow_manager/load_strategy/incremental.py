@@ -60,6 +60,7 @@ from .base import (
     creation_properties,
     is_reserved_column,
     load_timestamp,
+    partition_column,
     quote,
     row_hash,
 )
@@ -324,6 +325,7 @@ class IncrementalLoadStrategy(LoadStrategy):
 
         # 3. Preconditions. Any failure stops the load before anything is written.
         self._check_target_ownership(target_state)
+        target_state = self._finish_creation(target, target_state)
         self._check_change_feed_enabled(pinned)
         # The change feed adds _change_type, _commit_version and _commit_timestamp, so
         # the source itself must not have them; every other reserved name is checked
@@ -407,6 +409,7 @@ class IncrementalLoadStrategy(LoadStrategy):
         self._target_prep()
         if target_state is None:
             counts = self._from_staging(lambda: self._create_target(staged, context, pinned))
+            self._finish_creation(target, self._describe_table(target))
         else:
             self._check_target_unchanged(target_state)
             self._check_before_target_write(context)
@@ -1578,19 +1581,25 @@ class IncrementalLoadStrategy(LoadStrategy):
         Releases up to 1.0.1 hashed a map in its stored order and a VARIANT without the
         types it holds, so the hash recorded in the target can differ from today's although
         the row holds the same values. That is not a change. ``keys`` limits the rows to
-        those keys. None when the recorded hashes are enough: without such a column, or when
-        the target has a column that ``schema`` does not (its value is part of the recorded
-        hash). A column the source added is NULL in the target, which no hash shows.
+        those keys. None when the recorded hashes are enough: without such a column. Rows
+        with a value in a column that ``schema`` does not have are left out: that value is
+        part of the recorded hash. A column the source added is NULL in the target, which
+        no hash shows.
         """
 
         current = self._current_target_rows()
         business = {name.lower() for name in current.columns if not is_reserved_column(name)}
-        if not business <= {name.lower() for name in schema.fieldNames()} or not any(
+        if not any(
             kind in field_.dataType.simpleString()
             for field_ in schema.fields
             for kind in ("map<", "variant")
         ):
             return None
+        # The recorded hash of a row with a value in a dropped column has that value in it.
+        dropped = business - {name.lower() for name in schema.fieldNames()}
+        for name in current.columns:
+            if name.lower() in dropped:
+                current = current.where(col(name).isNull())
         if keys is not None:
             current = current.join(keys, on=self.business_key_columns, how="left_semi")
         return self._hashes_of_values(current, schema)
@@ -1615,13 +1624,17 @@ class IncrementalLoadStrategy(LoadStrategy):
 
         def create(frame: DataFrame, options: dict[str, str]) -> None:
             writer = self._initial_target_frame(frame, context).writeTo(target).using("delta")
-            properties = self._progress_properties(pinned) | creation_properties(frame.schema)
+            properties = self._progress_properties(pinned) | creation_properties(
+                self.spark_session, frame.schema
+            )
             for key, value in properties.items():
                 writer = writer.tableProperty(key, value)
             for key, value in options.items():
                 writer = writer.option(key, value)
             if partition_columns:
-                writer = writer.partitionedBy(*[col(name) for name in partition_columns])
+                writer = writer.partitionedBy(
+                    *[partition_column(name) for name in partition_columns]
+                )
             writer.create()
 
         if self._fence.lease is None:

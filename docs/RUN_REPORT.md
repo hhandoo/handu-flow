@@ -71,6 +71,8 @@ A failed load shows no row counts. That does not always mean that nothing was wr
 
 - **Loaded, maintenance failed** (`HF-LOAD-007`, `-008`, `-027`): the data is in the target. Only
   `OPTIMIZE`, `VACUUM` or the partitioning after it failed.
+- **Loaded, lease lost** (`HF-LOAD-024`): the data is in the target, but another run or an operator
+  took the lease before the load had finished. Run again.
 - **Interrupted, result unknown:** the run was stopped while this feed was loading. Its target
   has either the old or the new data. Run again; that is safe.
 

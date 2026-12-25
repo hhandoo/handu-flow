@@ -5,6 +5,7 @@ from __future__ import annotations
 import configparser
 import logging
 import re
+from pathlib import PurePath
 
 from ...configurator.dataclasses.context import ConfigurationContext
 from ...exceptions.domains.validation import ValidationError
@@ -31,8 +32,14 @@ _REPORT = re.compile(r"[^/]+(/[^/]+)*/\d{4}-\d{2}-\d{2}(/[^/]+(/load_report\.(ht
 def _is_report(root: StoragePath, path: StoragePath) -> bool:
     """Whether a path belongs to the load reports of an earlier [OUTBOUND] directory_name."""
 
-    inside = path.uri.replace("\\", "/").removeprefix(root.uri.rstrip("/").replace("\\", "/") + "/")
-    return inside.split("/")[0] != FEED_CONFIGURATION_DIR and _REPORT.fullmatch(inside) is not None
+    try:
+        inside = PurePath(path.uri).relative_to(PurePath(root.uri))
+    except ValueError:
+        return False
+    return (
+        inside.parts[:1] != (FEED_CONFIGURATION_DIR,)
+        and _REPORT.fullmatch(inside.as_posix()) is not None
+    )
 
 
 class EnforceHFDirStructure(Validation):
@@ -332,9 +339,16 @@ class EnforceHFDirStructure(Validation):
             ignored_directories,
             logger,
         )
+        reports = [PurePath(path.uri) for path in directories if _is_report(root, path)]
+        report_folders = {str(path) for path in reports}.union(
+            *({str(parent) for parent in path.parents} for path in reports)
+        )
 
         for directory in directories:
-            if self._is_snake_case_directory(directory) or _is_report(root, directory):
+            if (
+                self._is_snake_case_directory(directory)
+                or str(PurePath(directory.uri)) in report_folders
+            ):
                 continue
 
             logger.warning(
