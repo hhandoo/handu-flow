@@ -25,7 +25,7 @@ not run on the final code**, so `dev` is not yet proven ready for `main`.
 | QA suite (`tests/qa`) | `3e01edc` | 852 passed, 7 failed, 2 skipped. The 7 used the old rule for map hashes in the test's own oracle; they passed after it was corrected |
 | QA suite (`tests/qa`) | `11c6a15` | **Stopped at about 80 %** when the machine ran out of memory. One failure until then: `test_source_optimize_commit_in_range_changes_nothing`. It was right, and the code was changed |
 | GitHub CI and Security | `11c6a15` | Passed |
-| Tests nearest to the last change | Final commit | 57 passed, 0 failed (append values, append core, chains, housekeeping). 55 more tests on maintenance, pinning, append and CDC passed just before one stricter check was added to the append matching |
+| Tests nearest to the last change | Final commit | 57 passed, 0 failed (append values, append core, chains, housekeeping). A run of 55 tests on maintenance, pinning, append and CDC, partly the same ones, passed just before one stricter check was added to the append matching |
 | Complete regression, scale scenario, benchmark | Final commit | **Not run** |
 
 ## Independent review
