@@ -89,8 +89,8 @@ starting a release, rename `Unreleased` to the version and date.
 - Text (or `BINARY`) that is not valid UTF-8 in a partition column is refused with
   `PARTITION_VALUE_EMPTY` (`HF-LOAD-030`). Delta stored other bytes, and a keyed target
   partitioned on its key could get a row twice.
-- `APPEND_LOAD` could append a copied row in place of the inserted one when both differ only
-  in the type of a value inside a `VARIANT`; it is refused now.
+- `APPEND_LOAD` could append a copied row in place of the inserted one, or miss a row in a
+  snapshot comparison, when two rows differ only in the type of a value inside a `VARIANT`.
 - `custom_selection` read the latest version of every table when the query held a table name
   that Spark's parser repeats (a simple `CASE` over a subquery, `FROM t SELECT ... SELECT
   ...`), or when the columns of a table changed after the run noted its version.
@@ -399,7 +399,7 @@ starting a release, rename `Unreleased` to the version and date.
 - docs/load-types.md says how to load again after correcting a value `enforce_schema`
   refused.
 - docs/load-types.md states the limits that remain, among them the cost of values the change
-  feed alters, and what to do for a feed that did not run for more than 7 days.
+  feed alters, and what to do when Delta refuses a source version for its age.
 
 ## [1.0.1] - 2026-12-22
 

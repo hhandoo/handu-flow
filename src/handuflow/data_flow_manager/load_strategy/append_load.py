@@ -23,7 +23,14 @@ from pyspark.sql.types import (
 from ...platform.exceptions import DataFlowError, LoadErrors
 from ..lease import is_rewrite_commit
 from ..plan_inspection import partition_columns
-from .base import MODE_INCREMENTAL, MODE_SNAPSHOT_COMPARISON, SOURCE_VERSION_COLUMN, col, row_hash
+from .base import (
+    MODE_INCREMENTAL,
+    MODE_SNAPSHOT_COMPARISON,
+    SOURCE_VERSION_COLUMN,
+    col,
+    row_hash,
+    sorted_map,
+)
 from .feed_values import FEED_END_MICROS, any_altered, feed_image_hash
 from .incremental import (
     ALTERED,
@@ -281,7 +288,7 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         types = {field_.name: field_.dataType for field_ in snapshot.schema.fields}
         by_value = [name for name in columns if not _needs_hash(types[name])]
         by_hash = [name for name in columns if _needs_hash(types[name])]
-        row_key = row_hash(by_hash, snapshot.schema) if by_hash else F.lit("")
+        row_key = _value_hash(by_hash, snapshot.schema) if by_hash else F.lit("")
         occurrence = Window.partitionBy(*[col(name) for name in by_value], col(_ROW_KEY)).orderBy(
             col(_ROW_KEY)
         )
@@ -323,8 +330,7 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         inserted rows of an image are certain in three cases only:
 
         * the added files hold exactly as many rows of that image as the feed has inserts;
-        * every row of that image in the added files has the same exact values (never said of
-          a row with a VARIANT column: the hash of the values does not show a variant's types);
+        * every row of that image in the added files has the same exact values;
         * the commit updated no row to that image, and the added files hold exactly as many
           rows of it that the removed files did not hold as the feed has inserts.
 
@@ -345,6 +351,7 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         self, changes: DataFrame, altered: dict[int, int]
     ) -> tuple[list[int], DataFrame] | None:
         versions = sorted(altered)
+        self._too_old: DataFlowError | None = None
         added: dict[int, set[str]] = {}
         removed: dict[int, set[str] | None] = {}
         for version in versions:
@@ -411,10 +418,6 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
             )
         )
         known = [version for version in inexact if removed[version] is not None]
-        # '2020-01-01' as a string and as a date in a VARIANT have one JSON text, so one hash.
-        hash_tells = not any(
-            "variant" in field_.dataType.simpleString().lower() for field_ in changes.schema.fields
-        )
         images = values.groupBy(*by_image).agg(
             F.count(F.lit(1)).alias(_VALUES),
             F.sum(F.col(_NET)).alias(_NET),
@@ -425,12 +428,10 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
             .withColumn(_WANTED, F.coalesce(F.col(_WANTED), F.lit(0)))
             .withColumn(_UPDATED, F.coalesce(F.col(_UPDATED), F.lit(0)))
             .withColumn(_ALL, F.col(_FOUND) == F.col(_WANTED))
-            .withColumn(_SINGLE, (F.col(_VALUES) == 1) & F.lit(hash_tells))
+            .withColumn(_SINGLE, F.col(_VALUES) == 1)
         )
         is_known = F.col(COMMIT_VERSION).isin(known)
-        told_apart = (
-            F.lit(hash_tells) & is_known & (F.col(_UPDATED) == 0) & (F.col(_NET) == F.col(_WANTED))
-        )
+        told_apart = is_known & (F.col(_UPDATED) == 0) & (F.col(_NET) == F.col(_WANTED))
         # A new row that looks like none of the feed's: its image is not to be trusted.
         stray = is_known & (F.col(_WANTED) + F.col(_UPDATED) == 0) & (F.col(_NET) > 0)
         doubtful = _versions(
@@ -466,14 +467,22 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         return inexact, self._business_changes(rows)
 
     def _not_told_apart(self, versions: list[int], detail: str | None = None) -> DataFlowError:
+        listed = ", ".join(str(version) for version in versions)
+        reason = (
+            "the change feed can have altered values of inserted rows (text that is not "
+            "valid UTF-8, a timestamp before 1900 or a date in October 1582), and the inserted "
+            "rows cannot be told for certain"
+        )
+        if self._too_old is not None:
+            return self._change_data_error(
+                self._too_old.cause or self._too_old, versions=listed, reason=reason
+            )
         return DataFlowError(
             LoadErrors.CHANGE_FEED_UNAVAILABLE,
             feed=self.feed_id,
             source=self.load_manifest.source_address.table_identifier,
-            versions=", ".join(str(version) for version in versions),
-            reason="the change feed can have altered values of inserted rows (text that is not "
-            "valid UTF-8, a timestamp before 1900 or a date in October 1582), and the inserted "
-            f"rows cannot be told for certain: {detail or 'updated or copied rows look the same'}",
+            versions=listed,
+            reason=f"{reason}: {detail or 'updated or copied rows look the same'}",
         )
 
     def _files(self, version: int) -> set[str] | None:
@@ -481,7 +490,10 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
 
         try:
             return set(self._read_source_table(version).inputFiles())
-        except DataFlowError:
+        except DataFlowError as error:
+            # Often the rows are certain without it; if not, this is what to tell.
+            if TOO_OLD_MARKER in error_text(error.cause or error):
+                self._too_old = error
             return None
 
     def _stored_rows(
@@ -515,7 +527,7 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         return (
             aligned.where(any_altered(values))
             .withColumn(_STORED, any_altered(values, stored=True))
-            .withColumn(_EXACT, row_hash(schema.fieldNames(), schema))
+            .withColumn(_EXACT, _value_hash(schema.fieldNames(), schema))
             .withColumn(
                 IMAGE, feed_image_hash([(field_.name, field_.dataType) for field_ in schema.fields])
             )
@@ -695,6 +707,67 @@ def _versions(rows: DataFrame) -> list[int]:
     """The commit versions in ``rows``, sorted."""
 
     return sorted(int(row[0]) for row in rows.select(COMMIT_VERSION).distinct().collect())
+
+
+def _value_hash(columns: list[str], schema: StructType) -> Column:
+    """``row_hash`` that also tells apart VARIANT values with one JSON text.
+
+    '2020-01-01' as a string and as a date are two values, but to_json writes both the same.
+    Only used within one load: the recorded row hash stays as documented. An array that mixes
+    types inside a VARIANT shows as such, not which element has which type.
+    """
+
+    wanted = {name.lower() for name in columns}
+    types = [
+        known.alias(field_.name)
+        for field_ in schema.fields
+        if field_.name.lower() in wanted
+        and (known := _variant_types(col(field_.name), field_.dataType)) is not None
+    ]
+    plain = row_hash(columns, schema)
+    return F.sha2(F.concat(plain, F.to_json(F.struct(*types))), 256) if types else plain
+
+
+def _variant_types(value: Column, data_type: DataType) -> Column | None:
+    """The types held by the VARIANT values in ``value``; None when its type has none."""
+
+    if isinstance(data_type, VariantType):
+        return F.schema_of_variant(value)
+    if isinstance(data_type, ArrayType):
+        element_type = data_type.elementType
+        if not _holds_variant(element_type):
+            return None
+        return F.transform(value, lambda item: _known_types(item, element_type))
+    if isinstance(data_type, MapType):  # a VARIANT cannot be a map key
+        value_type = data_type.valueType
+        if not _holds_variant(value_type):
+            return None
+        return F.transform(
+            F.map_values(sorted_map(value)), lambda item: _known_types(item, value_type)
+        )
+    if isinstance(data_type, StructType):
+        parts = [
+            known.alias(field_.name)
+            for field_ in data_type.fields
+            if (known := _variant_types(value.getField(field_.name), field_.dataType)) is not None
+        ]
+        return F.struct(*parts) if parts else None
+    return None
+
+
+def _known_types(value: Column, data_type: DataType) -> Column:
+    known = _variant_types(value, data_type)
+    return F.lit(None) if known is None else known
+
+
+def _holds_variant(data_type: DataType) -> bool:
+    if isinstance(data_type, ArrayType):
+        return _holds_variant(data_type.elementType)
+    if isinstance(data_type, MapType):
+        return _holds_variant(data_type.valueType)
+    if isinstance(data_type, StructType):
+        return any(_holds_variant(field_.dataType) for field_ in data_type.fields)
+    return isinstance(data_type, VariantType)
 
 
 def _needs_hash(data_type: DataType) -> bool:

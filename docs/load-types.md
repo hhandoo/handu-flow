@@ -134,8 +134,8 @@ a `FULL_LOAD` feed from overwriting `SCD_TYPE_2` history.
 `CHANGE_FEED_UNAVAILABLE` is only raised when the change data (or a snapshot) really
 does not exist or can never be read as things are: Delta reports it missing, a change data
 or data file was vacuumed, the history no longer holds the versions, the change feed cannot
-be read across a schema change, or Delta refuses the version for its age ("A feed that did
-not run for more than 7 days" below). Any other failure while reading it (a network or
+be read across a schema change, or Delta refuses the version for its age ("Source versions older
+than the retention" below). Any other failure while reading it (a network or
 storage error, a lost executor) is `CHANGE_FEED_READ_FAILED`. Nothing has been written then and the change data may
 still exist: run the load again, and do not drop the target.
 
@@ -168,25 +168,38 @@ Text that is not valid UTF-8 (and a `BINARY` value whose bytes are not) is refus
 way: Delta would store U+FFFD in place of the invalid bytes, so two different values could
 become one. The two cases above apply to it as well.
 
-### A feed that did not run for more than 7 days
+### Source versions older than the retention
 
-Delta refuses to read a version of a table that is older than the table's
+Delta refuses to read a version of a table whose commit is older than the table's
 `delta.deletedFileRetentionDuration`, which is 7 days unless it is set, even when `VACUUM`
-has not removed any file. An incremental load needs the first commit after its last loaded
-version (and a snapshot comparison, or an `APPEND_LOAD` of a source that was overwritten,
-the last loaded version itself). When that commit is older, the load fails with
-`CHANGE_FEED_UNAVAILABLE`, writes nothing, and names this property in the reason.
+has not removed any file (the latest version can always be read). This meets:
 
-Do not drop the target. Raise the property on the **source** above the time since the last
-load, then run the load again:
+- a feed that did not run for longer than that: the first commit after its last loaded version
+  is too old;
+- a snapshot comparison, an `APPEND_LOAD` of a source that was overwritten, and some
+  `APPEND_LOAD`s of "Values the change feed alters", which read the last loaded version
+  itself. It can be old although the feed runs every day, when the source rarely changes.
+
+The load then fails with `CHANGE_FEED_UNAVAILABLE`, writes nothing, and names this property in
+the reason. Do not drop the target. Find the time of the commit `handuflow.sourceVersion` (a
+property of the target) in `DESCRIBE HISTORY <source>`, raise the retention of the **source**
+above its age, and run the load again:
 
 ```sql
-ALTER TABLE <source> SET TBLPROPERTIES ('delta.deletedFileRetentionDuration' = 'interval 30 days')
+ALTER TABLE <source> SET TBLPROPERTIES (
+  'delta.logRetentionDuration' = 'interval 60 days',
+  'delta.deletedFileRetentionDuration' = 'interval 60 days')
 ```
+
+- Never set either lower than it is. Delta requires the first to be at least as long as the
+  second (30 days if it is not named), and only looks at the values in the same command.
+- When another feed writes the source, raise `feed_meta.vacuum_hours` of that feed as well
+  before it runs again: each of its loads sets the retention from it, and its `VACUUM` then
+  removes the files.
 
 Nothing is lost as long as `VACUUM` has not removed the files. If it has, the load fails
 with `CHANGE_FEED_UNAVAILABLE` for that reason, and the next section applies. Set the
-property ahead of time on every source whose feed may pause for longer than a week.
+retention ahead of time for every source whose feed may pause for longer than a week.
 
 ### Recovering from CHANGE_FEED_UNAVAILABLE
 
@@ -291,8 +304,6 @@ timestamps before 1900 (such as `0001-01-01` used for "unknown"):
   first columns; otherwise each one reads the whole table. For a large source with many small
   commits, run the load often, or store `NULL` for "unknown".
 
-An `APPEND_LOAD` whose source has a `VARIANT` column refuses more of the unclear cases: the
-row hash does not show the types inside a variant.
 
 Delta itself can also miss such a text in a filter (`WHERE name = <text>` finds nothing,
 because of its data skipping); `hex(name) = '...'` finds it. handu-flow matches keys with
@@ -344,7 +355,8 @@ reading the change feed:
   columns) are appended. Rows are compared as `EXCEPT ALL` compares them, counting how
   often each occurs, but the appended rows are the snapshot's own rows, value for value
   (`-0.0` stays `-0.0`). `MAP` and `VARIANT` columns (also nested), which Spark cannot
-  compare, are compared by the row hash (below) of just those columns. The snapshot at `L` is
+  compare, are compared by the row hash (below) of just those columns, for a `VARIANT`
+  together with the types it holds. The snapshot at `L` is
   aligned onto the schema at `V` before `feed_specs.enforce_schema` is applied, as on
   the change feed path: a column added since `L` is `NULL` there.
 

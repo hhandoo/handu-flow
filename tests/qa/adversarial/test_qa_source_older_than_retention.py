@@ -11,15 +11,20 @@ import time
 from pathlib import Path
 
 import pytest
-from hf_qa_helpers import World
+from hf_qa_helpers import World, latest_version
 from hf_qa_tracker_helpers import (
     ALL,
+    FE,
+    FF,
     SCHEMA,
     Tracker,
     goose_bay,  # noqa: F401 - autouse fixture
     row,
     set_property,
+    text,
 )
+
+from handuflow.platform.exceptions import DataFlowError
 
 DAYS = 8  # one more than Delta's default delta.deletedFileRetentionDuration
 
@@ -65,7 +70,12 @@ def paused_feed(world: World, load_type: str) -> Tracker:
 def refused_then_recovers(run: Tracker) -> None:
     assert run.load({"HF-LOAD-012"}) == "HF-LOAD-012"
     assert "delta.deletedFileRetentionDuration" in run.refusal
-    set_property(run.world, "delta.deletedFileRetentionDuration", "interval 30 days")
+    # As the message says: both in one command (Delta checks the pair within one command).
+    run.world.sql(
+        f"ALTER TABLE {run.world.src()} SET TBLPROPERTIES ("
+        "'delta.logRetentionDuration' = 'interval 45 days', "
+        "'delta.deletedFileRetentionDuration' = 'interval 45 days')"
+    )
     run.load()
 
 
@@ -100,3 +110,24 @@ def test_append_of_an_overwrite_eight_days_after_the_last_load(world: World) -> 
     age(world, at_l)
     assert beyond_retention(world, at_l), "Delta reads the version at L: no premise"
     refused_then_recovers(run)
+
+
+def test_append_that_needs_the_files_of_an_old_last_loaded_version(world: World) -> None:
+    """The feed of today's insert is readable, but the new row looks like the old one in it:
+    only the files of the version at L tell them apart."""
+
+    src = world.create_source("name STRING")
+    world.sql(f"INSERT INTO {src} VALUES ({text(FE)})")
+    at_l = latest_version(world.spark, src)
+    assert world.load("APPEND_LOAD", run_id="run-1").success
+    world.sql(f"INSERT INTO {src} VALUES ({text(FF)})")
+    age(world, at_l)
+    assert beyond_retention(world, at_l), "Delta reads the version at L: no premise"
+    with pytest.raises(DataFlowError) as caught:
+        world.load("APPEND_LOAD", run_id="run-2")
+    assert caught.value.code == "HF-LOAD-012"
+    assert "delta.deletedFileRetentionDuration" in str(caught.value)
+    set_property(world, "delta.deletedFileRetentionDuration", "interval 30 days")
+    assert world.load("APPEND_LOAD", run_id="run-3").success
+    names = world.spark.table(world.tgt()).selectExpr("hex(CAST(name AS BINARY)) AS h").collect()
+    assert sorted(r["h"] for r in names) == [FE, FF]

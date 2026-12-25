@@ -135,9 +135,12 @@ _MISSING_CHANGE_DATA_MARKERS = (
 
 _TOO_OLD = (
     "Delta refuses to read a source version older than the source's "
-    "delta.deletedFileRetentionDuration (7 days unless set), and a snapshot comparison needs such "
-    "a version too. Do not drop the target: set that property of the source to more than the time "
-    "since the last load and run the load again. Nothing is lost if VACUUM removed no file"
+    "delta.deletedFileRetentionDuration (7 days unless set); a snapshot comparison needs such a "
+    "version too. Do not drop the target. Raise that property of the source above the age of the "
+    "last loaded version (the time of commit handuflow.sourceVersion in the source's DESCRIBE "
+    "HISTORY), with delta.logRetentionDuration at least as long in the same ALTER TABLE; for a "
+    "source that another feed writes, raise that feed's vacuum_hours as well, before it runs "
+    "again. Then run the load again: nothing is lost if VACUUM removed no file it needs"
 )
 
 # Error conditions of a change feed read across a schema change that Delta cannot read

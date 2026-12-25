@@ -237,7 +237,7 @@ def _hash_value(value: Column, data_type: DataType) -> Column | None:
                     canonical_value(entry["value"], value_type).alias("value"),
                 ),
             )
-        rewritten = _sorted_map(value)
+        rewritten = sorted_map(value)
         if _needs_rewrite(key_type):
             rewritten = F.transform_keys(rewritten, lambda key, _: canonical_value(key, key_type))
         if _needs_rewrite(value_type):
@@ -248,7 +248,7 @@ def _hash_value(value: Column, data_type: DataType) -> Column | None:
     return None
 
 
-def _sorted_map(value: Column) -> Column:
+def sorted_map(value: Column) -> Column:
     """A map with its entries in the order of their keys.
 
     A map that holds a key twice (Spark never writes one, another writer may) is kept as
