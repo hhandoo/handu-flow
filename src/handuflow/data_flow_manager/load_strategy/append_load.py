@@ -29,7 +29,6 @@ from .base import (
     SOURCE_VERSION_COLUMN,
     col,
     row_hash,
-    sorted_map,
 )
 from .feed_values import FEED_END_MICROS, any_altered, feed_image_hash
 from .incremental import (
@@ -288,7 +287,7 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         types = {field_.name: field_.dataType for field_ in snapshot.schema.fields}
         by_value = [name for name in columns if not _needs_hash(types[name])]
         by_hash = [name for name in columns if _needs_hash(types[name])]
-        row_key = _value_hash(by_hash, snapshot.schema) if by_hash else F.lit("")
+        row_key = row_hash(by_hash, snapshot.schema) if by_hash else F.lit("")
         occurrence = Window.partitionBy(*[col(name) for name in by_value], col(_ROW_KEY)).orderBy(
             col(_ROW_KEY)
         )
@@ -527,7 +526,7 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         return (
             aligned.where(any_altered(values))
             .withColumn(_STORED, any_altered(values, stored=True))
-            .withColumn(_EXACT, _value_hash(schema.fieldNames(), schema))
+            .withColumn(_EXACT, row_hash(schema.fieldNames(), schema))
             .withColumn(
                 IMAGE, feed_image_hash([(field_.name, field_.dataType) for field_ in schema.fields])
             )
@@ -707,67 +706,6 @@ def _versions(rows: DataFrame) -> list[int]:
     """The commit versions in ``rows``, sorted."""
 
     return sorted(int(row[0]) for row in rows.select(COMMIT_VERSION).distinct().collect())
-
-
-def _value_hash(columns: list[str], schema: StructType) -> Column:
-    """``row_hash`` that also tells apart VARIANT values with one JSON text.
-
-    '2020-01-01' as a string and as a date are two values, but to_json writes both the same.
-    Only used within one load: the recorded row hash stays as documented. An array that mixes
-    types inside a VARIANT shows as such, not which element has which type.
-    """
-
-    wanted = {name.lower() for name in columns}
-    types = [
-        known.alias(field_.name)
-        for field_ in schema.fields
-        if field_.name.lower() in wanted
-        and (known := _variant_types(col(field_.name), field_.dataType)) is not None
-    ]
-    plain = row_hash(columns, schema)
-    return F.sha2(F.concat(plain, F.to_json(F.struct(*types))), 256) if types else plain
-
-
-def _variant_types(value: Column, data_type: DataType) -> Column | None:
-    """The types held by the VARIANT values in ``value``; None when its type has none."""
-
-    if isinstance(data_type, VariantType):
-        return F.schema_of_variant(value)
-    if isinstance(data_type, ArrayType):
-        element_type = data_type.elementType
-        if not _holds_variant(element_type):
-            return None
-        return F.transform(value, lambda item: _known_types(item, element_type))
-    if isinstance(data_type, MapType):  # a VARIANT cannot be a map key
-        value_type = data_type.valueType
-        if not _holds_variant(value_type):
-            return None
-        return F.transform(
-            F.map_values(sorted_map(value)), lambda item: _known_types(item, value_type)
-        )
-    if isinstance(data_type, StructType):
-        parts = [
-            known.alias(field_.name)
-            for field_ in data_type.fields
-            if (known := _variant_types(value.getField(field_.name), field_.dataType)) is not None
-        ]
-        return F.struct(*parts) if parts else None
-    return None
-
-
-def _known_types(value: Column, data_type: DataType) -> Column:
-    known = _variant_types(value, data_type)
-    return F.lit(None) if known is None else known
-
-
-def _holds_variant(data_type: DataType) -> bool:
-    if isinstance(data_type, ArrayType):
-        return _holds_variant(data_type.elementType)
-    if isinstance(data_type, MapType):
-        return _holds_variant(data_type.valueType)
-    if isinstance(data_type, StructType):
-        return any(_holds_variant(field_.dataType) for field_ in data_type.fields)
-    return isinstance(data_type, VariantType)
 
 
 def _needs_hash(data_type: DataType) -> bool:

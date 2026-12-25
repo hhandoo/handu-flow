@@ -112,6 +112,21 @@ The business key is `feed_specs.composite_key` when that list is given, otherwis
 
 `APPEND_LOAD` does not match on keys.
 
+### After a bad key
+
+When a commit with a null or duplicate key was refused, correcting the source is not enough:
+the bad commit stays in the change feed, so the next incremental load reads it again and fails
+again. Correct the source, then let the next load compare the two tables instead of reading the
+change feed:
+
+```sql
+ALTER TABLE curated.customers
+SET TBLPROPERTIES ('handuflow.nextLoadMode' = 'SNAPSHOT_COMPARISON');
+```
+
+Run again. The load clears the property when it succeeds. Do not drop the target: a
+`SCD_TYPE_2` target would lose its history.
+
 ## Preconditions
 
 | Check | Applies to | When | Error |
@@ -231,6 +246,31 @@ Keep a copy of an `APPEND_LOAD` or `SCD_TYPE_2` target before dropping it.
 `SOURCE_VERSION_REGRESSED` (the source was recreated or went back in time) has the same
 recovery and the same losses.
 
+## Feeds that read another feed's target
+
+A feed may read the target of another feed of the project. It then needs:
+
+1. **`feed_meta.depends_on`** with the other feed's id, so that it loads after it.
+2. **`feed_specs.enforce_schema`** with the business columns to take. The target also holds the
+   metadata columns below, and a source whose columns start with `__x_` is refused with
+   `RESERVED_COLUMN` (`HF-LOAD-015`). A `FULL_LOAD` can name its columns in a
+   `custom_selection` query instead.
+3. **The Change Data Feed on that target**, unless the reading feed is a `FULL_LOAD`. With the
+   session setting `spark.databricks.delta.properties.defaults.enableChangeDataFeed = true`,
+   new targets are created with it.
+
+Do not put a `PRE_LOAD` check on such a source: these checks run before the first load, when the
+table does not exist yet. Use a `POST_LOAD` check of the feed that writes it. Avoid an
+`APPEND_LOAD` behind a `FULL_LOAD`: it appends every row of each reload again.
+
+## Column names that need column mapping
+
+Delta allows a space or one of `,;{}()=` in a column name only in a table with column mapping.
+When a source has such a name, the staging table and a new target are created with
+`delta.columnMapping.mode = name`. For an existing target it is turned on with one `ALTER TABLE`
+right before the load that brings such a column. Older Delta readers cannot read a table with
+column mapping, and it cannot be taken back easily. Other targets are not touched.
+
 ## Metadata columns
 
 Staging rows carry these columns, and the target keeps them:
@@ -265,8 +305,14 @@ the business columns in **sorted column-name order**, serialized with `to_json`.
   order: the same entries stored in another order give the same hash. (A map that holds a
   key twice, which Spark never writes, is written in its stored order.)
 
-Releases up to 1.0.1 wrote a map in its stored order, so a row with a map can get another
-hash after an upgrade although nothing in it changed. For a table with a map column,
+- A `VARIANT` is written with the types it holds, so that `'2020-01-01'` as a string and as a
+  date have different hashes. Elements of arrays are looked at one by one, up to four arrays or
+  objects deep. Deeper than that, a change of only the type of one element, with the same
+  text, is not seen.
+
+Releases up to 1.0.1 wrote a map in its stored order and a `VARIANT` without its types, so a row
+with one can get another hash after an upgrade although nothing in it changed. For a table with
+a `MAP` or `VARIANT` column,
 `INCREMENTAL_CDC` and `SCD_TYPE_2` therefore compare the values the target holds as well,
 and do not count such a row as changed.
 
@@ -779,7 +825,7 @@ as described above; otherwise only the later inserts are appended.
 | `lease_epoch` | Epoch of the lease the load held on the target (`None` without a lease) |
 | `lease_waited_seconds` | Seconds the run waited for the target's lease |
 | `lease_taken_over_from` | Run id of the expired holder this run took the lease over from, else `None` |
-| `lease_commits` | Lease commits (acquire, renew, release) this load added to the target |
+| `lease_commits` | Commits of this load on the target that carried its lease (append, `MERGE`, overwrite, create, partitioning). Acquire, renew and release are not counted |
 
 ### Error codes
 

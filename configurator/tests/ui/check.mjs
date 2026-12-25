@@ -452,7 +452,7 @@ try {
   });
   await test("no script ran from a file, nothing was requested, no errors", async () => {
     equal(await run("window.hacked === undefined"), true);
-    equal(requests.filter((url) => !url.startsWith("file:")), [], "requests");
+    equal(requests.filter((url) => !url.startsWith("file:") && !url.startsWith("data:")), [], "requests"); // data: is the logo in the page
     equal(problems, [], "browser log");
   });
   await send("Browser.close").catch(() => {});

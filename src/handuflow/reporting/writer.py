@@ -31,10 +31,10 @@ def write_report(
     """
 
     context = recorder.context
-    if not context.outbound.enabled:
-        return None
     logger = context.logging.logger
     try:
+        if not context.outbound.enabled:
+            return None
         report = recorder.build(result, error)
         directory = StoragePath(
             f"{context.storage_path.uri.rstrip('/')}/{context.outbound.directory_name}/"

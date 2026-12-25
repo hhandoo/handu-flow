@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import configparser
 import logging
+import re
 
 from ...configurator.dataclasses.context import ConfigurationContext
 from ...exceptions.domains.validation import ValidationError
@@ -21,6 +22,17 @@ from ._common import (
 )
 
 __all__ = ["EnforceHFDirStructure"]
+
+
+# <report folder>/<YYYY-MM-DD>/<run id>/load_report.html, as reporting/writer.py names them.
+_REPORT = re.compile(r"[^/]+(/[^/]+)*/\d{4}-\d{2}-\d{2}(/[^/]+(/load_report\.(html|json))?)?")
+
+
+def _is_report(root: StoragePath, path: StoragePath) -> bool:
+    """Whether a path belongs to the load reports of an earlier [OUTBOUND] directory_name."""
+
+    inside = path.uri.replace("\\", "/").removeprefix(root.uri.rstrip("/").replace("\\", "/") + "/")
+    return inside.split("/")[0] != FEED_CONFIGURATION_DIR and _REPORT.fullmatch(inside) is not None
 
 
 class EnforceHFDirStructure(Validation):
@@ -303,7 +315,16 @@ class EnforceHFDirStructure(Validation):
         ignored_files: set[str],
         logger: logging.Logger,
     ) -> None:
-        """Validate directory and file names."""
+        """Validate directory and file names.
+
+        Names of other tools that start with a dot (.git, .gitignore) are left alone in the
+        project folder itself, and so are the load reports in a former report folder.
+        """
+
+        hidden = {
+            child.uri for child in provider.list(root) if self._path_name(child).startswith(".")
+        }
+        ignored_directories = ignored_directories | hidden
 
         directories = self._recursive_directory_lookup(
             provider,
@@ -313,7 +334,7 @@ class EnforceHFDirStructure(Validation):
         )
 
         for directory in directories:
-            if self._is_snake_case_directory(directory):
+            if self._is_snake_case_directory(directory) or _is_report(root, directory):
                 continue
 
             logger.warning(
@@ -334,7 +355,11 @@ class EnforceHFDirStructure(Validation):
         )
 
         for file_path in files:
-            if self._is_snake_case_file(file_path):
+            if (
+                file_path.uri in hidden
+                or self._is_snake_case_file(file_path)
+                or _is_report(root, file_path)
+            ):
                 continue
 
             logger.warning(

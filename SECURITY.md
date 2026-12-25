@@ -71,9 +71,8 @@ holds whole rows, the full Spark configuration or environment variables. Both ar
 the permissions of the process, so limit who can read the project folder. The report is a static
 page: text from your data cannot run as a script in it, and it makes no network request.
 
-On a host shared with other operating system users, also note that log writes go through
-a temporary file under the system temporary directory (`tempfile.gettempdir()`, usually
-`/tmp`) before they are moved into place. Those temporary copies are created with the
-process umask, so other users may be able to read a copy of the log while it exists.
-Run handu-flow under a dedicated user with a private `TMPDIR` and a restrictive umask
-(for example `077`) on multi-user machines.
+New files are first written to a temporary folder of the process that only its user can open
+(mode 0700), and then moved into place. If that folder is no longer private, the write fails
+with `HF-STORAGE-011`. The finished logs and reports get the permissions of the process umask:
+on a host shared with other users, run handu-flow under its own user with a restrictive umask,
+for example `077`.

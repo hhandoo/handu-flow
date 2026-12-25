@@ -43,6 +43,8 @@ class DataQualityManager:
         # one raised), and the (feed, group, check) that raised, if one did.
         self.finished: dict[tuple[int, int], CheckResult] = {}
         self.stopped_at: tuple[str, str, str | None] | None = None
+        # All of them: a PRE_LOAD check whose source moved does not stop the other groups.
+        self.could_not_run: list[tuple[str, str, str | None]] = []
 
     def __load_checks(self) -> list[CheckObj]:
         logger = self.config_context.logging.logger
@@ -402,6 +404,7 @@ class DataQualityManager:
         pending = list(enumerate(groups))
         for attempt in range(1, PRE_LOAD_ATTEMPTS + 1):
             moved: set[TableIdentity] = set()
+            self.could_not_run.clear()
             first_error: DataQualityError | None = None
             for index, feed in pending:
                 identity = feed.pin.identity if feed.pin is not None else None
@@ -415,6 +418,8 @@ class DataQualityManager:
                 try:
                     by_index[index] = self.__run_group(feed)
                 except DataQualityError as error:
+                    if self.stopped_at is not None:
+                        self.could_not_run.append(self.stopped_at)
                     moved_now = error.context.get("moved_identities")
                     if error.code != DataQualityErrors.SOURCE_CHANGED_DURING_CHECK.code or (
                         not moved_now

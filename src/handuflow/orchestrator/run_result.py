@@ -21,9 +21,10 @@ class RunResult:
     success is True only when validation, the pre-load checks, the loads and
     the post-load checks all passed; stage is then COMPLETED. Otherwise stage is
     where the run stopped and reason says why; error_code is the handu-flow error
-    code when the stop was a handu-flow error (for example HF-LOAD-023 when another
-    run holds a target's lease: then nothing was loaded). report_path is where the run's
-    load report (HTML) was written, or None when it is off or could not be written.
+    code of the stop: HF-LOAD-023 when another run holds a target's lease (then nothing was
+    loaded), the code of the first rule that failed in validation, None for failed checks.
+    report_path is where the run's load report (HTML) was written, or None when it is off
+    or could not be written.
     """
 
     run_id: str | None

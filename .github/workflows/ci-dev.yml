@@ -60,3 +60,10 @@ jobs:
         run: pytest -p no:cacheprovider -q tests/unit
       - name: End-to-end smoke (tiny Delta tables)
         run: pytest -p no:cacheprovider -q tests/integration/orchestrator/end_to_end
+      - name: Load report in Chrome, without a window or Spark
+        run: |
+          # The check needs Node 22 or later; the runner image keeps several versions.
+          PATH="$(ls -d "$RUNNER_TOOL_CACHE"/node/*/x64/bin | sort -V | tail -1):$PATH"
+          node --version
+          python tests/ui/report_samples.py "$RUNNER_TEMP/pages"
+          node tests/ui/check_report.mjs "$(command -v google-chrome)" "$RUNNER_TEMP/pages" "$RUNNER_TEMP/check"

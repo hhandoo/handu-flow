@@ -17,8 +17,8 @@ You also need Java 17 or 21 for the Spark tests.
 
 | Task | Command |
 |---|---|
-| Format | `ruff format src tests examples` |
-| Lint | `ruff check src tests examples` |
+| Format | `ruff format src tests examples scripts` |
+| Lint | `ruff check src tests examples scripts` |
 | Type check | `mypy` |
 | Fast tests | `pytest tests/unit` |
 | All tests | `pytest tests` (about 20 minutes; Spark and Delta on small tables) |

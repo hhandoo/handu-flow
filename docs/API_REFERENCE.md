@@ -34,7 +34,7 @@ class RunResult:
     success: bool
     stage: RunStage         # where the run stopped
     reason: str | None = None
-    error_code: str | None = None  # handu-flow error code of the stop, e.g. HF-LOAD-023
+    error_code: str | None = None  # of a held lease (HF-LOAD-023) or the first failed rule
     report_path: str | None = None  # the run's load report (HTML); None when off or not written
 
 class RunStage(StrEnum):
@@ -68,10 +68,29 @@ class ValidationResult:
     validation_name: str
     passed: bool
     message: str = ""
+    error_code: str | None = None  # HF-VALIDATION-* when it failed
 ```
 
-`Validation` is the base class of the rule sets. With `raise_on_failure=True` the first
-failure is raised as `ValidationError` instead of returned.
+`Validation` is the base class of the rule sets. With `raise_on_failure=True` a
+single failure is raised as its own `ValidationError`. Several are raised as one
+`ValidationError` `HF-VALIDATION-001`, with each of them in `error.context["failures"]`.
+
+### Target leases
+
+```python
+lease_status(spark, table_identifier: str, *, history_window: int = 50) -> dict[str, Any]
+break_target_lease(spark, table_identifier: str, reason: str, *,
+                   history_window: int = 50, logger: logging.Logger | None = None) -> int
+```
+
+For operators ([Overlapping runs](load-types.md#overlapping-runs)). `lease_status` only reads. It
+always returns `target`, `exists` and `held`, for an existing Delta target also `epoch`, and once
+a run has held the lease `op`, `run_id`, `system_name`, `feeds`, `host`, `pid`, `acquired_at`,
+`version`, `age_seconds`, `duration_seconds` and `expires_in_seconds` (negative once expired).
+
+`break_target_lease` takes the lease from its holder and returns the new epoch. The holder's next
+commit fails with `HF-LOAD-024`. An empty reason raises `ValueError`; a target that does not exist
+or cannot hold a lease raises `DataFlowError` `HF-LOAD-025`.
 
 ### DataQualityManager
 

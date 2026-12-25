@@ -15,12 +15,12 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from ..data_flow_manager.dataclass.feed_load_result import FeedLoadResult
-from ..data_flow_manager.exceptions import LoadExecutionError
+from ..data_flow_manager.load_dispatcher import LoadDispatcher
 from ..data_quality import DataQualityManager
 from ..data_quality.dataclass.result import CheckResult
 from ..dataclasses.run_snapshot import RunSnapshot
 from ..platform.configurator.dataclasses.context import ConfigurationContext
-from ..platform.exceptions import HanduflowError
+from ..platform.exceptions import HanduflowError, LoadErrors
 from ..platform.logging import StorageFileHandler, StorageRotatingFileHandler
 from ..platform.validation import ValidationResult
 from .feeds import read_feeds, shorten
@@ -30,6 +30,12 @@ if TYPE_CHECKING:
     from ..orchestrator.run_result import RunResult
 
 SCHEMA_VERSION = 1
+
+_AFTER_THE_COMMIT = {
+    LoadErrors.OPTIMIZE_FAILED.code,
+    LoadErrors.VACUUM_FAILED.code,
+    LoadErrors.PARTITIONING_FAILED.code,
+}
 
 STAGES = (
     ("VALIDATION", "Validate"),
@@ -55,6 +61,7 @@ class RunRecorder:
     snapshot: RunSnapshot | None = None
     managers: dict[str, DataQualityManager] = field(default_factory=dict)
     loads: dict[str, FeedLoadResult] = field(default_factory=dict)
+    cut_off: set[str] = field(default_factory=set)
     _clock: float = field(default_factory=time.monotonic)
     _stages: dict[str, _Stage] = field(default_factory=dict)
 
@@ -68,15 +75,12 @@ class RunRecorder:
         finally:
             stage.finished_at = datetime.now()
 
-    def record_loads(self, outcome: object) -> None:
-        """Note the results of the feeds that ran: a PlanResult, or the error of a wave."""
+    def record_loads(self, dispatcher: LoadDispatcher | None) -> None:
+        """Note the results of the feeds that ran, and which ones were still running."""
 
-        results = (
-            outcome.completed_results
-            if isinstance(outcome, LoadExecutionError)
-            else getattr(outcome, "results", None)
-        )
-        self.loads.update({result.unique_identifier: result for result in results or ()})
+        if dispatcher is not None:
+            self.loads.update(dispatcher.finished)
+            self.cut_off = dispatcher.started - set(dispatcher.finished)
 
     # -------------------------------------------------------------- report
 
@@ -159,13 +163,18 @@ class RunRecorder:
         self._add_check_results(feed)
         self._add_pin(feed)
         loaded = self.loads.get(feed["id"])
-        feed["load"] = _load(loaded) if loaded is not None else None
+        feed["load"] = load = _load(loaded) if loaded is not None else None
+        feed["cut_off"] = feed["id"] in self.cut_off
         statuses = {
             run_type: {c["status"] for c in feed["checks"] if c["run_type"] == run_type}
             for run_type in ("PRE_LOAD", "POST_LOAD")
         }
         bad = {"failed", "error"}
-        if loaded is not None and not loaded.success:
+        if feed["cut_off"]:
+            feed["status"], feed["status_text"] = "failed", "Interrupted, result unknown"
+        elif load is not None and load["data_written"]:
+            feed["status"], feed["status_text"] = "failed", "Loaded, maintenance failed"
+        elif loaded is not None and not loaded.success:
             feed["status"], feed["status_text"] = "failed", "Load failed"
         elif loaded is not None and statuses["POST_LOAD"] & bad:
             feed["status"], feed["status_text"] = "failed", "Loaded, check failed"
@@ -181,7 +190,7 @@ class RunRecorder:
     def _add_check_results(self, feed: dict[str, Any]) -> None:
         for run_type, manager in self.managers.items():
             results = [r for r in manager.finished.values() if r.feed_identifier == feed["id"]]
-            stopped = manager.stopped_at
+            stopped = [*manager.could_not_run, manager.stopped_at]
             for check in feed["checks"]:
                 if check["run_type"] != run_type:
                     continue
@@ -198,13 +207,16 @@ class RunRecorder:
                 if found is not None:
                     results.remove(found)
                     check.update(_check(found))
-                elif stopped is not None and stopped in (place, (*place[:2], None)):
+                elif place in stopped or (*place[:2], None) in stopped:
                     check["status"] = "error"
-                    stopped = None
+                    stopped = [s for s in stopped if s not in (place, (*place[:2], None))]
 
     def _add_pin(self, feed: dict[str, Any]) -> None:
-        source = self.snapshot.feed(feed["id"]) if self.snapshot is not None else None
-        pin = self.snapshot.check_pin(feed["id"]) if self.snapshot is not None else None
+        # The checks may have pinned a source again and then raised.
+        checked = self.managers.get("PRE_LOAD")
+        snapshot = (checked.run_snapshot if checked is not None else None) or self.snapshot
+        source = snapshot.feed(feed["id"]) if snapshot is not None else None
+        pin = snapshot.check_pin(feed["id"]) if snapshot is not None else None
         feed["pin"] = None
         if source is None or pin is None:
             return
@@ -232,7 +244,7 @@ class RunRecorder:
             "staging": {
                 "namespace": ".".join(p for p in (staging.catalog, *staging.namespace) if p),
                 "table_name": f"{staging.table_prefix}…{staging.table_suffix}",
-                "format": staging.format,
+                "format": "delta",  # whatever the setting says
             },
             "lease": {
                 "enabled": lease.enabled,
@@ -251,8 +263,11 @@ def _load(loaded: FeedLoadResult) -> dict[str, Any]:
     cause = error.cause if isinstance(error, HanduflowError) else None
     if message and cause is not None and str(cause) not in message:
         message = f"{message}\nCause: {cause}"
+    code = error.code if isinstance(error, HanduflowError) else None
     return {
         "success": result.success,
+        # The data and the progress were committed; only the maintenance after it failed.
+        "data_written": not result.success and code in _AFTER_THE_COMMIT,
         "mode": result.load_mode,
         "started_at": _iso(result.started_at),
         "finished_at": _iso(result.completed_at),
@@ -267,7 +282,7 @@ def _load(loaded: FeedLoadResult) -> dict[str, Any]:
         "lease_epoch": result.lease_epoch,
         "lease_waited_seconds": result.lease_waited_seconds,
         "lease_taken_over_from": result.lease_taken_over_from,
-        "error_code": error.code if isinstance(error, HanduflowError) else None,
+        "error_code": code,
         "error": shorten(message) if message and not result.success else None,
     }
 
@@ -277,8 +292,8 @@ def _check(result: CheckResult) -> dict[str, Any]:
         "status": "passed" if result.is_passed else "failed",
         "rows_checked": result.total_rows,
         "rows_failed": result.failed_rows,
-        "failed_percent": round(float(result.fail_pct), 4),
-        "allowed_percent": round(float(result.threshold_pct), 4),
+        "failed_percent": float(result.fail_pct),
+        "allowed_percent": float(result.threshold_pct),
         "table_version": result.table_version,
     }
 
@@ -306,4 +321,5 @@ def _iso(moment: datetime | None) -> str | None:
 def _seconds(start: datetime | None, end: datetime | None) -> float | None:
     if start is None or end is None:
         return None
-    return round(max((end - start).total_seconds(), 0.0), 3)
+    # With their UTC offsets: the clock of a local time jumps twice a year.
+    return round(max((end.astimezone() - start.astimezone()).total_seconds(), 0.0), 3)

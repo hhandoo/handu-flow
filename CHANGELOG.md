@@ -21,6 +21,7 @@ starting a release, rename `Unreleased` to the version and date.
   `HF-CONFIGURATION-007`), `RunResult.report_path`, `Orchestrator.report_path` and
   `CheckResult.feed_identifier`.
 - `LoadExecutionError.completed_results`: every feed that ran before a failure.
+- `ValidationResult.error_code`, and `RunResult.error_code` for a failed validation.
 - `docs/USER_GUIDE.md`, from installing to production, and a logo.
 - `configurator/`: a desktop app (Windows, WebView2) that guides you through `config.ini`
   and the feed files and checks them with handu-flow's own validation, without Spark or
@@ -103,6 +104,14 @@ starting a release, rename `Unreleased` to the version and date.
   table. The default is no longer copied to the staging and target tables.
 - `APPEND_LOAD` could append a copied row in place of the inserted one, or miss a row in a
   snapshot comparison, when two rows differ only in the type of a value inside a `VARIANT`.
+- `INCREMENTAL_CDC` and `SCD_TYPE_2` missed an update that changed only the type of a value inside
+  a `VARIANT` (the string `2020-01-01` to the date), and the target kept the old value. The row
+  hash now covers the types. Hashes of 1.0.1 are recognised, so nothing counts as changed after
+  an upgrade.
+- A source with a space or one of `,;{}()=` in a column name (Delta column mapping) could not be
+  loaded by any load type.
+- Files and folders whose name starts with a dot, such as `.gitignore`, no longer stop a run when
+  they are in the project folder itself.
 - `custom_selection` read the latest version of every table when the query held a table name
   that Spark's parser repeats (a simple `CASE` over a subquery, `FROM t SELECT ... SELECT
   ...`), or when the columns of a table changed after the run noted its version.

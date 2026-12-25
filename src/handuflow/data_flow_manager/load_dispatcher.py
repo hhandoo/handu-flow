@@ -29,6 +29,10 @@ class LoadDispatcher:
         """Initialize the load strategy registry."""
         self._strategies: dict[str, type[LoadStrategy]] = dict(STRATEGIES)
         self._context = context
+        # Kept while the plan runs, so that a run that is interrupted (which no exception
+        # with results reports) still knows which targets were loaded.
+        self.started: set[str] = set()
+        self.finished: dict[str, FeedLoadResult] = {}
 
     @property
     def _logger(self) -> Logger:
@@ -122,6 +126,13 @@ class LoadDispatcher:
         return wrapped
 
     def _run_feed(self, manifest: LoadManifest, wave_index: int) -> FeedLoadResult:
+        """Execute a single feed manifest and note its result."""
+        feed_id = manifest.feed_meta.unique_identifier
+        self.started.add(feed_id)
+        result = self.finished[feed_id] = self._execute(manifest, wave_index)
+        return result
+
+    def _execute(self, manifest: LoadManifest, wave_index: int) -> FeedLoadResult:
         """Execute a single feed manifest; never raises, failures go in the result."""
         feed_id: str = manifest.feed_meta.unique_identifier
         self._logger.info(f"[Wave {wave_index}] Starting feed: {feed_id}")

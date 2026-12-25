@@ -29,7 +29,8 @@ These are the versions tested. The versions pip accepts are in `pyproject.toml`.
 ## Lifecycle
 
 ```text
-feature branch ──PR──▶ dev        ci-dev.yml: format, lint, mypy, imports, unit tests, e2e smoke
+feature branch ──PR──▶ dev        ci-dev.yml: format, lint, mypy, imports, unit tests, e2e smoke,
+                                  load report page
 dev ──PR──▶ main                  pr-validation.yml: quality, bandit, full tests, build,
                                   twine check, wheel + sdist installed in clean venvs
 main ──Run workflow──▶ release.yml

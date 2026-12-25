@@ -79,7 +79,7 @@ def sample(count: int, shape: str, *, fails: bool = False) -> dict[str, Any]:
     failed: str | None = None
     for feed in feeds:
         feed["wave"] = waves[feed["id"]]
-        feed.update(load=None, status="not_run", status_text="Not loaded")
+        feed.update(load=None, status="not_run", status_text="Not loaded", cut_off=False)
         if feed["wave"] > bad_wave:
             continue
         begin = start + timedelta(seconds=20 + feed["wave"] * 9 + pick.random())
@@ -90,7 +90,7 @@ def sample(count: int, shape: str, *, fails: bool = False) -> dict[str, Any]:
         updated = pick.randrange(90_000) if merges else 0
         breaks = feed["wave"] == bad_wave and failed is None
         feed["load"] = {
-            "success": not breaks, "mode": "UNCHANGED" if quiet else "INCREMENTAL",
+            "success": not breaks, "data_written": False, "mode": "UNCHANGED" if quiet else "INCREMENTAL",
             "started_at": begin.isoformat(),
             "finished_at": (begin + timedelta(seconds=seconds)).isoformat(),
             "duration_seconds": seconds, "rows_read": inserted + updated,
@@ -158,7 +158,27 @@ def sample(count: int, shape: str, *, fails: bool = False) -> dict[str, Any]:
     }  # fmt: skip
 
 
+def oddities() -> dict[str, Any]:
+    """Two feeds with one identifier, a very long name, tiny percentages, cut-off feeds."""
+
+    report = sample(7, "mixed")
+    feeds = report["feeds"]
+    feeds[0]["id"] = feeds[1]["id"] = "twice"
+    feeds[2]["id"] = "sales_europe_customer_order_line_items_daily_snapshot_of_the_warehouse_v2"
+    feeds[3].update(
+        load=None, cut_off=True, status="failed", status_text="Interrupted, result unknown"
+    )
+    feeds[4].update(status="failed", status_text="Loaded, maintenance failed")
+    feeds[4]["load"].update(success=False, data_written=True, error="OPTIMIZE failed")
+    for feed in feeds:
+        for check in feed["checks"]:
+            check.update(rows_checked=50_000_000, rows_failed=20, failed_percent=0.00004)
+    report["totals"] = _totals(feeds)
+    return report  # fmt: skip
+
+
 SAMPLES = {
+    "odd": oddities,
     "mixed300": lambda: sample(300, "mixed", fails=True),
     "series120": lambda: sample(120, "series"),
     "parallel400": lambda: sample(400, "parallel"),

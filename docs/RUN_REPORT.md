@@ -67,7 +67,12 @@ run beside the ones handu-flow supports, the main Spark settings and the project
 | `INCREMENTAL_CDC` | new keys | changed keys | deleted keys |
 | `SCD_TYPE_2` | new versions | versions replaced by a new one | versions ended because the key was deleted |
 
-A failed load counts as nothing written.
+A failed load shows no row counts. That does not always mean that nothing was written:
+
+- **Loaded, maintenance failed** (`HF-LOAD-007`, `-008`, `-027`): the data is in the target. Only
+  `OPTIMIZE`, `VACUUM` or the partitioning after it failed.
+- **Interrupted, result unknown:** the run was stopped while this feed was loading. Its target
+  has either the old or the new data. Run again; that is safe.
 
 ## Settings
 
@@ -98,7 +103,8 @@ folder. An invalid section stops the run with `HF-CONFIGURATION-007`.
 - **It can hold confidential text:** table and column names, the SQL of your checks, and error
   messages, which can quote a value such as a duplicate key. Protect the folder like the logs.
   It never holds the Spark configuration as a whole, environment variables or rows of data.
-- **Do not commit it.** Add `outbound/` to the `.gitignore` of your project.
+- **Do not commit it.** Add `outbound/` to `.gitignore`.
+- **You can rename the folder at any time.** Reports in the old one stay where they are.
 - **Before you go back to an older handu-flow,** move the `outbound` folder away: versions
   without the report refuse folders they do not know.
 

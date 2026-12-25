@@ -199,6 +199,65 @@ try {
     await run("(() => { const s = document.querySelector('.filters select'); s.value = 'failed'; s.dispatchEvent(new Event('change')); })()");
     equal(await run("document.querySelectorAll('tbody tr').length"), 1);
   });
+  await test("a slow click on a block at the edge opens it", async () => {
+    await open("mixed300"); await press("Show at actual size");
+    const spot = await run(`(() => { const c = document.querySelector('.canvas').getBoundingClientRect();
+      for (const b of document.querySelectorAll('.block')) { const r = b.getBoundingClientRect(); if (r.left < c.right - 20 && r.right > c.right + 20 && r.top > c.top + 60 && r.bottom < c.bottom - 160) return { x: r.left + 10, y: r.top + 60, name: b.getAttribute("aria-label").split(",")[0] }; } return null; })()`);
+    ok(spot, "no block lies across the edge");
+    await mouse("mousePressed", spot.x, spot.y); await wait(200); await mouse("mouseReleased", spot.x, spot.y); await settle();
+    equal(await run("document.querySelector('.details h2')?.textContent"), spot.name);
+  });
+  await test("Enter opens a feed after the diagram was dragged", async () => {
+    await open("small");
+    const b = await box(".block");
+    await mouse("mousePressed", b.x + 40, b.y + 40);
+    for (let i = 1; i <= 5; i++) await mouse("mouseMoved", b.x + 40 + i * 20, b.y + 40, { buttons: 1 });
+    await mouse("mouseReleased", b.x + 140, b.y + 40);
+    await run("document.querySelector('.block[tabindex=\"0\"]').focus()");
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }); await settle();
+    equal(await run("document.querySelector('.details').hidden"), false);
+  });
+  await test("feeds with one identifier, long names, tiny percentages, results that are not known", async () => {
+    await open("odd"); await tab(1);
+    equal(await run("[...document.querySelectorAll('td .link')].every((l) => l.getBoundingClientRect().right <= l.closest('td').getBoundingClientRect().right)"), true, "names stay in their cell");
+    const file = await run("(() => { const row = [...document.querySelectorAll('tbody tr')].find((r) => r.cells[0].textContent === 'twice'); const target = row.cells[4].textContent; row.querySelector('.link').click(); return target; })()");
+    await settle(); await settle();
+    ok((await run("document.querySelector('.details').textContent")).includes(file), "the link opened the other feed");
+    equal(await run("document.activeElement === document.querySelector('.details h2')"), true, "focus is in the details");
+    await tab(2);
+    const cells = await run("[...document.querySelectorAll('tbody tr')].map((r) => r.cells[8].textContent)");
+    ok(cells.length > 0 && cells.every((text) => text === "<0.0001%"), `shown as ${cells[0]}`);
+    await tab(3);
+    equal(await run("[...document.querySelectorAll('.lane .who')].every((w) => w.querySelector('svg'))"), true, "every feed has its result as a sign");
+    ok(await run("[...document.querySelectorAll('.lane .who .link')].every((l) => l.getBoundingClientRect().width > 30 && l.getBoundingClientRect().right <= l.closest('.who').getBoundingClientRect().right + 1)"), "names in the timeline are cut away");
+    await tab(0); await press("Show at actual size");
+    const text = await run("[...document.querySelectorAll('.block')].map((b) => b.textContent).join('\\n')");
+    ok(text.includes("the target may have changed") && text.includes("The data was written"), "unknown results look like nothing happened");
+  });
+  await test("on paper: the diagram fits, tables are whole, bars show", async () => {
+    for (const [name, index] of [["small", 0], ["mixed300", 0], ["mixed300", 1], ["mixed300", 2], ["small", 3]]) {
+      await open(name); await tab(index);
+      const { data } = await send("Page.printToPDF", { preferCSSPageSize: true, printBackground: false });
+      writeFileSync(join(shots, `print_${name}_${index}.pdf`), Buffer.from(data, "base64"));
+    }
+    for (const name of ["small", "mixed300"]) {
+      await open(name);
+      await send("Emulation.setDeviceMetricsOverride", { width: 1046, height: 718, deviceScaleFactor: 1, mobile: false });
+      await run("dispatchEvent(new Event('beforeprint'))");
+      await send("Emulation.setEmulatedMedia", { media: "print" }); await wait(200);
+      const bottom = await run("Math.max(...[...document.querySelectorAll('.block')].map((b) => b.getBoundingClientRect().bottom))");
+      ok(bottom > 200 && bottom <= 718, `${name}: the diagram ends at ${Math.round(bottom)} on a page of 718`);
+      await send("Emulation.setEmulatedMedia", { media: "" });
+    }
+    await open("mixed300"); await tab(1);
+    await send("Emulation.setEmulatedMedia", { media: "print" });
+    await send("Emulation.setDeviceMetricsOverride", { width: 1046, height: 718, deviceScaleFactor: 1, mobile: false });
+    await wait(200);
+    const right = await run("Math.max(...[...document.querySelectorAll('td, th')].map((c) => c.getBoundingClientRect().right))");
+    await send("Emulation.setEmulatedMedia", { media: "" });
+    ok(right <= 1046, `the table is ${Math.round(right)} px wide on a page of 1046`);
+  });
   await test("no script error, no policy violation, no request to anywhere", async () => {
     equal(problems, []);
     equal(requests.filter((url) => !url.startsWith("file:") && !url.startsWith("data:")), []);

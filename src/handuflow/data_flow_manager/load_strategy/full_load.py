@@ -34,6 +34,7 @@ from .base import (
     TableState,
     TargetMoved,
     col,
+    creation_properties,
     load_timestamp,
 )
 from .fencing import CreateRaced, check_pin_table_id, creating, pin_version, snapshot_pin
@@ -196,12 +197,14 @@ class FullLoadStrategy(LoadStrategy):
             # hold something else than the properties say.
             self._set_table_properties(target, {SELECTION_PROPERTY: SELECTION_UNKNOWN})
         partition_columns = self.load_manifest.feed_specs.partition_columns
+        if target_state is not None:
+            self._enable_column_mapping(target.table_identifier, staged.schema)
 
         def create(frame: DataFrame, options: dict[str, str]) -> None:
             # Initial load of a new target (C38): data, schema, partitioning and the
             # progress properties in its one creating commit (7. is part of 6.).
             creator = frame.writeTo(target.table_identifier).using("delta")
-            for key, value in properties.items():
+            for key, value in (properties | creation_properties(frame.schema)).items():
                 creator = creator.tableProperty(key, value)
             for key, value in options.items():
                 creator = creator.option(key, value)

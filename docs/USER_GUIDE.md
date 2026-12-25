@@ -72,16 +72,25 @@ editor. It is a desktop app with a form for each setting, and checks your change
 handu-flow's own rules before it saves them.
 
 Keep the project in Git and review changes like code: its SQL runs with the rights of your
-Spark session.
+Spark session. Every folder and file in the project folder must have a lower snake_case name
+(`sales_eu`, not `Sales-EU`). Names that start with a dot, such as `.gitignore`, are allowed in
+the project folder itself. Put a `README.md` in the folder above.
 
 ## 4. Choose a load type
 
 | You want the target to hold | Use | Needs |
 |---|---|---|
-| a copy of the source, rewritten when it changes | `FULL_LOAD` | nothing |
+| a copy of the source, rewritten when it changes | `FULL_LOAD` | a target table you can give up (see below) |
 | every row that was ever added | `APPEND_LOAD` | change feed; a source that only grows |
 | the current state, updated in place | `INCREMENTAL_CDC` | change feed; a unique key without NULLs |
 | the current state and the history of every key | `SCD_TYPE_2` | change feed; a unique key without NULLs |
+
+> **A `FULL_LOAD` replaces the target table, data and columns, also a table that another job
+> filled.** Use a new table name. The other three load types refuse a table handu-flow did not
+> create.
+
+A source that is not a Delta table, or a view, has no version: a `FULL_LOAD` of it rewrites the
+target in every run.
 
 A target belongs to one load type. To change it later, the target has to be loaded again from
 the start; for `APPEND_LOAD` and `SCD_TYPE_2` that can lose rows or history the source no
@@ -89,8 +98,9 @@ longer has. More: [Choosing a load type](load-types.md#choosing-a-load-type).
 
 ## 5. Add checks and dependencies
 
-A `PRE_LOAD` check reads the source. If it fails, nothing is loaded. A `POST_LOAD` check reads
-the target after the loads; if it fails the run fails, but the loaded data stays.
+Every feed needs at least one check. A `PRE_LOAD` check reads the source. If it fails, nothing
+is loaded. A `POST_LOAD` check reads the target after the loads; if it fails the run fails, but
+the loaded data stays.
 
 ```yaml
 data_quality_checks:
@@ -103,17 +113,33 @@ data_quality_checks:
       - name: "duplicate_check"
 ```
 
-When a feed reads what another feed writes, say so:
+When a feed reads the table another feed writes, it needs two things: `depends_on`, and an
+`enforce_schema` with the columns to take. A target also holds handu-flow's own columns
+(`__x_run_id` and so on), and a source with those is refused with `HF-LOAD-015`.
 
 ```yaml
 feed_meta:
   unique_identifier: "customer_report"
   depends_on: ["customers"]
   vacuum_hours: 168
+
+feed_specs:
+  primary_key: "customer_id"
+  enforce_schema:
+    type: "struct"
+    fields:
+      - {name: "customer_id", type: "integer", nullable: true, metadata: {}}
+      - {name: "name", type: "string", nullable: true, metadata: {}}
 ```
 
+If the second feed is not a `FULL_LOAD`, the first one's target needs the Change Data Feed too.
+Set `spark.databricks.delta.properties.defaults.enableChangeDataFeed` to `true` on the Spark
+session before the first run, so that new tables get it. More:
+[Feeds that read another feed's target](load-types.md#feeds-that-read-another-feeds-target).
+
 All `PRE_LOAD` checks run before the first load. So do not put one on a table that another
-feed of the project creates: in the first run it does not exist yet, and the run stops. Use a
+feed of the project writes. In the first run it does not exist yet, and the run stops. In later
+runs the check sees the data from before the run, not the rows that are loaded. Use a
 `POST_LOAD` check of the feed that writes it.
 
 handu-flow sorts the feeds into waves. Feeds of one wave load at the same time, and the next
@@ -145,7 +171,7 @@ print(result.success, result.stage, result.reason, result.report_path)
 ```
 
 The first run of a feed loads the whole source. Later runs load what changed, and a feed whose
-source did not change finishes without writing.
+Delta source did not change finishes without writing.
 
 ## 8. Read the report
 
@@ -188,7 +214,7 @@ Look at the top of the report, or at `result.stage`.
 | Validate (`VALIDATION`) | nothing | Correct the file the message names. |
 | Reserve targets (`LOAD_LEASE`) | nothing | Another run holds a target. Wait for it, then run again. |
 | Pre-load checks (`PRE_LOAD_CHECKS`) | nothing | Correct the source data, or the check. |
-| Load (raises `HF-DISPATCH-002`) | the feeds shown as loaded | Correct the cause and run again. Feeds that are up to date are not loaded twice. |
+| Load (raises `HF-DISPATCH-002`) | the feeds shown as loaded, and those shown as "Loaded, maintenance failed" | Correct the cause and run again. Feeds that are up to date are not loaded twice. |
 | Post-load checks (`POST_LOAD_CHECKS`) | every feed | Look at the target. The data is already there. |
 
 Running again is always safe: a load that was interrupted continues from the last version it
@@ -199,7 +225,7 @@ Errors you may meet, and where to read on:
 | Code | In short |
 |---|---|
 | `HF-LOAD-012` | The changes since the last load cannot be read, for example because the source's retention is too short. **Do not drop the target**; follow [this section](load-types.md#source-versions-older-than-the-retention). |
-| `HF-LOAD-017`, `HF-LOAD-018` | The key has a NULL or a duplicate. Correct the source. |
+| `HF-LOAD-017`, `HF-LOAD-018` | The key has a NULL or a duplicate. Correct the source. When the target was loaded before, also follow [these steps](load-types.md#after-a-bad-key); the bad change stays in the change feed, so running again is not enough. **Do not drop the target.** |
 | `HF-LOAD-019` | The source's schema changed in a way the target cannot follow ([rules](load-types.md#schema-changes-in-the-source)). |
 | `HF-LOAD-021` | Reading failed for another reason, such as the network. Run again. |
 | `HF-LOAD-023` | Another run holds the target. |
@@ -221,8 +247,11 @@ All codes: [ERROR_CODES.md](ERROR_CODES.md).
 - Try it on your platform with tables you can afford to lose. handu-flow is tested on local
   Spark; Databricks, Unity Catalog and cloud object stores are not verified yet.
 - Let only handu-flow write its targets. Other writers are not held back by its leases.
-- Add a unique-key check (`null_check` and `duplicate_check`) to each `INCREMENTAL_CDC` and
-  `SCD_TYPE_2` source.
+- Add `null_check` and `duplicate_check` to the key of each `INCREMENTAL_CDC` and `SCD_TYPE_2`
+  source that no other feed writes. `duplicate_check` looks at one column: for a
+  `composite_key` use `null_check` on each column and a `custom_check` with
+  `GROUP BY` over all of them.
+- Check that no `FULL_LOAD` target is a table that something else fills.
 - Set the retention of each change-feed source above the longest pause you expect.
 - Keep a backup of `APPEND_LOAD` and `SCD_TYPE_2` targets: they hold rows the source may no
   longer have.

@@ -9,9 +9,9 @@ Severity: **P1** wrong or lost data, or a guarantee broken, in a realistic case;
 | Severity | Confirmed | Fixed | Open |
 |---|---|---|---|
 | P0 | 0 | 0 | 0 |
-| P1 | 8 | 8 | 0 |
-| P2 | 33 | 33 | 0 |
-| P3 | 51 | 51 | 0 |
+| P1 | 10 | 10 | 0 |
+| P2 | 40 | 40 | 0 |
+| P3 | 55 | 55 | 0 |
 
 Another 18 suspected defects were examined and rejected (last section).
 
@@ -125,6 +125,19 @@ Limits that remain by design are in `docs/load-types.md` and in
 | L-9 | P1 | fixed | With the target lease on, a feed that reads another feed's target took lease commits for new data: a chained `FULL_LOAD` was loaded again by every run, and an `APPEND_LOAD` behind it appended all rows again (development builds only, never released) | `full/test_qa_full_chain.py`, `unit/test_housekeeping.py` |
 | L-10 | P2 | fixed | Delta's change feed also returns some timestamps before 1900 changed (by up to an hour, once by a day), depending on the time zone of the JVM; they were loaded like that | `adversarial/test_qa_feed_values_append.py` |
 | L-11 | P3 | fixed | A valid text that spells out how the row hash writes an invalid one had the same hash (development builds only) | `adversarial/test_qa_feed_values.py` |
+| L-12 | P2 | fixed | An incremental load whose first commit to read was older than the source's `delta.deletedFileRetentionDuration` failed with "run the load again", which never helped; so did a snapshot comparison and an `APPEND_LOAD` that needs the last loaded version. The error now names the setting and the way out, without losing anything | `adversarial/test_qa_source_older_than_retention.py` |
+| L-13 | P1 | fixed | With a `NOT NULL` `DATE` column holding days from 1582-10-05 to 1582-10-14, keyed loads could delete or miss such rows, and `APPEND_LOAD` could append 1582-10-15 instead (development builds only) | `adversarial/test_qa_gap_dates_not_null.py` |
+| L-14 | P2 | fixed | Text or `BINARY` that is not valid UTF-8 in a partition column was stored as other bytes; a keyed target partitioned on its key could get a row twice | `adversarial/test_qa_adversarial_partitions.py` |
+| L-15 | P2 | fixed | `APPEND_LOAD` could append a copied row in place of the inserted one, or miss a row in a snapshot comparison, when two rows differ only in the type of a value inside a `VARIANT` | `adversarial/test_qa_append_variant_types.py` |
+| L-16 | P2 | fixed | `custom_selection` read the latest version of every table when the query held a repeated table name, or when a table's columns changed after the run noted its version (development builds only) | `full/test_qa_full_selection_pins.py` |
+| L-17 | P3 | fixed | After an upgrade from 1.0.1, a column added to a source with a `MAP` column made every touched row count as changed | `adversarial/test_qa_map_hash_of_older_release.py` |
+| L-18 | P2 | fixed | A source with a column `DEFAULT` could not be loaded by any load type: the staging table took over the default and Delta refused it. Nothing was written | `adversarial/test_qa_source_column_defaults.py` |
+| L-19 | P1 | fixed | `INCREMENTAL_CDC` and `SCD_TYPE_2` missed an update that changed only the type of a value inside a `VARIANT`; the load succeeded and the target kept the old value, also after a snapshot comparison | `adversarial/test_qa_variant_type_changes.py` |
+| L-20 | P2 | fixed | A source with a space or one of `,;{}()=` in a column name (Delta column mapping) could not be loaded by any load type. Nothing was written | `adversarial/test_qa_source_column_names.py` |
+| L-21 | P3 | fixed | Load report (new in this version): a run interrupted during the load showed feeds that had loaded as "Not loaded"; failed maintenance looked as if nothing was written; durations were wrong when the clock changed; checks of moving sources were marked wrongly | `unit/test_reporting.py` |
+| L-22 | P2 | fixed | Load report: after a change of `[OUTBOUND] directory_name`, the old report folder stopped every run at validation | `unit/test_reporting.py` |
+| L-23 | P3 | fixed | Load report page: a slow click on a block at the edge, Enter after dragging, printing, links between feeds with one identifier | `ui/check_report.mjs` |
+| L-24 | P3 | fixed | `.gitignore` or `.git` in the project folder stopped every run at validation | `unit/test_reporting.py` |
 
 ## Examined and rejected
 

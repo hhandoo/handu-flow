@@ -35,6 +35,7 @@ from pyspark.sql.types import (
     StructType,
     TimestampType,
     VarcharType,
+    VariantType,
 )
 
 from ...dataclasses.address import Address
@@ -124,6 +125,13 @@ _HASH_JSON_OPTIONS = {
 
 _MICROS_PER_DAY = 86_400_000_000
 
+# How many arrays or objects inside a VARIANT are opened to find the type of each element.
+_VARIANT_LEVELS = 4
+
+# Delta refuses these characters in the column names of a table without column mapping.
+_MAPPED_NAME = re.compile(r"[ ,;{}()\n\t=]")
+COLUMN_MAPPING_PROPERTY = "delta.columnMapping.mode"
+
 # LoadResult.load_mode values.
 MODE_INITIAL = "INITIAL"
 MODE_INCREMENTAL = "INCREMENTAL"
@@ -196,7 +204,15 @@ def _hash_value(value: Column, data_type: DataType) -> Column | None:
       its entries, sorted by key. Any other map keeps its shape, with its entries
       sorted by key: a map has no order, and Delta's change feed returns the
       entries in another order than the table holds them.
+    * A VARIANT becomes its value together with the types it holds: '2020-01-01' as a
+      string and as a date are two values, but to_json writes both the same.
     """
+
+    if isinstance(data_type, VariantType):
+        return F.when(
+            value.isNotNull(),
+            F.struct(_variant_types(value, _VARIANT_LEVELS).alias("type"), value.alias("value")),
+        )
 
     if isinstance(data_type, (StringType, CharType, VarcharType)):
         marked = F.concat(F.make_valid_utf8(value), F.lit("\ufffd"), F.hex(value.cast("binary")))
@@ -248,6 +264,47 @@ def _hash_value(value: Column, data_type: DataType) -> Column | None:
     return None
 
 
+def _variant_types(value: Column, levels: int) -> Column:
+    """The types a VARIANT holds, as text.
+
+    schema_of_variant gives one type for all elements of an array, so the elements of a
+    value with an array are looked at one by one, ``levels`` deep.
+    """
+
+    types = F.schema_of_variant(value)
+    if levels == 0:
+        return types
+    elements = F.coalesce(
+        F.try_variant_get(value, "$", "array<variant>"),
+        F.map_values(F.try_variant_get(value, "$", "map<string,variant>")),
+    )
+    inner = F.transform(elements, lambda item: _variant_types(item, levels - 1))
+    return F.when(
+        types.contains("ARRAY<"), F.concat(types, F.lit("["), F.concat_ws("|", inner), F.lit("]"))
+    ).otherwise(types)
+
+
+def needs_column_mapping(data_type: DataType) -> bool:
+    """Whether a column name, also a nested one, needs Delta's column mapping."""
+
+    if isinstance(data_type, StructType):
+        return any(
+            _MAPPED_NAME.search(field_.name) is not None or needs_column_mapping(field_.dataType)
+            for field_ in data_type.fields
+        )
+    if isinstance(data_type, ArrayType):
+        return needs_column_mapping(data_type.elementType)
+    if isinstance(data_type, MapType):
+        return needs_column_mapping(data_type.keyType) or needs_column_mapping(data_type.valueType)
+    return False
+
+
+def creation_properties(schema: StructType) -> dict[str, str]:
+    """The Delta properties a new table needs to hold columns with these names."""
+
+    return {COLUMN_MAPPING_PROPERTY: "name"} if needs_column_mapping(schema) else {}
+
+
 def sorted_map(value: Column) -> Column:
     """A map with its entries in the order of their keys.
 
@@ -274,7 +331,9 @@ def _needs_rewrite(data_type: DataType) -> bool:
     to_json from their internal value, which is deterministic, so they are kept.
     """
 
-    if isinstance(data_type, (StringType, CharType, VarcharType, DateType, TimestampType)):
+    if isinstance(
+        data_type, (StringType, CharType, VarcharType, DateType, TimestampType, VariantType)
+    ):
         return True
     if isinstance(data_type, ArrayType):
         return _needs_rewrite(data_type.elementType)
@@ -885,6 +944,7 @@ class LoadStrategy(ABC):
         tag = f"handuflow:staging:{self.configuration_context.run_id}:{uuid.uuid4()}"
         frame = _without_column_defaults(frame)
         writer = frame.write.format("delta").mode("overwrite").option("userMetadata", tag)
+        writer = writer.options(**creation_properties(frame.schema))
         try:
             # The scan of the source runs here: an unreadable source file fails the load.
             with self._strict_file_reads():
@@ -1020,6 +1080,32 @@ class LoadStrategy(ABC):
                 target=self.load_manifest.target_address.table_identifier,
                 columns=[name for name, flag in row.asDict().items() if flag],
             )
+
+    def _enable_column_mapping(self, target: str, schema: StructType) -> None:
+        """Turn on column mapping for an existing target that gets a name which needs it.
+
+        Delta refuses such a column otherwise, and never turns the mapping on by itself.
+        One ALTER TABLE commit right before the data commit; a re-run finds it done.
+        """
+
+        if not needs_column_mapping(schema):
+            return
+        row = self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
+            f"DESCRIBE DETAIL {target}"
+        ).first()
+        properties = (row["properties"] if row is not None else None) or {}
+        if properties.get(COLUMN_MAPPING_PROPERTY, "none").lower() != "none":
+            return
+        self.configuration_context.logging.logger.info(
+            "Feed %s: a column name needs Delta's column mapping, so it is turned on for %s.",
+            self.feed_id,
+            target,
+        )
+        # ALTER cannot be fenced: check the run's lease right before it (C30).
+        self._fence.check_unfenced("column mapping")
+        self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
+            f"ALTER TABLE {target} SET TBLPROPERTIES ('{COLUMN_MAPPING_PROPERTY}' = 'name')"
+        )
 
     def _staging_replaced(self, error: BaseException) -> bool:
         """Whether a job failed because another run replaced this load's staging table."""

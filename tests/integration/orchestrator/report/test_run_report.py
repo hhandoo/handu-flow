@@ -17,6 +17,14 @@ from handuflow import Orchestrator
 from handuflow.orchestrator.run_result import RunStage
 from handuflow.reporting import writer
 
+BUSINESS = {
+    "type": "struct",
+    "fields": [
+        {"name": "id", "type": "integer", "nullable": True, "metadata": {}},
+        {"name": "name", "type": "string", "nullable": True, "metadata": {}},
+    ],
+}
+
 
 class Project:
     def __init__(self, spark: SparkSession, root: Path) -> None:
@@ -68,7 +76,11 @@ class Project:
             "load_details": {"type": load_type},
             "source": {**table, "name": source},
             "target": {**table, "name": f"{name}_t"},
-            "feed_specs": {"primary_key": "id"},
+            "feed_specs": {
+                "primary_key": "id",
+                # The target of another feed also holds handu-flow's own columns.
+                **({"enforce_schema": BUSINESS} if depends_on else {}),
+            },
             "data_quality_checks": checks,
         }
         (self.root / "feed_configuration" / f"{name}.yml").write_text(

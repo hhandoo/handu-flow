@@ -57,6 +57,7 @@ from .base import (
     TableState,
     TargetMoved,
     col,
+    creation_properties,
     is_reserved_column,
     load_timestamp,
     quote,
@@ -99,7 +100,6 @@ _AT_L = "__x_hf_at_l"
 _BROADCAST_IMAGES = 500_000
 
 CHANGE_FEED_ENABLED_PROPERTY = "delta.enableChangeDataFeed"
-COLUMN_MAPPING_PROPERTY = "delta.columnMapping.mode"
 TIMESTAMP_NTZ_FEATURE = "timestampNtz"
 
 #: Target property an operator sets to make the next run compare source snapshots
@@ -411,6 +411,7 @@ class IncrementalLoadStrategy(LoadStrategy):
             self._check_target_unchanged(target_state)
             self._check_before_target_write(context)
             self._enable_required_features(staged.schema)
+            self._enable_column_mapping(target.table_identifier, staged.schema)
             counts = self._from_staging(lambda: self._load_target(staged, context))
             self._check_staging_unchanged()
             self._check_progress_unchanged(target_state, pinned)
@@ -1335,7 +1336,8 @@ class IncrementalLoadStrategy(LoadStrategy):
         altered = any(row["altered"] for row in probe)
         reduced = self._resolve_ambiguous_keys(flagged, reduced, context, altered)
         recomputed = self._recomputed_hashes(
-            reduced.select(*[col(name) for name in context.business_columns]).schema
+            reduced.select(*[col(name) for name in context.business_columns]).schema,
+            keys=reduced.where(F.col(_IS_UPSERT)).select(*[col(name) for name in key]),
         )
         if recomputed is not None:
             upserts = reduced.where(F.col(_IS_UPSERT))
@@ -1568,12 +1570,15 @@ class IncrementalLoadStrategy(LoadStrategy):
         )
         return ChangeSet(frame=frame, rows_read=rows_read, mode=MODE_SNAPSHOT_COMPARISON)
 
-    def _recomputed_hashes(self, schema: StructType) -> DataFrame | None:
+    def _recomputed_hashes(
+        self, schema: StructType, keys: DataFrame | None = None
+    ) -> DataFrame | None:
         """Key and row hash of the target's current rows, worked out from their values.
 
-        Releases up to 1.0.1 hashed a map in its stored order, so the hash recorded in the
-        target can differ from today's although the row holds the same values. That is not
-        a change. None when the recorded hashes are enough: without a map column, or when
+        Releases up to 1.0.1 hashed a map in its stored order and a VARIANT without the
+        types it holds, so the hash recorded in the target can differ from today's although
+        the row holds the same values. That is not a change. ``keys`` limits the rows to
+        those keys. None when the recorded hashes are enough: without such a column, or when
         the target has a column that ``schema`` does not (its value is part of the recorded
         hash). A column the source added is NULL in the target, which no hash shows.
         """
@@ -1581,9 +1586,13 @@ class IncrementalLoadStrategy(LoadStrategy):
         current = self._current_target_rows()
         business = {name.lower() for name in current.columns if not is_reserved_column(name)}
         if not business <= {name.lower() for name in schema.fieldNames()} or not any(
-            "map<" in field_.dataType.simpleString() for field_ in schema.fields
+            kind in field_.dataType.simpleString()
+            for field_ in schema.fields
+            for kind in ("map<", "variant")
         ):
             return None
+        if keys is not None:
+            current = current.join(keys, on=self.business_key_columns, how="left_semi")
         return self._hashes_of_values(current, schema)
 
     def _hashes_of_values(self, current: DataFrame, schema: StructType) -> DataFrame:
@@ -1606,7 +1615,8 @@ class IncrementalLoadStrategy(LoadStrategy):
 
         def create(frame: DataFrame, options: dict[str, str]) -> None:
             writer = self._initial_target_frame(frame, context).writeTo(target).using("delta")
-            for key, value in self._progress_properties(pinned).items():
+            properties = self._progress_properties(pinned) | creation_properties(frame.schema)
+            for key, value in properties.items():
                 writer = writer.tableProperty(key, value)
             for key, value in options.items():
                 writer = writer.option(key, value)

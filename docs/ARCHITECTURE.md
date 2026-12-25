@@ -114,8 +114,7 @@ behaviour each type guarantees is specified in [load-types.md](load-types.md).
   already committed stay committed.
 - Incremental loads are safe to re-run: progress is recorded after the data commit, and
   a repeated range does not duplicate or lose rows ([load-types.md](load-types.md#re-runs)).
-- No two feeds may target the same table (enforced by validation for the change-feed
-  types).
+- No two feeds may target the same table (enforced by validation for every load type).
 - Overlapping runs of a project are serialised per target by a lease stored in the
   target's own Delta log; a stale run's data commits are fenced by Delta's idempotent
   transaction ids. Each run loads the source versions its `PRE_LOAD` checks read.

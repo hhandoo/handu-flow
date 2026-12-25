@@ -220,8 +220,10 @@ function blockContent(feed) {
         feed.load && h("span", null, lasted(feed.load.duration_seconds)))),
     h("div", { class: "rows" }, figures.length
       ? figures.map(([label, value]) => h("div", null, h("b", null, short(value)), h("span", null, label)))
-      : h("div", null, h("b", null, "–"), h("span", null, feed.load ? "The load failed; open for the reason" : "Not loaded in this run"))));
+      : h("div", null, h("b", null, "–"), h("span", null, loadText(feed)))));
 }
+
+const loadText = (feed) => feed.cut_off ? "Interrupted; the target may have changed" : !feed.load ? "Not loaded in this run" : feed.load.data_written ? "The data was written; open for the reason" : "The load failed; open for the reason";
 
 let diagram = null;
 function buildDiagram() {
@@ -255,9 +257,9 @@ function buildDiagram() {
     const block = h("button", { class: "block", type: "button", tabindex: "-1", "data-status": feed.status, "aria-label": `${feed.id}, ${typeName(feed)}, ${feed.status_text}` },
       h("div", { class: "brief" }, h("b", null, feed.id), h("span", null, icon(STATE_ICON[feed.status]), h("i", null, feed.status_text))));
     hint(block, () => view.k < .5 ? `${feed.id}\n${typeName(feed)}: ${feed.status_text}\n${feed.source.table || "–"} to ${feed.target.table || "–"}` : "");
-    block.addEventListener("click", () => { if (!dragged) choose(feed); });
+    block.addEventListener("click", (event) => { if (!dragged || !event.detail) choose(feed); });
     block.addEventListener("dblclick", () => focusOn(feed));
-    block.addEventListener("focus", () => reveal(feed));
+    block.addEventListener("focus", () => { if (!pointers.size) reveal(feed); });
     block.addEventListener("keydown", (event) => walk(event, feed));
     blocks.set(feed.key, block);
     world.append(place(block, spot.x, spot.y));
@@ -415,6 +417,8 @@ function buildDiagram() {
     panel.hidden = !feed; panel.scrollTop = 0;
     if (feed && firstBlock) { for (const block of blocks.values()) block.tabIndex = -1; blocks.get(feed.key).tabIndex = 0; }
     mark();
+    /* Whoever came by a link goes on reading in the details. */
+    if (feed && (move || !document.activeElement || document.activeElement === document.body)) panel.querySelector("h2").focus({ preventScroll: true });
     if (feed) requestAnimationFrame(() => (move ? focusOn(feed) : reveal(feed)));
   }
   const button = (label, text, action) => h("button", { type: "button", "aria-label": label, title: label, onclick: action }, text);
@@ -438,12 +442,26 @@ function buildDiagram() {
       if (failed) center(failed, .8, false);
     }
   }
+  /* On paper the whole diagram is fitted into one landscape page. */
+  let screen = null;
+  addEventListener("beforeprint", () => {
+    screen = { ...view };
+    const cw = 1000, ch = 430; // what the header and a problem leave of an A4 page
+    view.k = Math.min(1, cw / plan.width, ch / plan.height); view.x = 0; view.y = 0;
+    world.classList.remove("glide");
+    world.style.transform = `scale(${view.k})`;
+    canvas.style.setProperty("--paper", `${Math.ceil(plan.height * view.k) + 8}px`);
+    world.classList.toggle("far", view.k < .5); world.classList.toggle("dots", view.k < .17);
+    if (view.k >= .5) for (const feed of feeds) if (!full.has(feed.key)) { full.add(feed.key); blocks.get(feed.key).prepend(blockContent(feed)); }
+  });
+  addEventListener("afterprint", () => { if (screen) { Object.assign(view, screen); screen = null; apply(); } });
   return { root, choose };
 }
 
 /* ---- details of one feed ---- */
 const facts = (rows) => h("dl", { class: "facts" }, rows.filter((row) => row && row[1] !== null && row[1] !== undefined && row[1] !== "").map(([name, value]) => [h("dt", null, name), h("dd", null, value)]));
-const feedLink = (id) => byId.has(id) ? h("button", { class: "link", type: "button", onclick: () => openFeed(byId.get(id)) }, id) : `${id} (not in this project)`;
+const linkTo = (feed) => h("button", { class: "link", type: "button", onclick: () => openFeed(feed) }, feed.id);
+const feedLink = (id) => byId.has(id) ? linkTo(byId.get(id)) : `${id} (not in this project)`;
 const links = (ids) => ids.length ? ids.map(feedLink) : null;
 const CHECK_STATE = { passed: "Passed", failed: "Failed", error: "Could not run", not_run: "Not run" };
 function details(feed, close) {
@@ -456,12 +474,12 @@ function details(feed, close) {
     return [h("h3", null, `${title}: ${checkText(checkSummary(feed, runType))}`), list.length ? list.map(checkItem) : h("p", { class: "note" }, empty)];
   };
   return [
-    h("header", null, h("h2", null, feed.id), h("button", { class: "close", type: "button", "aria-label": "Close details", onclick: close }, icon("close"))),
+    h("header", null, h("h2", { tabindex: "-1" }, feed.id), h("button", { class: "close", type: "button", "aria-label": "Close details", onclick: close }, icon("close"))),
     state(feed.status, feed.status_text),
     load && load.error ? h("div", { class: "message" }, load.error_code && !load.error.includes(load.error_code) ? `[${load.error_code}] ` : null, load.error) : null,
     h("h3", null, "Result"),
     facts([
-      ["Load type", typeName(feed)], ["What it did", load && load.success ? MODES[load.mode] || load.mode : load ? "The load failed" : "Not loaded in this run"],
+      ["Load type", typeName(feed)], ["What it did", load && load.success ? MODES[load.mode] || load.mode : load && load.data_written ? "The data was written; the maintenance after it failed" : load ? "The load failed" : loadText(feed)],
       ...(load && load.success ? [["Rows read", count(load.rows_read)], ...rowFigures(feed).map(([name, value]) => [name, count(value)])] : []),
       ["Duration", load && lasted(load.duration_seconds)], ["Started", load && moment(load.started_at)], ["Finished", load && moment(load.finished_at)],
       ["Wave", String(feed.wave)],
@@ -483,7 +501,7 @@ function details(feed, close) {
       ["Took over from", load && load.lease_taken_over_from && `Run ${load.lease_taken_over_from}, whose lease had expired`]]),
   ].flat(3).filter(Boolean);
 }
-const percent = (value) => `${Number(value).toLocaleString("en-US", { maximumFractionDigits: 4 })}%`;
+const percent = (value) => value > 0 && value < .0001 ? "<0.0001%" : `${Number(value).toLocaleString("en-US", { maximumFractionDigits: 4 })}%`;
 const checkNumbers = (check) => check.rows_checked === undefined ? null : `${count(check.rows_failed)} of ${plural(check.rows_checked, "row")} failed (${percent(check.failed_percent)}, ${percent(check.allowed_percent)} allowed)`;
 function checkItem(check) {
   return h("div", { class: "check" }, state(check.status, CHECK_STATE[check.status]), ` ${check.name}${check.column ? ` on ${check.column}` : ""}`,
@@ -518,7 +536,7 @@ function feedsView() {
   const columns = [["Feed", (f) => f.id.toLowerCase()], ["Result", (f) => f.status_text], ["Load type", typeName], ["Source", (f) => f.source.table], ["Target", (f) => f.target.table], ["Wave", (f) => f.wave, true],
     ["Rows read", loaded("rows_read"), true], ["Inserted", loaded("rows_inserted"), true], ["Updated", loaded("rows_updated"), true], ["Deleted", loaded("rows_deleted"), true],
     ["Pre-load checks", (f) => checkSummary(f, "PRE_LOAD").passed, true], ["Post-load checks", (f) => checkSummary(f, "POST_LOAD").passed, true], ["Duration", (f) => f.load ? f.load.duration_seconds : null, true]];
-  const table = sortable(columns, feeds, (feed) => h("tr", null, h("td", { class: "wide" }, feedLink(feed.id)), h("td", null, state(feed.status, feed.status_text)), h("td", null, typeName(feed)),
+  const table = sortable(columns, feeds, (feed) => h("tr", null, h("td", { class: "wide" }, linkTo(feed)), h("td", null, state(feed.status, feed.status_text)), h("td", null, typeName(feed)),
     h("td", { class: "wide" }, feed.source.table || "–"), h("td", { class: "wide" }, feed.target.table || "–"), h("td", { class: "number" }, feed.wave),
     ["rows_read", "rows_inserted", "rows_updated", "rows_deleted"].map((name) => h("td", { class: "number" }, count(loaded(name)(feed)))),
     ["PRE_LOAD", "POST_LOAD"].map((type) => { const sum = checkSummary(feed, type); return h("td", { class: `number${sum.bad ? " bad-text" : ""}` }, checkText(sum)); }),
@@ -535,7 +553,7 @@ function checksView() {
   const when = (row) => row.check.run_type === "POST_LOAD" ? "Post-load, target" : "Pre-load, source";
   const table = sortable([["Result", (r) => ["error", "failed", "not_run", "passed"].indexOf(r.check.status)], ["Feed", (r) => r.feed.id.toLowerCase()], ["When", when], ["Check", (r) => r.check.name], ["Column", (r) => r.check.column], ["Group", (r) => r.check.group],
     ["Rows checked", (r) => r.check.rows_checked, true], ["Rows failed", (r) => r.check.rows_failed, true], ["Failed", (r) => r.check.failed_percent, true], ["Allowed", (r) => r.check.allowed_percent, true]], rows,
-  ({ feed, check }) => h("tr", null, h("td", null, state(check.status, CHECK_STATE[check.status])), h("td", { class: "wide" }, feedLink(feed.id)), h("td", null, when({ check })), h("td", null, check.name), h("td", null, check.column || "–"), h("td", { class: "wide" }, check.group),
+  ({ feed, check }) => h("tr", null, h("td", null, state(check.status, CHECK_STATE[check.status])), h("td", { class: "wide" }, linkTo(feed)), h("td", null, when({ check })), h("td", null, check.name), h("td", null, check.column || "–"), h("td", { class: "wide" }, check.group),
     h("td", { class: "number" }, count(check.rows_checked)), h("td", { class: "number" }, count(check.rows_failed)), h("td", { class: "number" }, check.failed_percent === undefined ? "–" : percent(check.failed_percent)), h("td", { class: "number" }, check.allowed_percent === undefined ? "–" : percent(check.allowed_percent))), "Data quality checks");
   return h("div", { class: "view" }, h("p", { class: "note" }, "Pre-load checks read the source before anything is loaded; one failure stops the run. Post-load checks read the target after the load; a failure fails the run, but the loads stay."), table.node);
 }
@@ -559,7 +577,7 @@ function timelineView() {
     h("div", { class: "gantt" },
       h("div", { class: "lane axis" }, h("span", null, "Since start"), h("div", { class: "track" }, ticks.map((t) => at(h("span", null, t ? lasted(t) : "0"), left(t))))),
       stages.filter((stage) => stage.finished_at).map((stage) => lane(h("span", null, stage.title), stage, h("div", { class: "bar stage", "aria-label": stage.title }))),
-      ran.map((feed, i) => lane(feedLink(feed.id), feed.load, h("button", { type: "button", class: "bar", "data-status": feed.status, "aria-label": `${feed.id}, wave ${feed.wave}: ${feed.status_text}`, onclick: () => openFeed(feed) }), !i || ran[i - 1].wave !== feed.wave))));
+      ran.map((feed, i) => lane(h("span", { class: "who", "data-status": feed.status }, icon(STATE_ICON[feed.status]), linkTo(feed)), feed.load, h("button", { type: "button", class: "bar", "data-status": feed.status, "aria-label": `${feed.id}, wave ${feed.wave}: ${feed.status_text}`, onclick: () => openFeed(feed) }), !i || ran[i - 1].wave !== feed.wave))));
 }
 
 /* ---- system ---- */

@@ -14,8 +14,14 @@ handuflow_dir/
         └── customers.yml
 ```
 
+Every folder and file in the project folder must have a lower snake_case name: letters, digits
+and `_`, starting with a letter (`HF-VALIDATION-012`, `HF-VALIDATION-013`). So a `README.md` or a
+folder `Sales-EU` stops every run. Not checked are the log folder, the load reports, and names
+that start with a dot in the project folder itself, such as `.git` and `.gitignore`. Each deepest
+folder below `feed_configuration/` needs a `.yml` file.
+
 Every file whose name ends in `.yml` (any letter case) anywhere under
-`feed_configuration/` is a feed, whatever the folder names; symlinked folders are
+`feed_configuration/` is a feed, whatever its folder is called; symlinked folders are
 followed (a folder reached twice is read once). The list is made once, when the run is
 configured, and each file is read once: validation, the data quality checks and the
 loads all use the same list and the same file contents, so a file added or edited while
@@ -25,7 +31,8 @@ the run is in progress has no effect on it.
 any data. A `config.ini` that cannot be read or used at all raises `ConfigurationError`
 (next paragraph). Every other rule below is enforced by a validation in
 `src/handuflow/platform/validation/validations/`; a violation stops the run with stage
-`VALIDATION` and an `HF-VALIDATION-*` code ([ERROR_CODES.md](ERROR_CODES.md)).
+`VALIDATION` and an `HF-VALIDATION-*` code ([ERROR_CODES.md](ERROR_CODES.md)); `error_code` has the
+code of the first rule that failed, and the log has all of them.
 
 Validation runs on the context that `SystemConfigurator.configure()` builds, so a
 `config.ini` the configurator itself cannot use stops the run earlier:
@@ -45,12 +52,16 @@ twice (for example two `target` blocks) is rejected with `HF-VALIDATION-065`, be
 YAML requires keys to be unique and a reader would otherwise review one block while the
 other is loaded. Merge keys (`<<: *anchor`) may still be overridden.
 
-Each section accepts exactly the keys listed in this reference. Any other key, for
+Each section of a feed file accepts exactly the keys listed in this reference. Any other key, for
 example a misspelled optional key such as `depend_on`, `parition_columns` or
 `target.catalogue`, is rejected with `HF-VALIDATION-111`; the message names the key, the
 file and the closest known key. The keys of `optimize_command.where` (column names) and
 of an `enforce_schema` field's `metadata` are data and are not checked; the parameters
 of a check are checked by `HF-VALIDATION-084`.
+
+In `config.ini` only `[LOAD_LEASE]` and `[OUTBOUND]` refuse unknown keys. **A misspelled key in
+another section, or a misspelled section name, is ignored** and the default applies: with
+`log_retention_day = 0`, old logs are still deleted after 10 days.
 
 ## config.ini
 
@@ -73,7 +84,7 @@ catalog and namespace.
 | `namespace_comma_separated` | yes | Namespace (schema/database) parts, comma separated. |
 | `table_prefix` | yes | Prefix of every staging table name. |
 | `table_suffix` | yes | Suffix of every staging table name. |
-| `format` | yes | Table format of the staging tables, for example `delta`. |
+| `format` | yes | Must be set; write `delta`. Staging tables are always Delta tables, whatever it says. |
 
 Every key must be present. `namespace_comma_separated` must not have a blank part and
 `format` must not be blank; `catalog`, `table_prefix` and `table_suffix` may be blank (a
@@ -88,15 +99,17 @@ above).
 |---|---|---|---|
 | `type` | yes | | `standard` (one file per run) or `rotating` (size-based rotation). |
 | `log_directory_name` | yes | | Folder under the project directory for logs: a relative path such as `logs` or `logs/app`. An absolute path, a URI or a `..` segment is rejected with `HF-CONFIGURATION-005`. Only this folder and the one of the load reports are skipped by the directory checks; a feed folder of the same name is validated like any other. |
-| `log_file_name` | yes | | File name stem; the run id is appended. A plain name: a `/` or `\` (or a drive prefix such as `C:`) is rejected with `HF-CONFIGURATION-005`. |
+| `log_file_name` | yes | | File name stem; with `standard` the run id is appended. A plain name: a `/` or `\` (or a drive prefix such as `C:`) is rejected with `HF-CONFIGURATION-005`. |
 | `default_log_level` | yes | | Numeric Python level: `10` DEBUG, `20` INFO, `30` WARNING, `40` ERROR. |
 | `log_format` | no | `%(asctime)s - %(name)s - %(levelname)s - %(message)s` | Python `logging` format string. |
 | `max_bytes` | no | `1048576` | `rotating` only: size at which the file rotates. |
 | `backup_count` | no | `5` | `rotating` only: rotated files kept. |
-| `log_retention_days` | no | `10` | Day folders older than this are removed. `0` or less keeps everything. Symbolic links inside the log directory are never followed or removed by the purge. |
+| `log_retention_days` | no | `10` | `standard` only: day folders older than this are removed. `0` or less keeps everything. Symbolic links inside the log directory are never followed or removed by the purge. |
 
-Log files are written to
-`<project>/<log_directory_name>/YYYY/MM/DD/<log_file_name>_<run_id>.log`.
+With `type = standard` each run writes
+`<project>/<log_directory_name>/YYYY/MM/DD/<log_file_name>_<run_id>.log`. With `rotating` all
+runs share `<project>/<log_directory_name>/<log_file_name>.log`, and older parts are named `.1`,
+`.2` and so on; overlapping runs mix their lines in it.
 `log_directory_name` and `log_file_name` are checked by `SystemConfigurator.configure()`
 before anything is written or purged; an invalid value raises `ConfigurationError`
 `HF-CONFIGURATION-005`.

@@ -91,7 +91,7 @@ are [not verified yet](#limits-to-know-before-you-adopt-it).
 | A target changes in one commit or not at all | Rows go to a staging table first; the target is written by one Delta commit |
 | Re-running after a crash neither duplicates nor loses rows | The loaded source version is recorded on the target, and every load type can repeat a range safely |
 | Two overlapping runs do not overwrite each other | Each target has a lease, and a run that lost it cannot commit its data ([exact scope](docs/load-types.md#overlapping-runs)) |
-| The rows checked are the rows loaded | Each source is pinned to one Delta version for the whole run |
+| The rows checked are the rows loaded | Each Delta source that no feed of the run writes is pinned to one version for the whole run ([limits](docs/load-types.md#feeds-that-read-another-feeds-target)) |
 | `INCREMENTAL_CDC` equals the source | After a load, the target's business columns hold the source snapshot at that version |
 | `SCD_TYPE_2` history is consistent | At most one current row per key, and versions of a key never overlap |
 | Failures can be handled in code | Every error is a `HanduflowError` with a stable code ([list](docs/ERROR_CODES.md)) |
@@ -390,7 +390,7 @@ Full reference: [docs/API_REFERENCE.md](docs/API_REFERENCE.md).
 - All handu-flow errors are `HanduflowError` subclasses with a stable `code`
   ([docs/ERROR_CODES.md](docs/ERROR_CODES.md)).
 - Each run logs to `<directory>/<log_directory_name>/YYYY/MM/DD/<log_file_name>_<run_id>.log`
-  through Python `logging`, with the logger named after `system_name`.
+  (with `type = rotating`, all runs log to `<log_directory_name>/<log_file_name>.log`) through Python `logging`, with the logger named after `system_name`.
 
 ## Integration examples
 

@@ -93,7 +93,10 @@ class Orchestrator:
                 "System validation failed, please check the configuration and try again, "
                 "terminating workflow."
             )
-            return self.__failed(RunStage.VALIDATION, "System validation failed.")
+            code = next((r.error_code for r in recorder.validation if not r.passed), None)
+            return replace(
+                self.__failed(RunStage.VALIDATION, "System validation failed."), error_code=code
+            )
         logger.info("System validation completed and no issues have been detected.")
 
         try:
@@ -147,12 +150,11 @@ class Orchestrator:
             )
 
         with recorder.stage("LOAD"):
+            load_manager = LoadManager(config_context=guard.context)
             try:
-                loaded = self.__load(guard.context)
-            except Exception as error:
-                recorder.record_loads(error)
-                raise
-            recorder.record_loads(loaded)
+                loaded = self.__load(guard.context, load_manager)
+            finally:
+                recorder.record_loads(getattr(load_manager, "dispatcher", None))
             guard.record_targets(loaded)
 
         with recorder.stage("POST_LOAD_CHECKS"):
@@ -248,9 +250,9 @@ class Orchestrator:
         return failed_checks
 
     @staticmethod
-    def __load(configuration_context: ConfigurationContext) -> object:
+    def __load(configuration_context: ConfigurationContext, manager: LoadManager) -> object:
         try:
-            return LoadManager(config_context=configuration_context).dispatch_load()
+            return manager.dispatch_load()
         except Exception as error:
             configuration_context.logging.logger.exception(
                 "Loading failed, terminating workflow: %s", error

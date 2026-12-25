@@ -46,6 +46,7 @@ class ValidationRunner:
                         validation.name,
                         False,
                         exc.message,
+                        exc.code,
                     )
                 )
                 logger.error(
@@ -69,6 +70,7 @@ class ValidationRunner:
                         validation.name,
                         False,
                         error.message,
+                        error.code,
                     )
                 )
                 logger.error(

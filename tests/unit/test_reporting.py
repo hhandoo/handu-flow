@@ -10,6 +10,7 @@ import logging
 import random
 import re
 import sys
+import time
 import tomllib
 import uuid
 from collections.abc import Callable, Iterator
@@ -25,7 +26,10 @@ from handuflow import ConfigurationError
 from handuflow.data_flow_manager.dataclass.feed_load_result import FeedLoadResult
 from handuflow.data_flow_manager.dataclass.load_result import LoadResult
 from handuflow.data_flow_manager.exceptions import LoadExecutionError
+from handuflow.data_flow_manager.load_dispatcher import LoadDispatcher
+from handuflow.data_flow_manager.load_manager import LoadManager
 from handuflow.data_flow_manager.load_planner import LoadPlanner
+from handuflow.data_flow_manager.load_strategy.base import LoadStrategy
 from handuflow.data_quality.dataclass.result import CheckResult
 from handuflow.orchestrator.run_result import RunResult, RunStage
 from handuflow.platform.configurator import SystemConfigurator
@@ -33,9 +37,12 @@ from handuflow.platform.configurator.dataclasses.outbound import (
     OutboundConfiguration,
     parse_outbound_section,
 )
+from handuflow.platform.exceptions import DataFlowError, LoadErrors
+from handuflow.platform.validation.validation_runner import ValidationRunner
 from handuflow.reporting import RunRecorder, write_report
 from handuflow.reporting.compatibility import COMPONENTS
 from handuflow.reporting.feeds import MAX_TEXT, _waves
+from handuflow.reporting.recorder import _seconds
 from handuflow.reporting.writer import render_html
 
 REPO = Path(__file__).resolve().parents[2]
@@ -279,7 +286,17 @@ def _checked(feed: str, *, passed: bool = True) -> CheckResult:
 
 
 def _manager(*results: CheckResult, stopped_at: Any = None) -> Any:
-    return SimpleNamespace(finished=dict(enumerate(results)), stopped_at=stopped_at)
+    return SimpleNamespace(
+        finished=dict(enumerate(results)),
+        stopped_at=stopped_at,
+        could_not_run=[],
+        run_snapshot=None,
+    )
+
+
+def _dispatched(*results: FeedLoadResult, running: tuple[str, ...] = ()) -> Any:
+    finished = {result.unique_identifier: result for result in results}
+    return SimpleNamespace(finished=finished, started={*finished, *running})
 
 
 def _done(recorder: RunRecorder) -> RunResult:
@@ -304,7 +321,7 @@ def test_the_report_of_a_good_run(project: Project) -> None:
         with recorder.stage(name):
             pass
     recorder.managers["PRE_LOAD"] = _manager(_checked("b"), _checked("a"))
-    recorder.record_loads(SimpleNamespace(results=[_loaded("a"), _loaded("b", mode="UNCHANGED")]))
+    recorder.record_loads(_dispatched(_loaded("a"), _loaded("b", mode="UNCHANGED")))
 
     report = recorder.build(_done(recorder), None)
 
@@ -337,7 +354,7 @@ def test_a_failed_wave_keeps_the_results_of_the_feeds_that_loaded(project: Proje
         failed_results=[bad], completed_results=[_loaded("a"), bad], wave=0, feeds=["b"]
     )
     with recorder.stage("LOAD"):
-        recorder.record_loads(error)
+        recorder.record_loads(_dispatched(_loaded("a"), bad))
 
     report = recorder.build(None, error)
 
@@ -373,6 +390,108 @@ def test_a_check_that_could_not_run_is_marked(project: Project, check: str | Non
     assert feed["status"] == "failed"
 
 
+def test_every_check_whose_source_moved_is_marked(project: Project) -> None:
+    recorder = project({"a.yml": _feed("a", "raw"), "b.yml": _feed("b", "raw2")})
+    manager = recorder.managers["PRE_LOAD"] = _manager()
+    manager.could_not_run = [("a", "same_group", "null_check"), ("b", "same_group", "null_check")]
+    feeds = _by_id(recorder.build(None, RuntimeError("moved")))
+    assert [feeds[name]["checks"][0]["status"] for name in "ab"] == ["error", "error"]
+
+
+def test_the_version_a_source_was_pinned_to_again_is_shown(project: Project) -> None:
+    def pinned(version: int) -> Any:
+        pin = SimpleNamespace(version=version, unpinned_reason=None)
+        source = SimpleNamespace(kind="PINNED", upstream_feed=None)
+        return SimpleNamespace(feed=lambda _: source, check_pin=lambda _: pin)
+
+    recorder = project({"a.yml": _feed("a", "raw")})
+    recorder.snapshot = pinned(5)
+    manager = recorder.managers["PRE_LOAD"] = _manager()
+    manager.run_snapshot = pinned(6)
+    assert recorder.build(None, RuntimeError("x"))["feeds"][0]["pin"]["version"] == 6
+
+
+def test_an_interrupted_load_keeps_what_was_loaded(project: Project) -> None:
+    """Ctrl-C in the second wave: the dispatcher still knows the first one's results."""
+
+    class Loads(LoadStrategy):
+        def __init__(self, load_manifest: Any, configuration_context: Any) -> None:
+            self.feed = load_manifest.feed_meta.unique_identifier
+
+        def execute(self) -> LoadResult:
+            if self.feed == "b":
+                raise KeyboardInterrupt
+            return _loaded(self.feed).result
+
+    feeds = {name: _feed(name, "raw", depends_on=on) for name, on in (("a", []), ("b", ["a"]))}
+    feeds["c"] = _feed("c", "raw", depends_on=["b"])
+    recorder = project({f"{name}.yml": feed for name, feed in feeds.items()})
+    manager = LoadManager(recorder.context)
+    dispatcher = LoadDispatcher(recorder.context)
+    dispatcher._strategies = {"FULL_LOAD": Loads}
+    with pytest.raises(KeyboardInterrupt) as stop:
+        dispatcher.dispatch_plan(LoadPlanner().build_plan(manager.build_manifests()))
+    recorder.record_loads(dispatcher)
+
+    report = recorder.build(None, stop.value)
+
+    assert {name: feed["status_text"] for name, feed in _by_id(report).items()} == {
+        "a": "Loaded",
+        "b": "Interrupted, result unknown",
+        "c": "Not loaded",
+    }
+    assert report["totals"]["rows_written"] == 10
+
+
+@pytest.mark.parametrize("code", ["OPTIMIZE_FAILED", "VACUUM_FAILED", "PARTITIONING_FAILED"])
+def test_failed_maintenance_says_that_the_data_is_there(project: Project, code: str) -> None:
+    recorder = project({"a.yml": _feed("a", "raw")})
+    error = DataFlowError(getattr(LoadErrors, code), feed="a")
+    recorder.record_loads(_dispatched(_loaded("a", error=error)))
+    feed = recorder.build(None, error)["feeds"][0]
+    assert (feed["status"], feed["status_text"]) == ("failed", "Loaded, maintenance failed")
+    assert feed["load"]["data_written"] is True
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="the time zone cannot be set here")
+def test_durations_when_the_clock_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    time.tzset()
+    try:
+        begin = datetime(2026, 10, 25, 2, 50)
+        assert _seconds(begin, datetime(2026, 10, 25, 2, 30, fold=1)) == 40 * 60
+        assert _seconds(datetime(2026, 3, 29, 1, 59, 50), datetime(2026, 3, 29, 3, 0, 10)) == 20
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+@pytest.mark.parametrize(
+    ("path", "valid"),
+    [
+        (".gitignore", True),
+        (".git/HEAD", True),
+        ("outbound/2026-12-25/3f0c-9b1e/load_report.html", True),
+        ("old/reports/2026-12-25/3f0c-9b1e/load_report.json", True),
+        ("old/2026-12-25/3f0c-9b1e/Notes.txt", False),
+        ("README.md", False),
+        ("feed_configuration/.hidden/a.yml", False),
+        ("feed_configuration/2026-12-25/a.yml", False),
+    ],
+)
+def test_names_in_the_project_folder(project: Project, path: str, valid: bool) -> None:
+    """An earlier report folder must not stop the runs after directory_name was changed."""
+
+    recorder = project({"a.yml": _feed("a", "raw")}, "[OUTBOUND]\ndirectory_name=reports\n")
+    file = Path(recorder.context.storage_path.uri) / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("x", encoding="utf-8")
+    results = {r.validation_name: r for r in ValidationRunner(recorder.context).run()}
+    result = results["enforce_HFdir_structure"]
+    assert result.passed is valid
+    assert (result.error_code is None) is valid
+
+
 def test_an_interrupted_run_says_so(project: Project) -> None:
     report = project({"a.yml": _feed("a", "raw")}).build(None, KeyboardInterrupt())
     assert report["run"]["status"] == "interrupted"
@@ -397,7 +516,7 @@ def test_unreadable_feed_files_are_still_listed(project: Project) -> None:
 
 def test_the_samples_of_the_browser_check_have_the_real_shape(project: Project) -> None:
     recorder = project({"a.yml": _feed("a", "raw")})
-    recorder.record_loads(SimpleNamespace(results=[_loaded("a")]))
+    recorder.record_loads(_dispatched(_loaded("a")))
     recorder.managers["PRE_LOAD"] = _manager(_checked("a"))
     real = recorder.build(_done(recorder), None)
     made_up = sample(1, "mixed")

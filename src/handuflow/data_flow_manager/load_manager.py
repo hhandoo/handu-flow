@@ -30,10 +30,12 @@ class LoadManager:
     def __init__(self, config_context: ConfigurationContext) -> None:
         """Initialize the load manager."""
         self.config_context = config_context
+        #: The dispatcher of the running (or last) load, for the load report.
+        self.dispatcher: LoadDispatcher | None = None
 
     def dispatch_load(self) -> PlanResult:
         """Plan and run every configured feed; return each feed's LoadResult."""
-        dispatcher = LoadDispatcher(self.config_context)
+        dispatcher = self.dispatcher = LoadDispatcher(self.config_context)
 
         planner = LoadPlanner()
         plan = planner.build_plan(self.build_manifests())
