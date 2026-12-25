@@ -1,5 +1,9 @@
 # Concurrency report
 
+> **Figures from before the last fixes.** The numbers here belong to commit `f55c4f2`. The
+> complete regression, scale scenario and benchmark have not run on the final code yet; see
+> `HANDOVER.md`.
+
 ## What was found
 
 In the first tested version, two overlapping `APPEND_LOAD` runs could append the same

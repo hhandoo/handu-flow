@@ -102,11 +102,13 @@ The full contract, with the conditions for each point, is in
 - **Configuration is trusted.** Feed files can contain SQL that reads anything your Spark
   session can read. Review them like code ([SECURITY.md](SECURITY.md)).
 - **No restore points.** They are [designed](docs/restore.md) but not implemented.
-- **Four known defects in rare cases.** The one to check first: an update between two text
-  values that are both invalid UTF-8 can be missed. The others concern the order of `MAP`
-  entries, dates in October 1582 with Spark's `LEGACY` time parser, and joins in
-  `custom_selection`
-  ([register](artifacts/enterprise-qa/DEFECT_REGISTER.md#open-defects)).
+- **`APPEND_LOAD` can refuse to guess.** Delta's change feed returns text that is not valid
+  UTF-8, and some very old dates, changed. handu-flow takes such rows from the table; where
+  that is not certain the load stops with `HF-LOAD-012`
+  ([details](docs/load-types.md#values-the-change-feed-alters)).
+
+All confirmed defects of the last quality round are fixed
+([register](artifacts/enterprise-qa/DEFECT_REGISTER.md)).
 
 It is a poor fit if you need streaming, a hosted service with a user interface, or
 ingestion from APIs and databases: handu-flow loads from tables Spark can already read.

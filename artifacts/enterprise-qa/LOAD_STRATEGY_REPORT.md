@@ -20,11 +20,13 @@ the scale tiers in `PERFORMANCE_REPORT.md`.
 - **`SCD_TYPE_2` keeps one version per key and run**, not one per source change.
 - **`APPEND_LOAD` appends inserts only.** The snapshot comparison used for recovery also
   appends the new version of updated rows (`docs/load-types.md`).
-- **A partitioning change made by hand** on the source of an `APPEND_LOAD` normally stops
-  the load. When it is the first commit the load reads, or changes columns as well, every
-  row is appended again. Do not repartition such a source by hand.
+- **A partitioning change made by hand** on the source of an `APPEND_LOAD` stops the load
+  with `HF-LOAD-012`, since the change feed can show every row as new.
+- **A custom query is read at one version of every table it names.** A change of any of them,
+  of the query or of a view starts a reload. Tables read through a view or `IDENTIFIER()`
+  cannot be fixed to a version; the next run corrects a change made during the load.
+- **`APPEND_LOAD` behind a `FULL_LOAD`** appends every row of each reload.
 - **An empty partition value is refused**, because Delta would store it as NULL.
 - **A schema change that Delta cannot merge is refused**, not guessed.
 
-Open defects that affect loads: C29, C40, NEW-adversarial-2, NEW-adversarial-3
-(`DEFECT_REGISTER.md`).
+No confirmed defect that affects loads is open (`DEFECT_REGISTER.md`).

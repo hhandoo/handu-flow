@@ -1,8 +1,8 @@
 """Commits that change no row of a table.
 
 Every run takes and releases a lease on each target, records progress in the target's
-properties, and may vacuum or compact it. A feed that reads such a target must not take
-those commits for new data: a FULL_LOAD would load its target again, and an APPEND_LOAD
+properties, and may vacuum it. A feed that reads such a target must not take those
+commits for new data: a FULL_LOAD would load its target again, and an APPEND_LOAD
 behind that would append every row again.
 """
 
@@ -17,10 +17,11 @@ from pyspark.sql import functions as F
 
 _OWN_METADATA = "handuflow:"
 _OWN_PROPERTY = "handuflow."
-# Properties a load sets together with its own ones (LoadStrategy.vacuum_retention_properties).
-# Delta's own commands that never change a row, whoever runs them.
-_MAINTENANCE = frozenset({"VACUUM START", "VACUUM END", "OPTIMIZE"})
+# A VACUUM removes files no version in use needs, whoever runs it. An OPTIMIZE changes no
+# row either, but is a new version to load up to (docs/load-types.md).
+_MAINTENANCE = frozenset({"VACUUM START", "VACUUM END"})
 _MERGE_COUNTS = ("numTargetRowsInserted", "numTargetRowsUpdated", "numTargetRowsDeleted")
+# Properties a load sets together with its own ones (LoadStrategy.vacuum_retention_properties).
 _RETENTION_PROPERTIES = frozenset(
     {"delta.deletedFileRetentionDuration", "delta.logRetentionDuration"}
 )

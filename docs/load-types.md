@@ -28,11 +28,13 @@ Every load type, every run, follows the same steps in this order:
      result is a successful `LoadResult` with 0 rows. The same holds when `V` is newer
      only because of commits that change no row: when the source is the target of another
      feed, every run takes and releases a lease on it, and may record progress in its
-     properties, vacuum it, or run a `MERGE` that finds nothing to change. `OPTIMIZE` and
-     `VACUUM` by anyone count as well. (When the first of those commits is more
+     properties, vacuum it, or run a `MERGE` that finds nothing to change. A `VACUUM` by
+     anyone counts as well, an `OPTIMIZE` does not. (When the first of those commits is more
      than a day old, the load records `V`, so that it stays within the source's history.)
    - `L < V`: an **incremental load**, from the change feed for versions `L+1 … V`.
-     `FULL_LOAD` reloads the snapshot at `V`.
+     `FULL_LOAD` reloads the snapshot at `V`, also when the only new commit is an
+     `OPTIMIZE`. An `APPEND_LOAD` that reads a `FULL_LOAD` target appends every row of each
+     such reload again: prefer `INCREMENTAL_CDC` in one of the two places.
    - `L > V`: the source went back in time (it was recreated or restored). The load
      fails with `SOURCE_VERSION_REGRESSED`. To recover, drop the target and run again
      (initial load). Exception: when `handuflow.sourceTableId` shows that the source was

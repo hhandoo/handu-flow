@@ -9,22 +9,20 @@ Severity: **P1** wrong or lost data, or a guarantee broken, in a realistic case;
 | Severity | Confirmed | Fixed | Open |
 |---|---|---|---|
 | P0 | 0 | 0 | 0 |
-| P1 | 7 | 7 | 0 |
-| P2 | 31 | 29 | 2 |
-| P3 | 50 | 48 | 2 |
+| P1 | 8 | 8 | 0 |
+| P2 | 33 | 33 | 0 |
+| P3 | 51 | 51 | 0 |
 
 Another 18 suspected defects were examined and rejected (last section).
 
 ## Open defects
 
-Left open by the owner's decision of 2026-12-24. Each has a test that still fails and is marked `xfail(strict=True)`: the suite turns red when the behaviour changes.
+None that is confirmed. The four that were open on 2026-12-24 (C29 map part, C40,
+NEW-adversarial-2, NEW-adversarial-3) are fixed; their tests ran as expected failures before
+and now pass as ordinary tests. "No open defect" means none is known, not that none exists.
 
-| ID | Severity | What can happen | When | What a user can do |
-|---|---|---|---|---|
-| C29 (map part) | P2 | A row whose `MAP` entries come back in another order counts as changed: a needless rewrite in `INCREMENTAL_CDC`, an extra version in `SCD_TYPE_2`. No value is lost. | `MAP` columns rewritten by the source in another entry order | Avoid `MAP` columns in keyed feeds, or store them as sorted arrays |
-| NEW-adversarial-2 | P2 | **An update is missed**: two different invalid UTF-8 strings count as equal, because Delta's change feed replaces the invalid bytes. | `STRING` columns that hold bytes that are not valid UTF-8 | Store such data as `BINARY`, or clean it before loading |
-| NEW-adversarial-3 | P3 | A date update can be missed or a false change recorded | Dates 1582-10-05 to 1582-10-14 with `spark.sql.legacy.timeParserPolicy=LEGACY` | Do not use the `LEGACY` policy |
-| C40 | P3 | A `custom_selection` query reads the latest version of its tables, not the pinned one, and a change of a joined table alone does not start a load | `FULL_LOAD` with `custom_selection` | Join in an upstream table, or change the declared source |
+Limits that remain by design are in `docs/load-types.md` and in
+`FINAL_ENTERPRISE_READINESS_REPORT.md`.
 
 ## Confirmed defects
 
@@ -48,7 +46,7 @@ Left open by the owner's decision of 2026-12-24. Each has a test that still fail
 | C19 | P2 | fixed | not_blank_check trims only U+0020; tab, newline, CR, VT, FF, NBSP, ideographic and other Unicode spaces pass |
 | C20 | P2 | fixed | range_check with spark_timestamp_format on native TIMESTAMP/TIMESTAMP_NTZ (and DATE with a time format) parses cast(col AS STRING) and gives false failures |
 | C26 | P2 | fixed | A removed source column fails the APPEND_LOAD as CHANGE_FEED_UNAVAILABLE whenever the range also holds an older-schema commit |
-| C29 | P2 | **open** | Row hash depends on spark.sql.jsonGenerator.ignoreNullFields and on map entry order |
+| C29 | P2 | fixed | Row hash depends on spark.sql.jsonGenerator.ignoreNullFields and on map entry order |
 | C33 | P2 | fixed | APPEND_LOAD LoadResult reports the previous target commit's numOutputRows when its own append is empty (APPEND_LOAD side of C33) |
 | C41 | P2 | fixed | partition_columns compared case-sensitively: every load rewrites the whole target |
 | C47 | P2 | fixed | OPTIMIZE WHERE / ZORDER built from unescaped YAML values: quote breaks the load after commit, predicate widening, backslash mis-match, comment injection in zorder |
@@ -58,7 +56,7 @@ Left open by the owner's decision of 2026-12-24. Each has a test that still fail
 | C59 | P2 | fixed | Log retention purge follows symlinks out of the log tree, breaks every run on a symlinked day folder, and purges outside the project before validation |
 | C60 | P2 | fixed | Every log write goes through shared predictable <tmp>/handuflow: taken path loses all logging, foreign-owned dir is used, temp copies world-readable |
 | NEW-adversarial-1 | P2 | fixed | __x_row_hash is non-deterministic for MAP columns with BINARY, ARRAY or STRUCT keys: every load creates spurious SCD2 versions or CDC rewrites |
-| NEW-adversarial-2 | P2 | **open** | Distinct invalid UTF-8 STRING values hash identically, so an update between them is silently lost |
+| NEW-adversarial-2 | P2 | fixed | Distinct invalid UTF-8 STRING values hash identically, so an update between them is silently lost |
 | NEW-adversarial-4 | P2 | fixed | A TIMESTAMP_NTZ column added to the source makes every later APPEND/CDC/SCD2 load fail with a raw DeltaTableFeatureException |
 | NEW-cdc-1 | P2 | fixed | Source RENAME COLUMN (column mapping): the renamed column is NULL in the target for rows not changed since the rename |
 | NEW-full-1 | P2 | fixed | feed_meta.vacuum_hours is ignored: VACUUM uses Delta's default 7-day retention |
@@ -77,7 +75,7 @@ Left open by the owner's decision of 2026-12-24. Each has a test that still fail
 | C37 | P3 | fixed | FULL_LOAD of a recreated source fails SOURCE_VERSION_REGRESSED (lower version) or is reported UNCHANGED (id unreadable) instead of reloading |
 | C38 | P3 | fixed | Initial FULL_LOAD records the handuflow properties in a separate ALTER commit, not in the data commit |
 | C39 | P3 | fixed | FULL_LOAD ignores target.format; a non-delta format silently skips progress recording |
-| C40 | P3 | **open** | FULL_LOAD custom_selection SQL is not pinned to V, and change detection ignores tables joined in the SQL |
+| C40 | P3 | fixed | FULL_LOAD custom_selection SQL is not pinned to V, and change detection ignores tables joined in the SQL |
 | C43 | P3 | fixed | Snapshot comparison fails with ENFORCE_SCHEMA_MISMATCH when an enforce_schema field was added after L |
 | C44 | P3 | fixed | APPEND_LOAD snapshot comparison fails on MAP columns with a raw AnalysisException |
 | C46 | P3 | fixed | An unreadable snapshot at L is reported as a raw Spark error or SOURCE_UNREADABLE instead of CHANGE_FEED_UNAVAILABLE |
@@ -93,7 +91,7 @@ Left open by the owner's decision of 2026-12-24. Each has a test that still fail
 | C71 | P3 | fixed | ValidationError documented as public API but not exported |
 | C72 | P3 | fixed | Release accepts a version lower than the latest tag |
 | C73 | P3 | fixed | Mutable action refs, including the PyPI publisher in the id-token job |
-| NEW-adversarial-3 | P3 | **open** | Row hash depends on spark.sql.legacy.timeParserPolicy: under LEGACY, dates in the 1582-10-05..14 gap collide, causing spurious versions and lost updates |
+| NEW-adversarial-3 | P3 | fixed | Row hash depends on spark.sql.legacy.timeParserPolicy: under LEGACY, dates in the 1582-10-05..14 gap collide, causing spurious versions and lost updates |
 | NEW-adversarial-5 | P3 | fixed | DUPLICATE_KEY reporting crashes with a raw ValueError when the duplicated key holds TIMESTAMP 0001-01-01 |
 | NEW-adversarial-6 | P3 | fixed | APPEND_LOAD snapshot comparison (EXCEPT ALL) changes -0.0 to 0.0 in appended rows |
 | NEW-adversarial-7 | P3 | fixed | An empty-string STRING partition value is stored as NULL in partitioned targets |
@@ -123,6 +121,10 @@ Left open by the owner's decision of 2026-12-24. Each has a test that still fail
 | L-5 | P2 | fixed | Fenced writes ran in a child session without the caller's Spark settings (development builds only) | `lease_loads/test_child_session_settings.py` |
 | L-6 | P3 | fixed | The text check of custom SQL took exponential time on many blanks after a `;` (development builds only) | `unit/test_load_strategy_sql_text.py` |
 | L-7 | P3 | fixed | A refused restore of one session setting left the other one changed (development builds only) | `unit/test_session_settings.py` |
+| L-8 | P2 | fixed | `APPEND_LOAD` appended every row again after a repartitioning of its source by hand, when that was the first commit of the range or changed columns as well | `spark_delta/test_qa_spark_delta_partitioning.py` |
+| L-9 | P1 | fixed | With the target lease on, a feed that reads another feed's target took lease commits for new data: a chained `FULL_LOAD` was loaded again by every run, and an `APPEND_LOAD` behind it appended all rows again (development builds only, never released) | `full/test_qa_full_chain.py`, `unit/test_housekeeping.py` |
+| L-10 | P2 | fixed | Delta's change feed also returns some timestamps before 1900 changed (by up to an hour, once by a day), depending on the time zone of the JVM; they were loaded like that | `adversarial/test_qa_feed_values_append.py` |
+| L-11 | P3 | fixed | A valid text that spells out how the row hash writes an invalid one had the same hash (development builds only) | `adversarial/test_qa_feed_values.py` |
 
 ## Examined and rejected
 

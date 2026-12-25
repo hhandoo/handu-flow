@@ -27,8 +27,8 @@ release of the leases on every exit path.
 | No transaction across tables | If a wave fails, targets that already loaded stay loaded | By design, documented |
 | Progress, `OPTIMIZE` and `VACUUM` commits carry no lease token | At worst a stale run lowers the recorded version, and the next run repeats a range | By design, documented |
 | Writers other than handu-flow ignore the lease | They can still change a target during a load | By design, documented |
-| The change feed is Delta's | Its repairs of invalid text and very old dates reach the target comparison (NEW-adversarial-2, -3) | Open |
-| `custom_selection` and `custom_check` are free SQL | They read the latest version of their tables. Checks are guarded against changes; joined tables of a selection are not (C40) | Open |
+| The change feed is Delta's | It returns invalid text and very old dates changed. The loads recognise such rows and take them from the table, or refuse (NEW-adversarial-2, -3, L-10). A later Delta version could change other values: the test of the feed's own behaviour must run for each new version | Fixed; watch on upgrades |
+| `custom_selection` and `custom_check` are free SQL | Named tables of a selection are read at one version; tables behind a view cannot be, so the next run corrects a change made meanwhile (C40). Checks are guarded against changes | Fixed; limit documented |
 | Skip settings are switched off for the whole Spark session | Loads that need this wait for each other | Documented |
 | A lease costs at least two commits per target and run, also when nothing changed | Longer table history; a fixed cost per feed that dominates small loads | Documented; see `PERFORMANCE_REPORT.md` |
 | Importing the package loads PySpark | Tools that only need validation still pay for it | Accepted |

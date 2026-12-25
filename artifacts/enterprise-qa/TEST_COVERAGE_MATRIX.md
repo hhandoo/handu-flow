@@ -1,5 +1,9 @@
 # Test coverage matrix
 
+> **Figures from before the last fixes.** The numbers here belong to commit `f55c4f2`. The
+> complete regression, scale scenario and benchmark have not run on the final code yet; see
+> `HANDOVER.md`.
+
 Final full regression, 2026-12-24, on one machine (20 threads, 54 GB memory, WSL2 with
 Ubuntu, local file system). Python 3.13.18, PySpark 4.3.0, delta-spark 4.5.0, OpenJDK 21.
 It tested the library code of commit `f55c4f2`. The later commits only add the desktop app,

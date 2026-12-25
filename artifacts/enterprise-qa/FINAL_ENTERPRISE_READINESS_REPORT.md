@@ -1,5 +1,9 @@
 # Final enterprise readiness report
 
+> **Figures from before the last fixes.** The numbers here belong to commit `f55c4f2`. The
+> complete regression, scale scenario and benchmark have not run on the final code yet; see
+> `HANDOVER.md`.
+
 ## Verdict by use
 
 | Use | Verdict |
@@ -7,14 +11,13 @@
 | Development and tests | Ready |
 | Pilot on non-critical tables, one driver, WSL2 or Linux with local or HDFS-like storage | **Ready**, with the conditions below |
 | Production on Databricks, Unity Catalog or object storage | **Not proven**: no test there |
-| Data where one missed update is not acceptable and text can be invalid UTF-8 | **Not ready** (NEW-adversarial-2) |
 | Several tables that must change together | **Not supported** by design |
 
 ## Basis
 
 | Area | State | Report |
 |---|---|---|
-| Data integrity | Good; four documented exceptions | `DATA_INTEGRITY_REPORT.md` |
+| Data integrity | Good; no confirmed defect open | `DATA_INTEGRITY_REPORT.md` |
 | Load types | Good | `LOAD_STRATEGY_REPORT.md` |
 | Overlapping runs | Good on one machine; not tested on several | `CONCURRENCY_REPORT.md` |
 | Recovery | Good; no restore points | `FAILURE_RECOVERY_REPORT.md` |
@@ -28,8 +31,7 @@
 
 1. Compare each target with its source after every run, independently of handu-flow.
 2. Upgrade every scheduler and driver of a project at the same time.
-3. Let nothing else write to the targets, and do not repartition the source of an
-   `APPEND_LOAD` by hand.
+3. Let nothing else write to the targets.
 4. Keep a copy of `APPEND_LOAD` and `SCD_TYPE_2` targets that cannot be rebuilt.
 5. Watch for `HF-LOAD-023` (another run holds the target) and set the lease wait to fit
    the schedule.
@@ -39,9 +41,8 @@
 1. Tests on the real platform: overlapping runs, a killed driver, expiry of the lease, and
    whether Delta there keeps the commit information handu-flow relies on.
 2. A pilot of a few weeks.
-3. A decision on C29, C40, NEW-adversarial-2 and NEW-adversarial-3.
-4. A test at the real data volume on the real cluster.
-5. A release from `main`, approved by the owner.
+3. A test at the real data volume on the real cluster.
+4. A release from `main`, approved by the owner.
 
 ## Limits of this assessment
 

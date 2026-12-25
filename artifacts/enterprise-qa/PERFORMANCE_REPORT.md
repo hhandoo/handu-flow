@@ -1,5 +1,9 @@
 # Performance report
 
+> **Figures from before the last fixes.** The numbers here belong to commit `f55c4f2`. The
+> complete regression, scale scenario and benchmark have not run on the final code yet; see
+> `HANDOVER.md`.
+
 One machine: 20 threads, 54 GB memory, WSL2. Spark `local[16]`, 20 GB driver memory, 64
 shuffle partitions, PySpark 4.3.0, delta-spark 4.5.0, Java 21. **All data was in memory
 (tmpfs), so storage time is missing**: a real disk or object store is slower. Each value is

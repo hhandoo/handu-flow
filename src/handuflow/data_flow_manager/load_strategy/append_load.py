@@ -51,6 +51,7 @@ _EXACT = "__x_hf_exact"
 _STORED = "__x_hf_stored"
 _UPDATED = "__x_hf_updated"
 _SINGLE = "__x_hf_single"
+_ALL = "__x_hf_all"
 _WANTED = "__x_hf_wanted"
 _FOUND = "__x_hf_found"
 _HELD = "__x_hf_held"
@@ -312,8 +313,9 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         them. When the files hold no value the feed alters, its rows are exact.
 
         Otherwise the added files can also hold rows the commit updated or copied. The
-        inserted rows of an image are certain in two cases only:
+        inserted rows of an image are certain in three cases only:
 
+        * the added files hold exactly as many rows of that image as the feed has inserts;
         * every row of that image in the added files has the same exact values;
         * the commit updated no row to that image, and the added files hold exactly as many
           rows of it that the removed files did not hold as the feed has inserts.
@@ -362,7 +364,8 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         found = new.groupBy(*by_image).agg(F.count(F.lit(1)).alias(_FOUND))
         lost = _versions(
             wanted.join(found, on=[COMMIT_VERSION, IMAGE], how="left").where(
-                F.coalesce(F.col(_FOUND), F.lit(0)) < F.col(_WANTED)
+                # Rows the commit updated are in its added files as well.
+                F.coalesce(F.col(_FOUND), F.lit(0)) < F.col(_WANTED) + F.col(_UPDATED)
             )
         )
         inexact = _versions(new.where(F.col(_STORED)))
@@ -396,17 +399,20 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
             held = F.coalesce(F.col(_HELD), F.lit(0))
         values = self._cache(
             values.withColumn(_NET, F.greatest(F.col(_FOUND) - held, F.lit(0))).select(
-                *by_value, _NET
+                *by_value, _FOUND, _NET
             )
         )
         known = [version for version in inexact if removed[version] is not None]
         images = values.groupBy(*by_image).agg(
-            F.count(F.lit(1)).alias(_VALUES), F.sum(F.col(_NET)).alias(_NET)
+            F.count(F.lit(1)).alias(_VALUES),
+            F.sum(F.col(_NET)).alias(_NET),
+            F.sum(F.col(_FOUND)).alias(_FOUND),
         )
         judged = self._cache(
             images.join(feed, on=keys, how="left")
             .withColumn(_WANTED, F.coalesce(F.col(_WANTED), F.lit(0)))
             .withColumn(_UPDATED, F.coalesce(F.col(_UPDATED), F.lit(0)))
+            .withColumn(_ALL, F.col(_FOUND) == F.col(_WANTED))
             .withColumn(_SINGLE, F.col(_VALUES) == 1)
         )
         is_known = F.col(COMMIT_VERSION).isin(known)
@@ -414,15 +420,20 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         # A new row that looks like none of the feed's: its image is not to be trusted.
         stray = is_known & (F.col(_WANTED) + F.col(_UPDATED) == 0) & (F.col(_NET) > 0)
         doubtful = _versions(
-            judged.where(stray | ((F.col(_WANTED) > 0) & ~F.col(_SINGLE) & ~told_apart))
+            judged.where(
+                stray | ((F.col(_WANTED) > 0) & ~F.col(_ALL) & ~F.col(_SINGLE) & ~told_apart)
+            )
         )
         if doubtful:
             raise self._not_told_apart(doubtful)
         take = values.join(
-            judged.where(F.col(_WANTED) > 0).select(*by_image, _WANTED, _SINGLE), on=keys
+            judged.where(F.col(_WANTED) > 0).select(*by_image, _WANTED, _SINGLE, _ALL), on=keys
         ).select(
             *by_value,
-            F.when(F.col(_SINGLE), F.col(_WANTED)).otherwise(F.col(_NET)).alias(_TAKE),
+            F.when(F.col(_ALL), F.col(_FOUND))
+            .when(F.col(_SINGLE), F.col(_WANTED))
+            .otherwise(F.col(_NET))
+            .alias(_TAKE),
         )
         position = Window.partitionBy(*by_value).orderBy(F.col(_EXACT))
         rows = self._cache(

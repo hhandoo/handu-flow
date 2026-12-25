@@ -50,7 +50,7 @@ OWN = '{"handuflow.sourceVersion":"5","delta.logRetentionDuration":"interval 30 
         ("MERGE", None, {}, MERGED, False),
         ("VACUUM START", None, {}, {}, True),
         ("VACUUM END", None, {}, {}, True),
-        ("OPTIMIZE", None, {}, {"numAddedFiles": "1"}, True),
+        ("OPTIMIZE", None, {}, {"numAddedFiles": "1"}, False),
         ("REORG", None, {}, ZERO, False),
         ("DELETE", None, {}, {"numDeletedRows": "0"}, False),
         (None, None, None, None, False),

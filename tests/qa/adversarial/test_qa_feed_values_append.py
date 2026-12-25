@@ -277,3 +277,14 @@ def test_ranges_of_decimals_with_every_digit_in_use(world: World) -> None:
     assert rows(world.spark.table(world.tgt()), *shown) == rows(
         world.spark.table(world.src()), *shown
     )
+
+
+def test_an_overwrite_whose_files_hold_only_new_rows(world: World) -> None:
+    """Without a column that tells the rows apart: one of the texts was there before."""
+
+    world.create_source("name STRING")
+    world.sql(f"INSERT INTO {world.src()} VALUES ({text(FF)})")
+    assert world.load("APPEND_LOAD", run_id="run-1").success
+    world.sql(f"INSERT OVERWRITE {world.src()} VALUES ({text(FF)}), ({text(FE)}), ({text(FE)})")
+    assert world.load("APPEND_LOAD", run_id="run-2").records_inserted == 3
+    assert rows(world.spark.table(world.tgt()), "hex(name)") == [(FE,), (FE,), (FF,), (FF,)]

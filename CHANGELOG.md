@@ -93,8 +93,8 @@ starting a release, rename `Unreleased` to the version and date.
 - In development builds with the target lease on, a feed that reads another feed's target
   took the lease's own commits for new data: a chained `FULL_LOAD` was loaded again by
   every run, and an `APPEND_LOAD` behind it appended all of its rows again. Commits that
-  change no row (the lease, progress records, `VACUUM`, `OPTIMIZE`, and a `MERGE` of
-  handu-flow that changed nothing) no longer count as a change of the source, neither for
+  change no row (the lease, progress records, `VACUUM`, and a `MERGE` of handu-flow
+  that changed nothing) no longer count as a change of the source, neither for
   the next load nor for the check that the source is still at the version that was checked
   (`HF-LOAD-026`).
 - `APPEND_LOAD` fails with `CHANGE_FEED_UNAVAILABLE` for every commit that repartitioned

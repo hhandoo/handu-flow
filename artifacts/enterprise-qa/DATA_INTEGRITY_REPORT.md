@@ -14,20 +14,22 @@ are recomputed in plain Python from the documented definition.
   by overlapping runs, a target that differed after a restored source, duplicate keys
   loaded silently or deleting a live key, advice that led users to drop history, feeds that
   were loaded without validation, foreign rows taken from a staging table, and rows
-  appended again after an upstream partitioning change.
+  appended again after an upstream partitioning change or an upstream lease.
 - All four load types match the expected rows on ordinary, adversarial and large data.
   See `TEST_COVERAGE_MATRIX.md` and `PERFORMANCE_REPORT.md` for the counts.
 - A crash at any tested step leaves a target either unchanged or complete.
+
+- Values that Delta's own change feed returns changed (text that is not valid UTF-8, dates in
+  October 1582, some timestamps before 1900) are recognised and taken from the source table.
+  Where an `APPEND_LOAD` cannot tell the right row for certain it fails with `HF-LOAD-012`
+  and writes nothing.
 
 ## Where data can still be wrong
 
 | Case | Effect |
 |---|---|
-| NEW-adversarial-2: text that is not valid UTF-8 | **An update can be missed** |
-| NEW-adversarial-3: dates 1582-10-05 to -14 with the `LEGACY` time parser | An update can be missed |
-| C29: `MAP` entries in another order | An extra `SCD_TYPE_2` version, no lost value |
-| C40: `custom_selection` with joins | Rows newer than the pinned version, or a late refresh |
-| A source of an `APPEND_LOAD` repartitioned by hand, as the first commit of a range or together with a column change | Every row appended again |
+| An `APPEND_LOAD` that reads a `FULL_LOAD` target | Every reload of that target is appended in full; this is what `APPEND_LOAD` does with an overwrite, but seldom what is wanted |
+| Rows that release 1.0.1 already loaded wrong | Stay until their key changes, or until one snapshot comparison is asked for (`docs/load-types.md`) |
 | Another program writes to a target | Not prevented |
 | Deliveries that change several tables together | Tables can be at different versions after a failed run |
 

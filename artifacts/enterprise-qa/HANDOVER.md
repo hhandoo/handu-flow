@@ -1,43 +1,53 @@
-# QA engagement handover (2026-12-24)
+# QA engagement handover (2026-12-25)
 
-State of `dev` at hand-over. Work moves to the owner's local WSL clone.
+The work moves to another Linux machine. `MASTER_PROMPT.md` says what to do; this file says
+where things stand.
 
-## Verified on the owner's machine (WSL, 20 cores)
-- Commit eee3665 (phase B: target lease C30 + run snapshot C18): ruff, mypy, bandit,
-  pip-audit, build, twine, clean wheel/sdist installs all pass; existing suite 1092
-  passed / 0 failed; QA suite 660 passed / 109 failed; coverage 93 %.
+## State
 
-## On dev since then, NOT yet verified by a full run
-- Round 2 merge (r2_dispatch, r2_incremental, r2_base), each fix independently
-  reviewed and approved on its own branch; the merge itself was NOT independently
-  reviewed (the reviewer was stopped). r2_base codes renumbered to HF-LOAD-027..029.
-- P1 fix: fenced writes (lease child session) now get the caller's Spark session
-  settings (`child_session` in `src/handuflow/data_flow_manager/lease.py`);
-  regression tests in `tests/integration/data_flow_manager/lease_loads/test_child_session_settings.py`
-  (fail without the fix, pass with it). Not yet independently reviewed.
-- QA oracles made lease-aware (`change_free_lease_versions` in `tests/qa/hf_qa_helpers.py`),
-  RunResult shape test, overlap test rewrite. These 13 tests were NOT run after the
-  change (run stopped at hand-over).
-- Regression script builds the wheel before the functional suites.
+All confirmed defects have a fix with a regression test on `dev`. **The complete regression has
+not run on the final code**, so `dev` is not yet proven ready for `main`.
 
-## Next steps
-1. Full regression: `HF_JOBS=16 HF_SKIP="scale bench" bash scripts/run_full_regression.sh`.
-   Expect remaining red only for the open defects below.
-2. Independent review of: the round 2 merge commits (77cc5c2, ff9963d, 1fd794e, f8889a5),
-   the child-session fix (6fc2465) and the oracle commit (9667f35).
-3. C07: re-base the 20 `test_config_ini_problem_stops_run_at_validation` cases to the
-   documented ConfigurationError (owner approved); fix CONFIGURATION.md intro and
-   ARCHITECTURE.md lifecycle step 2 / planner-cycle wording.
-4. Open defects that need an owner design decision (options are in the round 2
-   results): C29 map entry order in the row hash; NEW-adversarial-2/3 Delta's change
-   feed repairs invalid UTF-8 / shifts pre-1582 dates under LEGACY parser; C16
-   custom_check still runs statements; C48 partition_columns change on an existing
-   target; C40 what custom_selection may read; NEW-adversarial-7 empty string in a
-   partition column.
-5. Not run yet: scale tiers 1M/5M/10M and the benchmark; any run on cloud object
-   storage or Unity Catalog (required by the lease design before main).
-6. The 13 reports and the final briefing (artifacts/enterprise-qa/).
+| Commit | What it holds |
+|---|---|
+| `05eef9a` | First fixes of C29 (map part), C40, NEW-adversarial-2, -3 and the append after a repartitioning by hand |
+| `3e01edc` | Commits of handu-flow's own lease are no longer taken for new data |
+| `176e61e` | Append matching rewritten after the first review |
+| `11c6a15` | Three findings of the second review |
+| The commit that brings this file | `OPTIMIZE` counts as a new source version again; a third certain case in append matching; one stricter check |
 
-## Readiness
-Not production-ready yet. Pilot on non-critical data is reasonable after steps 1-3.
-Not provided by design: multi-table atomicity; fencing of non-handu-flow writers.
+## What was tested, and on which commit
+
+| What | Commit | Result |
+|---|---|---|
+| Complete regression, scale scenario up to 5 million rows, benchmark up to 10 million | `f55c4f2`, before these fixes | All passed, 8 expected failures of the four defects open then |
+| Static checks, packaging, unit and integration | `11c6a15` | All passed, 1314 unit and integration tests |
+| QA suite (`tests/qa`) | `3e01edc` | 852 passed, 7 failed, 2 skipped. The 7 used the old rule for map hashes in the test's own oracle; they passed after it was corrected |
+| QA suite (`tests/qa`) | `11c6a15` | **Stopped at about 80 %** when the machine ran out of memory. One failure until then: `test_source_optimize_commit_in_range_changes_nothing`. It was right, and the code was changed |
+| GitHub CI and Security | `11c6a15` | Passed |
+| Tests nearest to the last change | Final commit | 57 passed, 0 failed (append values, append core, chains, housekeeping). 55 more tests on maintenance, pinning, append and CDC passed just before one stricter check was added to the append matching |
+| Complete regression, scale scenario, benchmark | Final commit | **Not run** |
+
+## Independent review
+
+Two reviewers who did not write the fixes tried to break them. The first had two rounds on the
+append and change-feed code; all findings are fixed except these, which are accepted:
+
+- An `APPEND_LOAD` without a unique column can be refused (`HF-LOAD-012`) although nothing was
+  altered. Loud, and nothing is written.
+- After a column was dropped and added again, a row with text that is not valid UTF-8 keeps its
+  old value in it, as an ordinary row does.
+
+13 random histories gave no wrong row in any load type; 7 of 24 append rounds were refused. The
+last commit was reviewed by reading only. The second reviewer's four findings (custom queries,
+housekeeping commits) were fixed in `176e61e`, but that reviewer has not checked the fixes.
+
+Never tested by the reviewers: the append matching with the lease on, auto-compaction, files
+removed by a real `VACUUM`, type widening inside a range with altered values, Databricks
+collations.
+
+## Figures in the reports
+
+The defect texts are up to date. The numbers in `TEST_COVERAGE_MATRIX.md`,
+`PERFORMANCE_REPORT.md`, `CONCURRENCY_REPORT.md`, `EXECUTIVE_SUMMARY.md` and
+`FINAL_ENTERPRISE_READINESS_REPORT.md` are still those of `f55c4f2`.
