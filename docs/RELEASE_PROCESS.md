@@ -38,8 +38,10 @@ main ──Run workflow──▶ release.yml
                 PyPI version unused (only a 404 counts), CHANGELOG section present
      build      wheel + sdist with the exact version, twine check, packaging tests,
                 clean-venv smoke test with the example project, library versions recorded
+     app        desktop app for Windows: configurator.yml with this version
      release    ⏸ waits for approval of the `pypi` environment, then:
-                tag vX.Y.Z + GitHub Release (dist files, tested versions), publish to PyPI (OIDC)
+                tag vX.Y.Z + GitHub Release (dist files, desktop app, checksums, tested
+                versions), publish wheel and sdist to PyPI (OIDC)
      verify     pip install handu-flow==X.Y.Z from PyPI and import it
 ```
 
@@ -86,9 +88,10 @@ These cannot be done from the repository and must be set up by a maintainer.
    ```
 
    or Actions → Release → Run workflow → branch `main`, version `X.Y.Z`.
-4. Check the `validate` and `build` jobs, then approve the `pypi` deployment.
+4. Check the `validate`, `build` and `app` jobs, then approve the `pypi` deployment.
 5. When `verify` passes, the release is complete:
-   - tag `vX.Y.Z` and a GitHub Release with the wheel and sdist;
+   - tag `vX.Y.Z` and a GitHub Release with the wheel, the sdist, the installer and the zip of
+     the desktop app (not signed), and `SHA256SUMS.txt`;
    - `pip install handu-flow==X.Y.Z` works.
 
 ## If something fails

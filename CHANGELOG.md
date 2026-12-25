@@ -25,7 +25,8 @@ starting a release, rename `Unreleased` to the version and date.
 - `docs/USER_GUIDE.md`, from installing to production, and a logo.
 - `configurator/`: a desktop app (Windows, WebView2) that guides you through `config.ini`
   and the feed files and checks them with handu-flow's own validation, without Spark or
-  Java. It is built separately and is not part of the wheel or the sdist.
+  Java. It is not part of the wheel or the sdist: each GitHub Release carries its installer
+  and a zip (not signed), with `SHA256SUMS.txt` for all files.
 - A GitHub Release names the Spark, Delta Lake, Java and Python versions it was tested
   with in its title and notes, and has a pip constraints file with all exact versions.
 - `ValidationError` and its catalog `ValidationErrors` are exported from `handuflow`, as

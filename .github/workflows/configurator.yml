@@ -1,9 +1,10 @@
 name: Configurator (Windows app)
 
 # Builds the desktop app in configurator/ and its installer and keeps both as artifacts of
-# the run. Nothing is signed or published. The start button in the Actions tab appears only
-# once this file is on the default branch, so pushes to dev that change the app
-# or the parts of handu-flow in it start it too.
+# the run. Nothing is signed. The release workflow calls this one and attaches the files to
+# the GitHub Release. The start button in the Actions tab appears only once this file is on
+# the default branch, so pushes to dev that change the app or the parts of handu-flow in it
+# start it too.
 
 on:
   push:
@@ -19,6 +20,12 @@ on:
       - "pyproject.toml"
       - ".github/workflows/configurator.yml"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: "handu-flow version the app is built with, MAJOR.MINOR.PATCH"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -66,7 +73,12 @@ jobs:
         run: |
           python -m pip install -r configurator/packaging/requirements-build.txt pytest==9.2.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($env:RELEASE_VERSION) { $env:SETUPTOOLS_SCM_PRETEND_VERSION = $env:RELEASE_VERSION }
           python -m pip install --no-deps .
+          exit $LASTEXITCODE
+        env:
+          # Empty except in a release, whose tag does not exist yet when the app is built.
+          RELEASE_VERSION: ${{ inputs.version }}
       - name: Tests
         run: python -m pytest -p no:cacheprovider -q configurator/tests -c configurator/pyproject.toml
       - name: Check of the page in Edge, without a window

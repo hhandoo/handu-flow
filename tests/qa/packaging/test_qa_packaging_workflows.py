@@ -215,12 +215,40 @@ def test_release_runs_the_documented_build_checks_before_publishing() -> None:
             if name not in release_needs:
                 release_needs.add(name)
                 pending.append(name)
-    assert release_needs == {"validate", "build"}, sorted(release_needs)
+    # "app" builds the desktop app that the GitHub Release carries since this version.
+    assert release_needs == {"validate", "build", "app"}, sorted(release_needs)
     commands = [c for name in release_needs for c in _runs(workflow["jobs"][name])]
     joined = "\n".join(commands)
     assert "tests/packaging" in _pytest_targets(commands)
     assert "twine check --strict" in joined
     assert "smoke_installed.py" in joined
+
+
+def test_release_carries_the_desktop_app_but_pypi_does_not() -> None:
+    """The app is built with the released version and attached with checksums. The PyPI step
+    uploads all of dist/, so the app must be downloaded to another folder."""
+    workflow = _workflow("release.yml")
+    app = workflow["jobs"]["app"]
+    assert app["uses"] == "./.github/workflows/configurator.yml"
+    assert app["with"] == {"version": "${{ inputs.version }}"}
+    called = _workflow("configurator.yml")
+    uploads = [
+        s["with"]
+        for s in called["jobs"]["build"]["steps"]
+        if "upload-artifact" in str(s.get("uses", ""))
+    ]
+    job = workflow["jobs"]["release"]
+    folders = {
+        s["with"]["name"]: s["with"].get("path")
+        for s in job["steps"]
+        if "download-artifact" in str(s.get("uses", ""))
+    }
+    assert [folders.get(u["name"]) for u in uploads] == ["app"]
+    assert [name for name, path in folders.items() if path == "dist"] == ["dist"]
+    commands = "\n".join(_runs(job))
+    assert "dist/* app/* SHA256SUMS.txt" in commands
+    publish = next(s for s in job["steps"] if "gh-action-pypi-publish" in str(s.get("uses", "")))
+    assert "packages-dir" not in (publish.get("with") or {})  # default: dist/
 
 
 def test_pypi_upload_can_be_rerun_after_partial_upload() -> None:

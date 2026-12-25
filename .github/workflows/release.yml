@@ -129,9 +129,18 @@ jobs:
           path: dist/
           retention-days: 30
 
+  app:
+    name: Desktop app
+    needs: validate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/configurator.yml
+    with:
+      version: ${{ inputs.version }}
+
   release:
     name: Tag, GitHub Release and PyPI (needs approval)
-    needs: build
+    needs: [build, app]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -155,6 +164,18 @@ jobs:
         with:
           name: release-label
           path: release-label
+      # Not into dist/: everything there goes to PyPI.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: handu-flow-configurator-windows
+          path: app
+      - name: Checksums of the files people download
+        run: |
+          test "$(ls app/*-setup.exe | wc -l)" -eq 1
+          test "$(ls app/*.zip | wc -l)" -eq 1
+          (cd dist && sha256sum *) > SHA256SUMS.txt
+          (cd app && sha256sum *) >> SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - name: Create tag v${{ inputs.version }} and the GitHub Release
         run: |
           # Re-running this job after a failed upload keeps the existing release.
@@ -162,7 +183,8 @@ jobs:
             echo "Release v${VERSION} already exists; keeping it."
           else
             cat release-label/compatibility.md release-notes.md > notes.md
-            gh release create "v${VERSION}" dist/* release-label/handu-flow-*.txt \
+            gh release create "v${VERSION}" dist/* app/* SHA256SUMS.txt \
+              release-label/handu-flow-*.txt \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "$(cat release-label/title.txt)" \

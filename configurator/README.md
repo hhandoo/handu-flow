@@ -17,7 +17,8 @@ A small Windows app that guides you through the configuration of a handu-flow fo
 
 ## Use it
 
-Unpack `handu-flow-configurator-<version>-win64.zip` and start
+Download it from the [GitHub Releases](https://github.com/hhandoo/handu-flow/releases) that
+carry it, and compare the file with `SHA256SUMS.txt`. Unpack `handu-flow-configurator-<version>-win64.zip` and start
 `handu-flow-configurator.exe`, or run the installer (per user, no administrator rights).
 The app is not signed yet, so Windows may ask you to confirm the first start. It needs the
 Microsoft Edge WebView2 Runtime, which Windows 11 includes.
