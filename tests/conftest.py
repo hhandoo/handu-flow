@@ -253,8 +253,8 @@ def spark(
             "derby.system.home",
             str(root),
         )
-        # Spark keeps plans, metrics and compiled code of a session. Hundreds of tests in one
-        # session filled the default heap of 1 GB (plain Delta commits do the same).
+        # The default of 1 GB is tight for hundreds of tests in one session; see also
+        # release_delta_table_cache.
         .config("spark.driver.memory", "2g")
         # Spark exits the JVM when none of 17 UI ports is free, so more than 17 sessions
         # at once (pytest -n 16 and another run) killed test workers.
@@ -266,6 +266,23 @@ def spark(
     spark = configure_spark_with_delta_pip(builder).getOrCreate()
     yield spark
     spark.stop()
+
+
+@pytest.fixture(autouse=True)
+def release_delta_table_cache(request: pytest.FixtureRequest) -> Iterator[None]:
+    """
+    Empty Delta's cache of table snapshots after each test that uses the session.
+
+    Delta keeps an entry for every table a session has touched until it was unused for 60
+    minutes, dropped tables included. A test worker creates hundreds of tables in less time
+    than that, and the entries filled the heap. Loading the same tables again does not add
+    entries, so a real session does not grow this way.
+    """
+    # Requested first, so this runs after the test's own fixtures have dropped their tables.
+    session = request.getfixturevalue("spark") if "spark" in request.fixturenames else None
+    yield
+    if session is not None:
+        session._jvm.org.apache.spark.sql.delta.DeltaLog.clearCache()
 
 
 @pytest.fixture(scope="session")

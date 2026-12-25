@@ -393,8 +393,8 @@ def test_per_feed_load_results_are_reachable_only_through_the_lower_level_api(
 ) -> None:
     """C57 (documentation/API check).
 
-    docs/API_REFERENCE.md "RunResult": fields run_id, success, stage, reason, error_code - no
-    per-feed results; "Lower-level API": "LoadManager ... dispatch_load() -> PlanResult
+    docs/API_REFERENCE.md "RunResult": fields run_id, success, stage, reason, error_code,
+    report_path - no per-feed results; "Lower-level API": "LoadManager ... dispatch_load() -> PlanResult
     for all feeds"; "LoadResult ... counts (records_read, records_inserted,
     records_updated, records_deleted, records_written), source_version, target_version,
     load_mode"; docs/load-types.md "Reference / LoadResult".
@@ -411,6 +411,7 @@ def test_per_feed_load_results_are_reachable_only_through_the_lower_level_api(
         "stage",
         "reason",
         "error_code",  # added with the target lease (C30): the stop's HF code, no feed detail
+        "report_path",  # added with the load report: where the file is, no feed detail
     ]
     assert Orchestrator.run.__annotations__["return"] in ("RunResult", RunResult)
     rng = random.Random(57)

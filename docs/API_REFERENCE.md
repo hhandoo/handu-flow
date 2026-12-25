@@ -75,7 +75,7 @@ class ValidationResult:
 single failure is raised as its own `ValidationError`. Several are raised as one
 `ValidationError` `HF-VALIDATION-001`, with each of them in `error.context["failures"]`.
 
-### Target leases
+### lease_status, break_target_lease
 
 ```python
 lease_status(spark, table_identifier: str, *, history_window: int = 50) -> dict[str, Any]
