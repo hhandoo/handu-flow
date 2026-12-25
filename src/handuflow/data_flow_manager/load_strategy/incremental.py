@@ -1497,7 +1497,9 @@ class IncrementalLoadStrategy(LoadStrategy):
         L, and only the target itself shows that. The snapshot at L must still be
         readable (CHANGE_FEED_UNAVAILABLE otherwise) and counts towards records_read; it is
         None when the change feed was read in full and only its key values are in doubt.
-        Then ``snapshot`` and ``current`` can also be the rows of just those keys.
+        Then ``snapshot`` and ``current`` are the rows of just those keys, most of which
+        may not have changed at all: a row that holds the snapshot's values is left alone,
+        also when it still has a value in a column the source has dropped.
         """
 
         key = self.business_key_columns
@@ -1518,7 +1520,11 @@ class IncrementalLoadStrategy(LoadStrategy):
         )
         keys = [col(name) for name in key]
         same = current.select(*keys, col(ROW_HASH_COLUMN).alias(_COMPARE_HASH))
-        recomputed = self._recomputed_hashes(snapshot.schema)
+        recomputed = (
+            self._recomputed_hashes(snapshot.schema)
+            if old is not None
+            else self._hashes_of_values(current, snapshot.schema)
+        )
         if recomputed is not None:
             same = same.unionByName(recomputed)
         upserts = new_hashed.join(same, on=[*key, _COMPARE_HASH], how="left_anti").drop(
@@ -1554,6 +1560,11 @@ class IncrementalLoadStrategy(LoadStrategy):
             "map<" in field_.dataType.simpleString() for field_ in schema.fields
         ):
             return None
+        return self._hashes_of_values(current, schema)
+
+    def _hashes_of_values(self, current: DataFrame, schema: StructType) -> DataFrame:
+        """Key and row hash of target rows, over the columns of ``schema`` only."""
+
         aligned = current.select(*aligned_columns(current, schema))
         return aligned.withColumn(
             _COMPARE_HASH, row_hash(list(schema.fieldNames()), schema)

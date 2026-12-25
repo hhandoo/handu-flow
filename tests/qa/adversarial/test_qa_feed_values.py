@@ -298,7 +298,10 @@ def test_a_key_in_doubt_leaves_every_other_key_alone(world: World, load_type: st
         f"ALTER TABLE {world.src()} SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name', "
         "'delta.minReaderVersion' = '2', 'delta.minWriterVersion' = '5')"
     )
-    world.sql(f"INSERT INTO {world.src()} VALUES ('a', 'keep', 1), ('b', 'keep', 2)")
+    world.sql(
+        f"INSERT INTO {world.src()} VALUES ('a', 'keep', 1), ('b', 'keep', 2), "
+        f"({text('FE')}, 'keep', 5)"
+    )
     assert world.load(load_type, primary_key="id", run_id="run-1").success
     world.sql(f"ALTER TABLE {world.src()} DROP COLUMN c")
     world.sql(f"INSERT INTO {world.src()} VALUES ({text('EFBFBD')}, 3), ({text('FF')}, 4)")
@@ -309,6 +312,7 @@ def test_a_key_in_doubt_leaves_every_other_key_alone(world: World, load_type: st
         ("61", "keep", 1),
         ("62", "keep", 2),
         ("EFBFBD", None, 3),
+        ("FE", "keep", 5),
         ("FF", None, 4),
     ]
 

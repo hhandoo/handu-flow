@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from decimal import Decimal
 from functools import reduce
 from typing import Any
 
@@ -345,7 +346,7 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
             removed[version] = None if before is None else before - files
         ranges = self._insert_ranges(changes, versions)
         new = self._cache(
-            _union([self._stored_rows(v, v, added[v], ranges.get(v, [])) for v in versions])
+            _union([self._stored_rows(v, v, added[v], ranges.get(v, {})) for v in versions])
         )
         by_image = [F.col(COMMIT_VERSION), F.col(IMAGE)]
 
@@ -380,7 +381,7 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
             inexact,
         )
         old_parts = [
-            self._stored_rows(version - 1, version, files, ranges.get(version, []))
+            self._stored_rows(version - 1, version, files, ranges.get(version, {}))
             for version in inexact
             if (files := removed[version])
         ]
@@ -459,7 +460,7 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
             return None
 
     def _stored_rows(
-        self, version: int, commit: int, files: set[str], within: list[Column]
+        self, version: int, commit: int, files: set[str], within: dict[str, Column]
     ) -> DataFrame:
         """The rows of ``files`` at ``version`` that look altered in the feed, uncast.
 
@@ -472,8 +473,10 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         encoded = raw.metadataColumn("_metadata").getField("file_path")
         path = F.url_decode(F.replace(encoded, F.lit("+"), F.lit("%2B")))
         rows = raw.where(path.isin(sorted(files)))
-        for condition in within:
-            rows = rows.where(condition)
+        present = {name.lower() for name in raw.columns}
+        for name, condition in within.items():
+            if name.lower() in present:  # a commit can add a column
+                rows = rows.where(condition)
         schema = StructType(self._used_fields(self._source_schema_at_v()))
         aligned = self._align_segment(
             rows.withColumn(CHANGE_TYPE, F.lit(INSERT)).withColumn(
@@ -493,7 +496,9 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
             )
         )
 
-    def _insert_ranges(self, changes: DataFrame, versions: list[int]) -> dict[int, list[Column]]:
+    def _insert_ranges(
+        self, changes: DataFrame, versions: list[int]
+    ) -> dict[int, dict[str, Column]]:
         """Per commit, ranges of plain columns that hold every inserted row looked for.
 
         Delta skips data files by them (it does not by path), so a small commit to a large
@@ -533,9 +538,9 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
             )
             .collect()
         )
-        ranges: dict[int, list[Column]] = {}
+        ranges: dict[int, dict[str, Column]] = {}
         for row in rows:
-            conditions: list[Column] = []
+            conditions: dict[str, Column] = {}
             for n, name in enumerate(names):
                 low, high = row[f"low{n}"], row[f"high{n}"]
                 if row[f"held{n}"] != row["rows"]:
@@ -545,8 +550,13 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
                         continue
                     bounds = F.timestamp_micros(F.lit(low)), F.timestamp_micros(F.lit(high))
                 else:
-                    bounds = F.lit(low).cast(loaded[name]), F.lit(high).cast(loaded[name])
-                conditions.append(col(name).between(*bounds))
+                    # As text: a literal of a DECIMAL can need more digits than its type.
+                    bounds = (
+                        F.lit(f"{low:f}" if isinstance(low, Decimal) else str(low)),
+                        F.lit(f"{high:f}" if isinstance(high, Decimal) else str(high)),
+                    )
+                    bounds = bounds[0].cast(loaded[name]), bounds[1].cast(loaded[name])
+                conditions[name] = col(name).between(*bounds)
             if conditions:
                 ranges[int(row[COMMIT_VERSION])] = conditions
         return ranges

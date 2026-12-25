@@ -240,3 +240,40 @@ def test_many_commits_with_ranges_that_let_delta_skip_files(world: World) -> Non
     assert world.load("APPEND_LOAD", run_id="run-2").records_inserted == 24
     loaded = rows(world.spark.table(world.tgt()), "id", "unix_micros(at)", "price", "hex(name)")
     assert loaded == sorted(expected, key=repr)
+
+
+def test_a_merge_that_adds_the_column_the_new_rows_are_found_by(world: World) -> None:
+    """The column does not exist in the version before, where the replaced files are read."""
+
+    world.create_source("name STRING")
+    vectors(world, False)
+    world.sql(f"INSERT INTO {world.src()} VALUES ({text(FF)}), ('x')")
+    assert world.load("APPEND_LOAD", run_id="run-1").success
+    world.sql(
+        f"MERGE WITH SCHEMA EVOLUTION INTO {world.src()} t USING (SELECT 'x' AS name, 1 AS n "
+        f"UNION ALL SELECT {text(FE)}, 7) s ON t.name = s.name "
+        "WHEN MATCHED THEN UPDATE SET n = s.n WHEN NOT MATCHED THEN INSERT *"
+    )
+    assert world.load("APPEND_LOAD", run_id="run-2").records_inserted == 1
+    assert rows(world.spark.table(world.tgt()), "hex(name)", "n") == [
+        ("78", None),
+        (FE, 7),
+        (FF, None),
+    ]
+
+
+def test_ranges_of_decimals_with_every_digit_in_use(world: World) -> None:
+    wide = "1." + "2" * 37
+    world.create_source("id INT, w DECIMAL(38,37), z DECIMAL(38,0), name STRING")
+    world.sql(f"INSERT INTO {world.src()} VALUES (1, 0, 0, 'a')")
+    assert world.load("APPEND_LOAD", run_id="run-1").success
+    big = "9" * 38
+    world.sql(
+        f"INSERT INTO {world.src()} VALUES (2, -{wide}, -{big}, {text(FF)}), "
+        f"(3, 0, {big}, {text(FE)}), (4, {wide}, 0, {text(VALID)})"
+    )
+    assert world.load("APPEND_LOAD", run_id="run-2").records_inserted == 3
+    shown = ("id", "CAST(w AS STRING)", "CAST(z AS STRING)", "hex(name)")
+    assert rows(world.spark.table(world.tgt()), *shown) == rows(
+        world.spark.table(world.src()), *shown
+    )
