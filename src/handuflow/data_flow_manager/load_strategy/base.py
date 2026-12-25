@@ -883,6 +883,7 @@ class LoadStrategy(ABC):
             f"DROP TABLE IF EXISTS {staging}"
         )
         tag = f"handuflow:staging:{self.configuration_context.run_id}:{uuid.uuid4()}"
+        frame = _without_column_defaults(frame)
         writer = frame.write.format("delta").mode("overwrite").option("userMetadata", tag)
         try:
             # The scan of the source runs here: an unreadable source file fails the load.
@@ -1415,6 +1416,31 @@ class LoadStrategy(ABC):
             load_mode=mode,
             **self._fence.result_fields(),
         )
+
+
+# How Spark keeps a column's DEFAULT in the column's metadata.
+_DEFAULT_KEYS = frozenset({"CURRENT_DEFAULT", "EXISTS_DEFAULT"})
+
+
+def _without_column_defaults(frame: DataFrame) -> DataFrame:
+    """``frame`` without the DEFAULTs its columns brought from the source table.
+
+    A read of a table version keeps them in the schema, and Delta refuses to create a table
+    with one unless the table has the allowColumnDefaults feature. Every row has its value
+    already, and the default is a rule for writes to the source, not for its copies.
+    """
+
+    if not any(_DEFAULT_KEYS & field_.metadata.keys() for field_ in frame.schema.fields):
+        return frame
+    return frame.select(
+        *[
+            col(field_.name).alias(
+                field_.name,
+                metadata={k: v for k, v in field_.metadata.items() if k not in _DEFAULT_KEYS},
+            )
+            for field_ in frame.schema.fields
+        ]
+    )
 
 
 def load_timestamp() -> datetime:

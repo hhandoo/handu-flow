@@ -45,3 +45,11 @@ class ConfigurationErrors:
             "a valid boolean or whole number in its allowed range."
         ),
     )
+
+    INVALID_OUTBOUND = ErrorDefinition(
+        code="HF-CONFIGURATION-007",
+        message=(
+            "Invalid [OUTBOUND] section in config.ini: a key is unknown, enabled is not a "
+            "boolean, or directory_name is not a folder of its own under the project directory."
+        ),
+    )

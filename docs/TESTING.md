@@ -8,6 +8,7 @@ tests/
 ├── unit/              no Spark session; under a second
 ├── integration/       Spark + Delta on small local tables (5–100 rows), per lifecycle stage
 ├── qa/                black-box QA suite: data-integrity oracles, concurrency, crash, security
+├── ui/                the load report used in a real browser (needs Node 22 and Chrome)
 ├── packaging/         checks of the built wheel and sdist (needs `python -m build` first)
 ├── fixtures/          project directories used by the integration tests
 └── scale/             opt-in million-row tests; never run in CI
@@ -54,7 +55,7 @@ HF_JOBS=16 HF_SKIP="scale bench" bash scripts/run_full_regression.sh
 ## What is covered
 
 - **unit**: public API exports, version, error-code catalogs (unique and well formed),
-  load-type and check registries against validation, argument errors.
+  load-type and check registries against validation, argument errors, the load report.
 - **integration**: each lifecycle stage (configuration, validation rules, data quality
   checks, manifests, planning, dispatch, full load, orchestrator finish), the four load
   types including re-runs, schema changes and source restores, and end-to-end
@@ -70,6 +71,18 @@ HF_JOBS=16 HF_SKIP="scale bench" bash scripts/run_full_regression.sh
 - Use `tmp_path` for project directories; never write into the repository.
 - Helper modules need unique file names (`hf_<area>_helpers.py`): the test folders are
   not packages.
+
+## The load report in a browser
+
+`tests/ui/check_report.mjs` opens made-up reports of up to 400 feeds in an installed Chrome,
+Chromium or Edge, without a window. It zooms, drags, searches and opens feeds, and checks that
+no line crosses a block, that all text has enough contrast in light and dark, and that the page
+makes no request. It takes about half a minute and needs neither Spark nor a download:
+
+```bash
+python tests/ui/report_samples.py /tmp/report-pages
+node tests/ui/check_report.mjs "$(command -v google-chrome)" /tmp/report-pages /tmp/report-check
+```
 
 ## Scale tests
 

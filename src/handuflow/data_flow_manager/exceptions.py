@@ -18,7 +18,10 @@ class LoadExecutionError(DataFlowError):
         *,
         failed_results: list[FeedLoadResult],
         cause: Exception | None = None,
+        completed_results: list[FeedLoadResult] | None = None,
         **context: Any,
     ) -> None:
         super().__init__(error, cause=cause, **context)
         self.failed_results = failed_results
+        # Every feed that ran, the failed ones included: loads are not undone.
+        self.completed_results = list(completed_results or failed_results)

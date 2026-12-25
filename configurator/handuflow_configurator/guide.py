@@ -242,6 +242,12 @@ FEED_STEPS: list[dict[str, Any]] = [
 ]
 
 
+# yes, on, 1 and so on, in the words of the options.
+_BOOLEAN_WORDS = {
+    word: str(value).lower() for word, value in configparser.ConfigParser.BOOLEAN_STATES.items()
+}
+
+
 def _i(section: str, key: str, label: str, help: str, **more: Any) -> dict[str, Any]:
     return {
         "path": [section, key], "label": label, "kind": more.pop("kind", "text"), "help": help,
@@ -395,11 +401,7 @@ CONFIG_STEPS: list[dict[str, Any]] = [
                 "The default is true.",
                 kind="select",
                 options=[["true", "true"], ["false", "false"]],
-                # yes, on, 1 and so on, in the words of the options.
-                same={
-                    word: str(value).lower()
-                    for word, value in configparser.ConfigParser.BOOLEAN_STATES.items()
-                },
+                same=_BOOLEAN_WORDS,
             ),
             _i(
                 "LOAD_LEASE",
@@ -449,6 +451,30 @@ CONFIG_STEPS: list[dict[str, Any]] = [
             ),
         ],
     },
+    {
+        "id": "report",
+        "title": "Load report",
+        "intro": "Each run writes a page with a diagram of all feeds, the rows they changed and "
+        "the results of their checks. Both settings are optional.",
+        "fields": [
+            _i(
+                "OUTBOUND",
+                "enabled",
+                "Write a load report",
+                "The default is true. A report that cannot be written never fails a run.",
+                kind="select",
+                options=[["true", "true"], ["false", "false"]],
+                same=_BOOLEAN_WORDS,
+            ),
+            _i(
+                "OUTBOUND",
+                "directory_name",
+                "Report folder",
+                "A folder in the project, not the log or feed folder. Each run gets "
+                "<folder>/<date>/<run id>. Empty means outbound. Old reports are not deleted.",
+            ),
+        ],
+    },
 ]
 
 # Which step shows the fields a rule checks.
@@ -460,6 +486,7 @@ STEP_OF_RULE = {
     "enforce_data_quality_checks": "checks",
 }
 STEP_WORDS = [
+    ["OUTBOUND", "report"],
     ["vacuum_hours", "maintenance"],
     ["lease_wait_seconds", "maintenance"],
     ["optimize", "maintenance"],

@@ -80,9 +80,10 @@ def ignored_paths(
 ) -> tuple[set[str], set[str]]:
     """Return the directories and file names the directory-structure scans skip.
 
-    The only directory skipped is the run's log directory itself,
+    The only directories skipped are the run's log directory itself,
     ``<project>/<log_directory_name>`` (``log_directory_name`` may be a relative
-    path such as ``var/logs``). A folder elsewhere that merely has the same name,
+    path such as ``var/logs``), and the folder of the load reports,
+    ``<project>/<[OUTBOUND] directory_name>``. A folder elsewhere that merely has the same name,
     for example ``feed_configuration/sales/logs``, is not skipped; see
     ``Validation._is_ignored_directory``. Feed files are never filtered: every
     rule checks every file of ``ConfigurationContext.list_of_feed_ymls``.
@@ -91,8 +92,10 @@ def ignored_paths(
     root = configuration_context.storage_path.uri.rstrip("/")
     log_directory = configuration_context.logging.log_directory_name.strip().strip("/")
 
+    outbound_directory = configuration_context.outbound.directory_name
+
     return (
-        {f"{root}/{log_directory}"} if log_directory else set(),
+        {f"{root}/{name}" for name in (log_directory, outbound_directory) if name},
         {configuration_context.logging.log_file_name},
     )
 

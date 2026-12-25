@@ -22,7 +22,8 @@ class RunResult:
     the post-load checks all passed; stage is then COMPLETED. Otherwise stage is
     where the run stopped and reason says why; error_code is the handu-flow error
     code when the stop was a handu-flow error (for example HF-LOAD-023 when another
-    run holds a target's lease: then nothing was loaded).
+    run holds a target's lease: then nothing was loaded). report_path is where the run's
+    load report (HTML) was written, or None when it is off or could not be written.
     """
 
     run_id: str | None
@@ -30,3 +31,4 @@ class RunResult:
     stage: RunStage
     reason: str | None = None
     error_code: str | None = None
+    report_path: str | None = None

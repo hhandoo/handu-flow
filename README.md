@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/hhandoo/handu-flow/main/docs/assets/android-chrome-192x192.png" width="120" height="120" alt="handu-flow logo">
+</p>
+
 # handu-flow
 
 [![CI](https://github.com/hhandoo/handu-flow/actions/workflows/ci-dev.yml/badge.svg?branch=dev)](https://github.com/hhandoo/handu-flow/actions/workflows/ci-dev.yml)
@@ -24,7 +28,10 @@ from handuflow import Orchestrator
 
 result = Orchestrator(spark, "/path/to/handuflow_dir").run()
 print(result.success, result.stage, result.reason)
+print(result.report_path)           # an interactive page of what the run did
 ```
+
+![A load report: every feed as a block, connected to the feeds it reads from](https://raw.githubusercontent.com/hhandoo/handu-flow/main/docs/assets/load-report.png)
 
 It is a library, not a service: it runs inside your Spark driver, has no server and no
 telemetry, and needs only PyYAML besides Spark and Delta Lake. The package is called
@@ -48,6 +55,9 @@ are [not verified yet](#limits-to-know-before-you-adopt-it).
 - [Configuration](#configuration)
 - [Load types](#load-types)
 - [Data quality checks](#data-quality-checks)
+- [Load report](#load-report)
+- [Desktop app](#desktop-app)
+- [Documentation](#documentation)
 - [API overview](#api-overview)
 - [Errors and logging](#errors-and-logging)
 - [Integration examples](#integration-examples)
@@ -69,6 +79,8 @@ are [not verified yet](#limits-to-know-before-you-adopt-it).
 - **Safe incremental loads.** The change-feed load types read Delta Change Data Feed
   ranges, keep track of the last loaded source version on the target, and are safe to
   re-run after an interruption (see [docs/load-types.md](docs/load-types.md)).
+- **Every run explains itself.** A report shows all feeds as a zoomable diagram, with the
+  rows each one changed, its checks, and the reason when something failed.
 - **Always through staging.** Every load writes a staging table first and then loads the
   target from it in one commit.
 
@@ -124,6 +136,7 @@ Implemented in this release:
 | Orchestration | Feed dependencies (`depends_on`) planned into waves; feeds in the same wave load in parallel threads |
 | Feed options | Primary or composite keys, partition columns, `OPTIMIZE` with `ZORDER BY`, `VACUUM` retention, schema enforcement (`enforce_schema`), custom SQL selection (`FULL_LOAD` only) |
 | Metadata | Row-level audit columns (`__x_run_id`, `__x_row_hash`, `__x_source_version`, …) and Delta table properties recording load progress |
+| Reporting | An HTML page and a JSON file per run: feed diagram, changed rows, checks, timeline, versions |
 | Platform | `config.ini` driven configuration, standard or rotating log files per run, a storage abstraction with a local-filesystem provider |
 | Errors | One exception hierarchy (`HanduflowError`) with stable error codes ([docs/ERROR_CODES.md](docs/ERROR_CODES.md)) |
 
@@ -139,7 +152,8 @@ Orchestrator.run()
  ├─ LoadManager             build load manifests → LoadPlanner (waves) → LoadDispatcher
  │    └─ load strategies    FULL_LOAD | APPEND_LOAD | INCREMENTAL_CDC | SCD_TYPE_2
  │                          source → staging table → target (one commit) → OPTIMIZE / VACUUM
- └─ DataQualityManager      POST_LOAD checks
+ ├─ DataQualityManager      POST_LOAD checks
+ └─ write_report            outbound/<date>/<run id>/load_report.html and .json
 ```
 
 Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -281,12 +295,15 @@ if not result.success:
 The change-feed load types need the Delta Change Data Feed on the source table:
 `ALTER TABLE raw.customers SET TBLPROPERTIES (delta.enableChangeDataFeed = true)`.
 
-A runnable example with three dependent feeds is in [examples/](examples/run_example.py).
+A runnable example with three dependent feeds is in [examples/](examples/run_example.py). The
+[user guide](docs/USER_GUIDE.md) continues from here: load types, checks, scheduling, and what
+to do when a run stops.
 
 ## Configuration
 
 - `config.ini`: `[DEFAULT]` (system name, environment), `[STAGING_LAYER]` (where staging
-  tables go) and `[LOGGING]` (log type, location, level, rotation, retention).
+  tables go) and `[LOGGING]` (log type, location, level, rotation, retention). Optional:
+  `[LOAD_LEASE]` (overlapping runs) and `[OUTBOUND]` (the load report).
 - One YAML file per feed under `feed_configuration/`: `feed_meta`, `load_details`,
   `source`, `target`, `feed_specs` and `data_quality_checks`.
 
@@ -318,12 +335,46 @@ The full contract, including keys, re-runs, schema changes and source restores:
 one, any failing row fails the check. A failed `PRE_LOAD` check stops the run before any
 load. A failed `POST_LOAD` check fails the run after the loads.
 
+## Load report
+
+Each run writes `outbound/<date>/<run id>/load_report.html` to the project folder. It is one
+file that works offline in any browser:
+
+- a diagram of all feeds that you can zoom, drag and search, also with hundreds of feeds;
+- for each feed its source, target, keys, checks before and after the load, rows inserted,
+  updated and deleted, versions, duration and error;
+- sortable tables, a timeline, and the versions of Spark, Delta Lake, Python and Java in the
+  run beside the supported ones.
+
+`load_report.json` holds the same facts for your own tools. The report is written after the
+loads and can never fail or change a run. Settings and details:
+[docs/RUN_REPORT.md](docs/RUN_REPORT.md).
+
+## Desktop app
+
+[configurator/](configurator/README.md) is a Windows app that guides you through `config.ini`
+and the feed files and checks them with handu-flow's own rules, without Spark or Java. It is
+built separately and is not part of the Python package.
+
+## Documentation
+
+| Read | For |
+|---|---|
+| [User guide](docs/USER_GUIDE.md) | The whole way from installing to production |
+| [Configuration](docs/CONFIGURATION.md) | Every key of `config.ini` and the feed files |
+| [Load types](docs/load-types.md) | What each load type guarantees, and recovery |
+| [Load report](docs/RUN_REPORT.md) | The page and the JSON file each run writes |
+| [Error codes](docs/ERROR_CODES.md) | Every `HF-*` code |
+| [API reference](docs/API_REFERENCE.md) | Public classes and functions |
+| [Architecture](docs/ARCHITECTURE.md) | How a run works inside |
+| [Installation](docs/INSTALLATION.md), [Development](docs/DEVELOPMENT.md), [Testing](docs/TESTING.md), [Releases](docs/RELEASE_PROCESS.md) | Setting up, contributing, publishing |
+
 ## API overview
 
 | Name | Purpose |
 |---|---|
 | `Orchestrator(spark, directory).run() -> RunResult` | Run the whole lifecycle |
-| `RunResult(run_id, success, stage, reason)` | Outcome; `stage` is a `RunStage` |
+| `RunResult` | Outcome: `run_id`, `success`, `stage` (a `RunStage`), `reason`, `error_code`, `report_path` |
 | `SystemConfigurator(directory, spark)` | Read `config.ini` and build a `ConfigurationContext` |
 | `ValidationRunner(context).run()` | Validate a project without loading anything |
 | `DataQualityManager(context).run("PRE_LOAD")` | Run one phase of the data quality checks |
@@ -360,8 +411,8 @@ task and fail the task when `success` is false, as in the quick start.
 ## Testing
 
 Loads are tested on real Spark and Delta tables. The QA suite compares target contents
-with an expected result calculated separately from handu-flow's own code, and also covers crashes between commits, overlapping runs, schema changes and hostile
-input.
+with an expected result calculated separately from handu-flow's own code, and also covers
+crashes between commits, overlapping runs, schema changes and hostile input.
 
 Pull requests into `main` must pass formatting, linting, type checking, `bandit`, the
 unit and integration tests, and an install of the built package in a clean environment.

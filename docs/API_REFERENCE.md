@@ -22,6 +22,9 @@ failed check: it raises a `HanduflowError`, and any unexpected error (for exampl
 Spark task failure) is raised as `DataQualityError` (`HF-DATA-QUALITY-013`) with that
 error as `__cause__`. Loads committed before a post-load check are not undone.
 
+`Orchestrator.report_path` is where the last run wrote its [load report](RUN_REPORT.md). Use it
+when `run()` raised and there is no `RunResult`.
+
 ### RunResult, RunStage
 
 ```python
@@ -32,6 +35,7 @@ class RunResult:
     stage: RunStage         # where the run stopped
     reason: str | None = None
     error_code: str | None = None  # handu-flow error code of the stop, e.g. HF-LOAD-023
+    report_path: str | None = None  # the run's load report (HTML); None when off or not written
 
 class RunStage(StrEnum):
     VALIDATION, LOAD_LEASE, PRE_LOAD_CHECKS, POST_LOAD_CHECKS, COMPLETED
@@ -76,7 +80,7 @@ DataQualityManager(context).run(run_type: str = "PRE_LOAD") -> list[CheckResult]
 ```
 
 Runs every check group of the given `run_type` (`PRE_LOAD` or `POST_LOAD`) and returns
-one result per check, with the counts and whether it passed. `run_type` is matched
+one result per check, with the counts, the feed (`feed_identifier`) and whether it passed. `run_type` is matched
 case-insensitively, ignoring surrounding whitespace; any other value raises
 `DataQualityError` `HF-DATA-QUALITY-016`. Feed files are read through the configured
 `StorageProvider`.

@@ -7,12 +7,24 @@ repo_name: hhandoo/handu-flow
 
 theme:
   name: material
+  logo: assets/android-chrome-192x192.png
+  favicon: assets/favicon.ico
+  palette:
+    primary: custom
+
+extra_css:
+  - assets/docs.css
+
+markdown_extensions:
+  - attr_list
 
 nav:
   - Home: index.md
+  - User guide: USER_GUIDE.md
   - Installation: INSTALLATION.md
   - Configuration: CONFIGURATION.md
   - Load types: load-types.md
+  - Load report: RUN_REPORT.md
   - Architecture: ARCHITECTURE.md
   - API reference: API_REFERENCE.md
   - Error codes: ERROR_CODES.md

@@ -25,10 +25,12 @@ from .dataclasses import (
     DefaultConfiguration,
     LoadLeaseConfiguration,
     LoggingConfiguration,
+    OutboundConfiguration,
     SparkConfiguration,
 )
 from .dataclasses.load_lease import LOAD_LEASE_SECTION, parse_load_lease_section
-from .feed_files import discover_feed_files
+from .dataclasses.outbound import OUTBOUND_SECTION, parse_outbound_section
+from .feed_files import FEED_CONFIGURATION_DIR, discover_feed_files
 
 CONFIG_FILE_NAME = "config.ini"
 DEFAULT_SECTION = "DEFAULT"
@@ -155,6 +157,7 @@ class SystemConfigurator:
             spark_config=self._build_spark_configuration(),
             list_of_feed_ymls=self._read_list_of_feed_ymls(),
             load_lease=self._build_load_lease_configuration(),
+            outbound=self._build_outbound_configuration(logging_config.log_directory_name),
         )
 
     def _build_load_lease_configuration(self) -> LoadLeaseConfiguration:
@@ -165,6 +168,16 @@ class SystemConfigurator:
         return parse_load_lease_section(
             self._config[LOAD_LEASE_SECTION],
             ignored_keys=self._config.defaults().keys(),
+        )
+
+    def _build_outbound_configuration(self, log_directory_name: str) -> OutboundConfiguration:
+        """The optional [OUTBOUND] section; defaults when config.ini has none."""
+
+        has_section = self._config.has_section(OUTBOUND_SECTION)
+        return parse_outbound_section(
+            self._config[OUTBOUND_SECTION] if has_section else None,
+            ignored_keys=self._config.defaults().keys(),
+            reserved_directories=(FEED_CONFIGURATION_DIR, log_directory_name),
         )
 
     def _build_spark_configuration(self):

@@ -2,7 +2,8 @@
 
 handu-flow is a library: it runs inside your Spark driver process and uses the
 `SparkSession` you pass in. It has no server, scheduler or database of its own; state
-lives in your tables (Delta table properties) and in the project directory (logs).
+lives in your tables (Delta table properties) and in the project directory (logs and
+reports).
 
 ## Package layout
 
@@ -16,6 +17,7 @@ lives in your tables (Delta table properties) and in the project directory (logs
 | `platform/exceptions/` | `HanduflowError`, domain subclasses and the error-code catalogs |
 | `data_quality/` | `DataQualityManager` and the five check implementations |
 | `data_flow_manager/` | Load manifests, planning, dispatch and the load strategies |
+| `reporting/` | `RunRecorder` and `write_report`: the load report each run writes ([RUN_REPORT.md](RUN_REPORT.md)) |
 | `dataclasses/` | Shared value types: `Address` (catalog, namespace, name, format) and the staging-layer configuration |
 
 ## Run lifecycle
@@ -35,7 +37,7 @@ Orchestrator(spark, directory).run()
 │                    depends_on (unknown ids and cycles).
 │                    Any failure of a validation → RunResult(success=False, stage=VALIDATION).
 │
-├─ 3. Lease         RunLeases over every feed's target (skipped with [LOAD_LEASE]
+├─ 3. Lease          RunLeases over every feed's target (skipped with [LOAD_LEASE]
 │                    enabled = false): acquire all, in sorted order, waiting up to
 │                    the largest feed_meta.lease_wait_seconds (else wait_seconds).
 │                    A target that does not exist yet is deferred: its creating
@@ -69,8 +71,12 @@ Orchestrator(spark, directory).run()
 │                    cannot run raises a HanduflowError (unexpected errors:
 │                    DataQualityError HF-DATA-QUALITY-013, cause attached).
 │
-└─ finally           Stop the heartbeat, release every lease (reverse order), on every
-                     exit path; a failed release is a note on the original error.
+├─ finally           Stop the heartbeat, release every lease (reverse order), on every
+│                    exit path; a failed release is a note on the original error.
+│
+└─ Report            write_report: outbound/<date>/<run id>/load_report.html and .json,
+                     also after a failure (off with [OUTBOUND] enabled = false). A
+                     problem here is a warning in the log and changes nothing else.
 ```
 
 ## Load strategies
@@ -115,6 +121,19 @@ behaviour each type guarantees is specified in [load-types.md](load-types.md).
   transaction ids. Each run loads the source versions its `PRE_LOAD` checks read.
   Neither gives atomicity across tables, and writers outside handu-flow are not fenced
   ([load-types.md](load-types.md#overlapping-runs)).
+
+## Load report
+
+`RunRecorder` notes facts while the run goes on: stage times, validation results, the run
+snapshot, the check managers and the load results. Everything that could fail, such as reading
+the feed files again or asking Spark for its version, happens in `write_report`, after the
+leases are released and inside one error handler.
+
+The page embeds the facts as JSON with every `<` escaped, and its script only sets text, so a
+table name or an error message cannot become markup. A content security policy allows the
+page's own style and script by their hashes and no network request. The versions it calls
+supported are in `reporting/compatibility.py`; a test keeps them equal to `pyproject.toml` and
+the README.
 
 ## Extension points
 

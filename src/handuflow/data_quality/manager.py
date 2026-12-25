@@ -39,6 +39,10 @@ class DataQualityManager:
         # The run snapshot the checks read (C18). PRE_LOAD replaces it when a pinned
         # source moved and was pinned again; the caller's loads must then use it.
         self.run_snapshot: RunSnapshot | None = config_context.run_snapshot
+        # For the load report: the result of every check that finished (also when a later
+        # one raised), and the (feed, group, check) that raised, if one did.
+        self.finished: dict[tuple[int, int], CheckResult] = {}
+        self.stopped_at: tuple[str, str, str | None] | None = None
 
     def __load_checks(self) -> list[CheckObj]:
         logger = self.config_context.logging.logger
@@ -476,6 +480,9 @@ class DataQualityManager:
     def __run_group(self, feed: CheckObj) -> list[CheckResult]:
         logger = self.config_context.logging.logger
         results: list[CheckResult] = []
+        self.stopped_at = (feed.feed_identifier, feed.check_group_identifier, None)
+        for position in range(len(feed.checks)):  # a group that runs again starts over
+            self.finished.pop((id(feed), position), None)
         logger.info(
             "Processing check group [%s].",
             feed.check_group_identifier,
@@ -513,7 +520,8 @@ class DataQualityManager:
                 dependency_datasets=", ".join(missing_datasets),
             )
 
-        for check in feed.checks:
+        for position, check in enumerate(feed.checks):
+            self.stopped_at = (feed.feed_identifier, feed.check_group_identifier, check.name)
             logger.debug(
                 "Check Details:%s",
                 check,
@@ -549,7 +557,9 @@ class DataQualityManager:
                 )
 
                 result = validator.validate()
+                result.feed_identifier = feed.feed_identifier
                 results.append(result)
+                self.finished[(id(feed), position)] = result
 
                 if result.is_passed:
                     logger.info(
@@ -580,6 +590,7 @@ class DataQualityManager:
                 )
                 raise
 
+        self.stopped_at = None
         return results
 
     def run(self, run_type: str = "PRE_LOAD") -> list[CheckResult]:

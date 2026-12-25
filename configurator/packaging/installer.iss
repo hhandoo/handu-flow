@@ -22,6 +22,7 @@ OutputBaseFilename=handu-flow-configurator-{#AppVersion}-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=app.ico
 UninstallDisplayIcon={app}\handu-flow-configurator.exe
 
 [Tasks]

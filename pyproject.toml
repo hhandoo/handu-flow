@@ -90,7 +90,7 @@ include-package-data = true
 where = ["src"]
 
 [tool.setuptools.package-data]
-handuflow = ["py.typed"]
+handuflow = ["py.typed", "reporting/assets/*"]
 
 [tool.setuptools_scm]
 version_file = "src/handuflow/_version.py"

@@ -10,6 +10,7 @@ from ..feed_files import FeedFileContents
 from .default import DefaultConfiguration
 from .load_lease import LoadLeaseConfiguration
 from .logging import LoggingConfiguration
+from .outbound import OutboundConfiguration
 from .spark import SparkConfiguration
 
 if TYPE_CHECKING:
@@ -33,6 +34,8 @@ class ConfigurationContext:
     feed_file_contents: FeedFileContents = field(default_factory=FeedFileContents)
     # [LOAD_LEASE] of config.ini: the lease each run takes on its targets.
     load_lease: LoadLeaseConfiguration = field(default_factory=LoadLeaseConfiguration)
+    # [OUTBOUND] of config.ini: where the run writes its load report.
+    outbound: OutboundConfiguration = field(default_factory=OutboundConfiguration)
     # The source versions this run pinned before PRE_LOAD (C18), set by the
     # orchestrator with dataclasses.replace. None: no run snapshot, so checks and
     # loads read the latest source version, as before.

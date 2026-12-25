@@ -17,6 +17,9 @@ let switching = 0;
 let dirtyNumber = 0;
 let nextId = 0;
 
+/** The handu-flow logo, from the page's own icon. It says nothing a heading does not. */
+const logo = (size) => h("img", { src: $("logo").href, width: size, height: size, alt: "" });
+
 // ---- Talking to Python
 
 let queue = Promise.resolve();
@@ -115,7 +118,7 @@ function showWelcome(error) {
   const recent = info.recent.length ? h("div", null, h("h3", null, "Recent folders"),
     h("ul", { class: "recent" }, info.recent.map((folder, index) =>
       h("li", null, button(folder, () => openProject("open_recent", { index }), { class: "link" }))))) : null;
-  $("app").replaceChildren(h("main", { class: "welcome" },
+  $("app").replaceChildren(h("main", { class: "welcome" }, logo(72),
     h("h1", null, "Set up a handu-flow project"),
     h("p", null, "Open the folder that holds config.ini and feed_configuration, or create a new project."),
     error && h("p", { class: "notice bad", role: "alert" }, error),
@@ -186,7 +189,7 @@ const report = () => (doc ? doc.report : project.report);
 function showProject() {
   const main = h("main", { class: "main-area", id: "main" });
   $("app").replaceChildren(h("div", { class: "workspace" },
-    h("header", { class: "top" },
+    h("header", { class: "top" }, logo(34),
       h("div", { class: "where" }, h("h1", { class: "hide" }, "handu-flow configurator"),
         h("p", null, h("b", null, project.name)), h("p", { class: "soft small", title: project.folder }, project.folder)),
       button("Check again", refresh),

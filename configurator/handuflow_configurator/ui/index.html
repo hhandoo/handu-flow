@@ -4,9 +4,10 @@
 <meta charset="utf-8">
 <!-- 'unsafe-eval' is needed by pywebview's bridge. Inline scripts other than ours, and every
      network request, stay blocked. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src {{script_hash}} 'unsafe-eval'; style-src {{style_hash}}; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src {{script_hash}} 'unsafe-eval'; style-src {{style_hash}}; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<link rel="icon" id="logo" type="image/png" href="{{logo}}">
 <title>handu-flow configurator</title>
 <style>{{style}}</style>
 </head>

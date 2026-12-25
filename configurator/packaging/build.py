@@ -108,6 +108,7 @@ def main() -> None:
         [
             str(start), "--name", NAME, "--onedir", "--windowed", "--noconfirm", "--clean",
             "--log-level", "WARN", "--noupx",
+            "--icon", str(ROOT / "packaging" / "app.ico"),
             "--paths", str(ROOT),
             "--add-data", f"{ui}{os.pathsep}handuflow_configurator/ui",
             "--version-file", str(version_file(work, match[1])),

@@ -12,6 +12,16 @@ starting a release, rename `Unreleased` to the version and date.
 
 ### Added
 
+- **Load report.** Every run writes `outbound/<date>/<run id>/load_report.html` to the project
+  folder: a zoomable diagram of all feeds with their source, target, checks, changed rows and
+  errors, tables, a timeline, and the versions in use beside the supported ones.
+  `load_report.json` has the same facts. It is written after the loads and never fails a run.
+  See `docs/RUN_REPORT.md`.
+- `[OUTBOUND]` section of config.ini (`enabled`, `directory_name`; invalid values raise
+  `HF-CONFIGURATION-007`), `RunResult.report_path`, `Orchestrator.report_path` and
+  `CheckResult.feed_identifier`.
+- `LoadExecutionError.completed_results`: every feed that ran before a failure.
+- `docs/USER_GUIDE.md`, from installing to production, and a logo.
 - `configurator/`: a desktop app (Windows, WebView2) that guides you through `config.ini`
   and the feed files and checks them with handu-flow's own validation, without Spark or
   Java. It is built separately and is not part of the wheel or the sdist.
@@ -89,6 +99,8 @@ starting a release, rename `Unreleased` to the version and date.
 - Text (or `BINARY`) that is not valid UTF-8 in a partition column is refused with
   `PARTITION_VALUE_EMPTY` (`HF-LOAD-030`). Delta stored other bytes, and a keyed target
   partitioned on its key could get a row twice.
+- Every load of a source that has a column with a `DEFAULT` failed when it wrote the staging
+  table. The default is no longer copied to the staging and target tables.
 - `APPEND_LOAD` could append a copied row in place of the inserted one, or miss a row in a
   snapshot comparison, when two rows differ only in the type of a value inside a `VARIANT`.
 - `custom_selection` read the latest version of every table when the query held a table name

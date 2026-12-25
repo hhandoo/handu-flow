@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from pyspark.sql import SparkSession
 
 from .. import __version__  # set in handuflow/__init__.py before this import
@@ -14,6 +16,7 @@ from ..platform.exceptions import (
     LoadErrors,
 )
 from ..platform.validation import ValidationResult, ValidationRunner
+from ..reporting import RunRecorder, write_report
 from .run_guard import RunGuard, open_run_guard
 from .run_result import RunResult, RunStage
 
@@ -23,6 +26,8 @@ class Orchestrator:
         self.spark_session = spark_session
         self.handu_flow_directory_path = handu_flow_directory_path
         self.run_id: str | None = None
+        # Where the last run wrote its load report; also set when run() raised.
+        self.report_path: str | None = None
 
     def run(self) -> RunResult:
         """Validate, run the pre-load checks, load, then run the post-load checks.
@@ -42,7 +47,12 @@ class Orchestrator:
 
         A check that cannot run raises a HanduflowError: an unexpected error is
         raised as DataQualityError HF-DATA-QUALITY-013 with the error as its cause.
+
+        Last, whatever the outcome, the run writes its load report to the outbound
+        folder (unless [OUTBOUND] enabled=false). A report that cannot be written is
+        logged as a warning and changes nothing else.
         """
+        self.report_path = None
         config_context = self.__get_configuration_context()
         logger = config_context.logging.logger
         logger.info(
@@ -50,7 +60,14 @@ class Orchestrator:
             "Framework for Lakehouse Workflows and Orchestration."
         )
 
-        result = self.__run_stages(config_context)
+        recorder = RunRecorder(config_context, __version__)
+        try:
+            result = self.__run_stages(config_context, recorder)
+        except BaseException as error:
+            self.report_path = write_report(recorder, None, error)
+            raise
+        self.report_path = write_report(recorder, result)
+        result = replace(result, report_path=self.report_path)
 
         if result.success:
             logger.info(f"Thank you for using handu-flow [v{__version__}].")
@@ -63,11 +80,14 @@ class Orchestrator:
             )
         return result
 
-    def __run_stages(self, config_context: ConfigurationContext) -> RunResult:
+    def __run_stages(
+        self, config_context: ConfigurationContext, recorder: RunRecorder
+    ) -> RunResult:
         logger = config_context.logging.logger
 
         logger.info("Performing system validation...")
-        _, all_passed = self.__run_validation(config_context)
+        with recorder.stage("VALIDATION"):
+            recorder.validation, all_passed = self.__run_validation(config_context)
         if not all_passed:
             logger.error(
                 "System validation failed, please check the configuration and try again, "
@@ -77,10 +97,11 @@ class Orchestrator:
         logger.info("System validation completed and no issues have been detected.")
 
         try:
-            guard = open_run_guard(
-                config_context,
-                DataQualityManager(config_context).feeds_with_checks("PRE_LOAD"),
-            )
+            with recorder.stage("LOAD_LEASE"):
+                guard = open_run_guard(
+                    config_context,
+                    DataQualityManager(config_context).feeds_with_checks("PRE_LOAD"),
+                )
         except DataFlowError as error:
             if error.code != LoadErrors.TARGET_LEASE_HELD.code:
                 logger.exception(
@@ -104,7 +125,7 @@ class Orchestrator:
             raise
         failure: BaseException | None = None
         try:
-            return self.__run_guarded_stages(guard)
+            return self.__run_guarded_stages(guard, recorder)
         except BaseException as error:
             failure = error
             raise
@@ -113,8 +134,11 @@ class Orchestrator:
             # release every lease, whatever the outcome.
             guard.close(failure)
 
-    def __run_guarded_stages(self, guard: RunGuard) -> RunResult:
-        failed_checks = self.__run_pre_load_checks(guard)
+    def __run_guarded_stages(self, guard: RunGuard, recorder: RunRecorder) -> RunResult:
+        recorder.snapshot = guard.snapshot
+        with recorder.stage("PRE_LOAD_CHECKS"):
+            failed_checks = self.__run_pre_load_checks(guard, recorder)
+        recorder.snapshot = guard.snapshot
         if failed_checks:
             return self.__failed(
                 RunStage.PRE_LOAD_CHECKS,
@@ -122,9 +146,19 @@ class Orchestrator:
                 "nothing was loaded.",
             )
 
-        guard.record_targets(self.__load(guard.context))
+        with recorder.stage("LOAD"):
+            try:
+                loaded = self.__load(guard.context)
+            except Exception as error:
+                recorder.record_loads(error)
+                raise
+            recorder.record_loads(loaded)
+            guard.record_targets(loaded)
 
-        failed_checks = self.__enforce_data_quality(guard.context, "POST_LOAD")
+        with recorder.stage("POST_LOAD_CHECKS"):
+            manager = DataQualityManager(guard.context)
+            recorder.managers["POST_LOAD"] = manager
+            failed_checks = self.__enforce_data_quality(guard.context, "POST_LOAD", manager)
         if failed_checks:
             return self.__failed(
                 RunStage.POST_LOAD_CHECKS,
@@ -152,13 +186,14 @@ class Orchestrator:
         return configuration.get_configuration_context()
 
     @classmethod
-    def __run_pre_load_checks(cls, guard: RunGuard) -> list[CheckResult]:
+    def __run_pre_load_checks(cls, guard: RunGuard, recorder: RunRecorder) -> list[CheckResult]:
         """Run the PRE_LOAD checks on the pinned sources; return the failed ones.
 
         The manager pins a source again when a custom_check found it moved; the
         loads then use those new pins.
         """
         manager = DataQualityManager(guard.context)
+        recorder.managers["PRE_LOAD"] = manager
         failed_checks = cls.__enforce_data_quality(guard.context, "PRE_LOAD", manager)
         guard.adopt_snapshot(manager.run_snapshot)
         return failed_checks

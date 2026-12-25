@@ -62,6 +62,7 @@ class LoadDispatcher:
                 raise LoadExecutionError(
                     failed_results=failed,
                     cause=cause,
+                    completed_results=plan_result.results,
                     wave=wave.index,
                     feeds=[result.unique_identifier for result in failed],
                 ) from cause

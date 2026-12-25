@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 from typing import Any
 
 from .__main__ import TITLE
@@ -105,5 +106,7 @@ def open_window(folder: str | None) -> int:
             "global.quitConfirmation": "Your changes are not saved. Close without saving?"
         },
     )
-    webview.start(http_server=False, private_mode=True, debug=False)
+    # Windows shows the icon of the exe; the others need the file.
+    icon = str(Path(__file__).parent / "ui" / "logo.png")
+    webview.start(http_server=False, private_mode=True, debug=False, icon=icon)
     return 0

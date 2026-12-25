@@ -579,13 +579,16 @@ def page() -> str:
         (folder / name).read_text(encoding="utf-8") for name in ("index.html", "app.css", "app.js")
     )
 
+    logo = base64.b64encode((folder / "logo.png").read_bytes()).decode()
+
     def source(content: str) -> str:
         return (
             "'sha256-" + base64.b64encode(hashlib.sha256(content.encode()).digest()).decode() + "'"
         )
 
     return (
-        html.replace("{{style_hash}}", source(css))
+        html.replace("{{logo}}", f"data:image/png;base64,{logo}")
+        .replace("{{style_hash}}", source(css))
         .replace("{{script_hash}}", source(script))
         .replace("{{style}}", css)
         .replace("{{script}}", script)

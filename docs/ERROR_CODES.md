@@ -18,6 +18,7 @@ Raised as `ConfigurationError`.
 | `HF-CONFIGURATION-004` | `UNKNOWN_CONFIGURATION_ERROR` | Unknown configuration error. |
 | `HF-CONFIGURATION-005` | `INVALID_LOG_LOCATION` | Invalid log location: log_directory_name must be a relative folder under the project directory and log_file_name a plain file name. |
 | `HF-CONFIGURATION-006` | `INVALID_LOAD_LEASE` | Invalid [LOAD_LEASE] section in config.ini: a key is unknown or a value is not a valid boolean or whole number in its allowed range. |
+| `HF-CONFIGURATION-007` | `INVALID_OUTBOUND` | Invalid [OUTBOUND] section in config.ini: a key is unknown, enabled is not a boolean, or directory_name is not a folder of its own under the project directory. |
 
 ## StorageErrors
 

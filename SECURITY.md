@@ -60,7 +60,16 @@ system user can do, including:
 - **Choose where logs go and what the retention purge deletes.** `log_directory_name`
   and `log_file_name` decide where log files are written, and `log_retention_days`
   makes the purge delete expired `YYYY/MM/DD` day folders under that log directory
-  (keep that directory free of symbolic links into other folders).
+  (keep that directory free of symbolic links into other folders). `[OUTBOUND]
+  directory_name` decides where load reports are written.
+
+## What logs and load reports contain
+
+The run log and the [load report](docs/RUN_REPORT.md) name tables, columns and files and contain
+the SQL of your checks. Error messages can quote single values, such as a duplicate key. Neither
+holds whole rows, the full Spark configuration or environment variables. Both are written with
+the permissions of the process, so limit who can read the project folder. The report is a static
+page: text from your data cannot run as a script in it, and it makes no network request.
 
 On a host shared with other operating system users, also note that log writes go through
 a temporary file under the system temporary directory (`tempfile.gettempdir()`, usually

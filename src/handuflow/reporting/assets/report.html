@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src {{style_hash}}; script-src {{script_hash}}; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<title>{{title}}</title>
+<link rel="icon" type="image/png" href="{{favicon}}">
+<style>{{style}}</style>
+</head>
+<body>
+<header class="top">
+<img class="mark" src="{{logo}}" width="60" height="60" alt="handu-flow">
+<div class="headline" id="headline"></div>
+<dl class="figures" id="figures"></dl>
+<ol class="rail" id="rail" aria-label="Stages of the run"></ol>
+</header>
+<nav class="tabs" id="tabs" role="tablist" aria-label="Report sections"></nav>
+<main id="main"></main>
+<noscript><p class="noscript">This report needs JavaScript. The same facts are in load_report.json beside this file.</p></noscript>
+<div id="tip" class="tip" role="tooltip" hidden></div>
+<script type="application/json" id="data">{{data}}</script>
+<script>{{script}}</script>
+</body>
+</html>

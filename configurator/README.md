@@ -4,7 +4,7 @@ A small Windows app that guides you through the configuration of a handu-flow fo
 `config.ini` and the feed files. It needs neither Spark nor Java.
 
 - **Guided forms** for load type, source, target, keys, partition columns, quality checks
-  and maintenance, with help beside each field. A text view shows the file itself.
+  and maintenance, the leases and the load report, with help beside each field. A text view shows the file itself.
 - **handu-flow's own validation**, with its `HF-` error codes, runs on your unsaved
   changes. The app also lists what only a real run can check.
 - **Careful saving.** You see the exact changed lines first. Unknown keys, comments

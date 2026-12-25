@@ -29,13 +29,13 @@ any data. A `config.ini` that cannot be read or used at all raises `Configuratio
 
 Validation runs on the context that `SystemConfigurator.configure()` builds, so a
 `config.ini` the configurator itself cannot use stops the run earlier:
-`Orchestrator.run()` raises `ConfigurationError` (`HF-CONFIGURATION-002`, `-003`, `-005` or `-006`,
-[API_REFERENCE.md](API_REFERENCE.md)) and returns no `RunResult`. That is the case for a
+`Orchestrator.run()` raises `ConfigurationError` (`HF-CONFIGURATION-002`, `-003`, `-005`, `-006` or
+`-007`, [API_REFERENCE.md](API_REFERENCE.md)) and returns no `RunResult`. That is the case for a
 missing or unreadable file, invalid INI syntax (no section header, a section or key
 written twice), a missing section or key that the configurator reads (every key marked
 required below), a non-integer `default_log_level`, `max_bytes`, `backup_count` or
 `log_retention_days`, a blank `namespace_comma_separated` part, an unsafe log
-location and an invalid `[LOAD_LEASE]` section. Values the configurator accepts but the rules below do not (for example a
+location and an invalid `[LOAD_LEASE]` or `[OUTBOUND]` section. Values the configurator accepts but the rules below do not (for example a
 blank `system_name`, `environment` or `STAGING_LAYER.format`) stop the run with stage
 `VALIDATION`. `config.ini` is read as UTF-8; a leading byte order mark is ignored by the
 configurator and by validation alike.
@@ -87,7 +87,7 @@ above).
 | Key | Required | Default | Meaning |
 |---|---|---|---|
 | `type` | yes | | `standard` (one file per run) or `rotating` (size-based rotation). |
-| `log_directory_name` | yes | | Folder under the project directory for logs: a relative path such as `logs` or `logs/app`. An absolute path, a URI or a `..` segment is rejected with `HF-CONFIGURATION-005`. Only this folder is skipped by the directory checks; a feed folder of the same name is validated like any other. |
+| `log_directory_name` | yes | | Folder under the project directory for logs: a relative path such as `logs` or `logs/app`. An absolute path, a URI or a `..` segment is rejected with `HF-CONFIGURATION-005`. Only this folder and the one of the load reports are skipped by the directory checks; a feed folder of the same name is validated like any other. |
 | `log_file_name` | yes | | File name stem; the run id is appended. A plain name: a `/` or `\` (or a drive prefix such as `C:`) is rejected with `HF-CONFIGURATION-005`. |
 | `default_log_level` | yes | | Numeric Python level: `10` DEBUG, `20` INFO, `30` WARNING, `40` ERROR. |
 | `log_format` | no | `%(asctime)s - %(name)s - %(levelname)s - %(message)s` | Python `logging` format string. |
@@ -162,6 +162,21 @@ as `UPDATE` commits). On a target with `delta.appendOnly = true`, where Delta re
 unpartitioned append-only target Delta writes one empty data file for each of them,
 which `OPTIMIZE` compacts away. A target that sets
 `delta.setTransactionRetentionDuration` is refused with `HF-LOAD-025`.
+
+### [OUTBOUND]
+
+Optional. Where each run writes its [load report](RUN_REPORT.md):
+`<project>/<directory_name>/<YYYY-MM-DD>/<run id>/load_report.html` and `.json`.
+
+| Key | Default | Allowed | Meaning |
+|---|---|---|---|
+| `enabled` | `true` | `true`/`false` (also `yes`/`no`, `on`/`off`, `1`/`0`) | `false` writes no report. |
+| `directory_name` | `outbound` | a relative path below the project folder | Folder of the reports. An absolute path, a URI, a `..` segment, or a folder that is, contains or lies in the log folder or `feed_configuration` is rejected. |
+
+Without `directory_name`, a project whose logs are already in `outbound` uses
+`outbound_reports`. An unknown key or an invalid value is rejected by
+`SystemConfigurator.configure()` with `ConfigurationError` `HF-CONFIGURATION-007`. The settings
+are in `ConfigurationContext.outbound`. Reports are never deleted by handu-flow.
 
 ## Feed YAML
 
