@@ -239,6 +239,7 @@ def test_rows_added_around_an_upstream_repartition_are_appended_once(
             f"m.__x_load_type, m.__x_ingestion_date, m.__x_source_version "
             f"FROM five f CROSS JOIN (SELECT * FROM {'.'.join(mart)} WHERE id = 1) m"
         )
+        world.spark.catalog.dropTempView("five")
     world.insert(SCHEMA, [(6, "c", "six")])
     load_between(
         world, "INCREMENTAL_CDC", raw, cur, feed_id="A", run_id="qa-4", partition_columns=regions

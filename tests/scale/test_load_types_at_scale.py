@@ -101,6 +101,7 @@ def test_04_mixed_commits_in_one_range(world: World) -> None:
         "WHEN MATCHED THEN UPDATE SET t.name = s.name, t.amount = s.amount "
         "WHEN NOT MATCHED THEN INSERT *"
     )
+    spark.catalog.dropTempView("hf_scale_merge_rows")
     # The MERGE inserted the rows whose id was not in the source before it.
     world.appended.append(
         merge_rows.join(world.snapshot(world.source, before_merge), "id", "left_anti")

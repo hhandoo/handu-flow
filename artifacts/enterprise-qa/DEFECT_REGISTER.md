@@ -11,7 +11,7 @@ Severity: **P1** wrong or lost data, or a guarantee broken, in a realistic case;
 | P0 | 0 | 0 | 0 |
 | P1 | 10 | 10 | 0 |
 | P2 | 40 | 40 | 0 |
-| P3 | 55 | 55 | 0 |
+| P3 | 56 | 56 | 0 |
 
 Another 18 suspected defects were examined and rejected (last section).
 
@@ -138,6 +138,7 @@ Limits that remain by design are in `docs/load-types.md` and in
 | L-22 | P2 | fixed | Load report: after a change of `[OUTBOUND] directory_name`, the old report folder stopped every run at validation | `unit/test_reporting.py` |
 | L-23 | P3 | fixed | Load report page: a slow click on a block at the edge, Enter after dragging, printing, links between feeds with one identifier | `ui/check_report.mjs` |
 | L-24 | P3 | fixed | `.gitignore` or `.git` in the project folder stopped every run at validation | `unit/test_reporting.py` |
+| L-25 | P3 | fixed | Two runs of one project that start together: both purge the same expired log folder and one stops with `LOGGER_ERROR` before it loads anything; both create the day's log folder and one loses its first log line | `unit/test_log_folder_races.py`, `integration/platform/storage/test_delete.py` |
 
 ## Examined and rejected
 

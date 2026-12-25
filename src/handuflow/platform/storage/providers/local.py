@@ -164,15 +164,24 @@ class LocalStorageProvider(StorageProvider):
         path: StoragePath,
         **kwargs: Any,
     ) -> None:
+        """Delete a file, a link or a folder with its contents; nothing happens if it is gone.
+
+        That includes a path another process deletes at the same time: two runs of one
+        project purge the same expired log folders.
+        """
         p = Path(path.uri)
 
-        if p.is_symlink():
-            # Remove the link itself, never the tree it points to.
-            p.unlink()
-        elif p.is_dir():
-            shutil.rmtree(p)
-        elif p.exists():
-            p.unlink()
+        try:
+            if p.is_symlink():
+                # Remove the link itself, never the tree it points to.
+                p.unlink()
+            elif p.is_dir():
+                shutil.rmtree(p)
+            elif p.exists():
+                p.unlink()
+        except FileNotFoundError:
+            if p.exists() or p.is_symlink():
+                raise
 
     def move(
         self,

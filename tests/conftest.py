@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from collections import defaultdict
 from collections.abc import Generator, Iterator
 from dataclasses import dataclass
@@ -254,7 +255,7 @@ def spark(
             str(root),
         )
         # The default of 1 GB is tight for hundreds of tests in one session; see also
-        # release_delta_table_cache.
+        # clean_shared_session.
         .config("spark.driver.memory", "2g")
         # Spark exits the JVM when none of 17 UI ports is free, so more than 17 sessions
         # at once (pytest -n 16 and another run) killed test workers.
@@ -269,9 +270,15 @@ def spark(
 
 
 @pytest.fixture(autouse=True)
-def release_delta_table_cache(request: pytest.FixtureRequest) -> Iterator[None]:
+def clean_shared_session(request: pytest.FixtureRequest) -> Iterator[None]:
     """
-    Empty Delta's cache of table snapshots after each test that uses the session.
+    Keep one test's leftovers in the shared session away from the next tests.
+
+    A temporary view left behind fails the test that left it, whether the test or handu-flow
+    created it: SHOW TABLES lists such a view in every database, so later tests on the same
+    worker saw a table that is not there. The view is dropped first, so only that test fails.
+
+    Delta's cache of table snapshots is emptied.
 
     Delta keeps an entry for every table a session has touched until it was unused for 60
     minutes, dropped tables included. A test worker creates hundreds of tables in less time
@@ -281,19 +288,26 @@ def release_delta_table_cache(request: pytest.FixtureRequest) -> Iterator[None]:
     # Requested first, so this runs after the test's own fixtures have dropped their tables.
     session = request.getfixturevalue("spark") if "spark" in request.fixturenames else None
     yield
-    if session is not None:
-        session._jvm.org.apache.spark.sql.delta.DeltaLog.clearCache()
+    if session is None:
+        return
+    left = [r["viewName"] for r in session.sql("SHOW VIEWS").collect() if r["isTemporary"]]
+    for view in left:
+        session.catalog.dropTempView(view)
+    session._jvm.org.apache.spark.sql.delta.DeltaLog.clearCache()
+    assert left == [], f"temporary views left in the shared session: {left}"
 
 
 @pytest.fixture(scope="session")
 def configuration_context(
     spark: SparkSession,
+    tmp_path_factory: TempPathFactory,
 ) -> ConfigurationContext:
-
-    TEST_HANDUFLOW_DIR = (
-        Path(__file__).resolve().parents[0] / "fixtures" / "handuflow_dir"  # tests/
+    # A copy: test workers must not write logs to, or purge them from, one shared folder.
+    project = tmp_path_factory.mktemp("handuflow") / "handuflow_dir"
+    shutil.copytree(
+        TEST_ROOT / "fixtures" / "handuflow_dir", project, ignore=shutil.ignore_patterns("logs")
     )
 
-    configuration = SystemConfigurator(str(TEST_HANDUFLOW_DIR), spark)
+    configuration = SystemConfigurator(str(project), spark)
     configuration.configure()
     return configuration.get_configuration_context()

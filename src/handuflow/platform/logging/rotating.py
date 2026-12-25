@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 
@@ -87,7 +88,9 @@ class StorageRotatingFileHandler(logging.Handler):
     def _ensure_parent_exists(self) -> None:
         parent = parent_of(self.path)
         if not self._storage.exists(parent):
-            self._storage.create_directory(parent, parents=True)
+            # Another run of the project may create the folder at the same moment.
+            with contextlib.suppress(FileExistsError):
+                self._storage.create_directory(parent, parents=True)
 
     def _backup_path(self, index: int) -> StoragePath:
         return StoragePath(f"{self.path.uri}.{index}")

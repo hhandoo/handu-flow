@@ -90,6 +90,8 @@ starting a release, rename `Unreleased` to the version and date.
 
 ### Fixed
 
+- Of two runs of one project that started together, one could stop with `LOGGER_ERROR` before it
+  loaded anything, because both deleted the same expired log folder, or lose its first log line.
 - An incremental load of a source whose first commit to read is older than the source's
   `delta.deletedFileRetentionDuration` (7 days unless set) failed with
   `CHANGE_FEED_READ_FAILED` and "run the load again", which never helped, and the snapshot
