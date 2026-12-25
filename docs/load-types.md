@@ -26,9 +26,10 @@ Every load type, every run, follows the same steps in this order:
    - `L` unset: an **initial load**, from the source snapshot at `V`.
    - `L == V`: the source is unchanged. Nothing is written to staging or target. The
      result is a successful `LoadResult` with 0 rows. The same holds when `V` is newer
-     only because of handu-flow's own housekeeping commits: when the source is the target
-     of another feed, every run takes and releases a lease on it and may record progress
-     in its properties, which changes no row. (When the first of those commits is more
+     only because of commits that change no row: when the source is the target of another
+     feed, every run takes and releases a lease on it, and may record progress in its
+     properties, vacuum it, or run a `MERGE` that finds nothing to change. `OPTIMIZE` and
+     `VACUUM` by anyone count as well. (When the first of those commits is more
      than a day old, the load records `V`, so that it stays within the source's history.)
    - `L < V`: an **incremental load**, from the change feed for versions `L+1 … V`.
      `FULL_LOAD` reloads the snapshot at `V`.
@@ -215,7 +216,8 @@ the business columns in **sorted column-name order**, serialized with `to_json`.
   without changing the text, and so the hash, of any other value: a `STRING` that is not
   valid UTF-8 is written as its repaired text followed by U+FFFD and the hex of its
   bytes (to_json alone writes every invalid byte as U+FFFD, so different values
-  collided), and a `MAP` whose keys are `BINARY`, `ARRAY` or `STRUCT` is written as the
+  collided; a valid text that spells exactly that is written the same way, so that it
+  differs too), and a `MAP` whose keys are `BINARY`, `ARRAY` or `STRUCT` is written as the
   array of its entries sorted by key (to_json alone wrote such a key as a JVM object
   identity, different on every read).
 - A `MAP` with other keys is written with its entries sorted by key, since a map has no
@@ -229,28 +231,39 @@ and do not count such a row as changed.
 
 ### Values the change feed alters
 
-Delta's change feed returns some values differently from the table. In Delta 4.5 a `STRING`
-that is not valid UTF-8 comes back with U+FFFD for the invalid bytes, and a `DATE` or
-`TIMESTAMP` from 1582-10-05 to 1582-10-14 comes back on 1582-10-15. The incremental load
-types recognise such rows, also when the value is inside an array, map or struct, and
-take them from the source table, so the target holds the exact value:
+Delta's change feed returns some values differently from the table (measured with Delta
+4.5):
+
+- a `STRING` that is not valid UTF-8 comes back with U+FFFD for the invalid bytes;
+- a `DATE` or `TIMESTAMP` from 1582-10-05 to 1582-10-14 comes back on 1582-10-15;
+- a `TIMESTAMP` before 1900 in an hour that the clocks of the JVM's time zone went through
+  twice comes back as the later one (an hour or less, but a whole day in Alaska in 1867).
+
+The incremental load types recognise such rows, also when the value is inside an array, map
+or struct, and take them from the source table, so the target holds the exact value:
 
 - `INCREMENTAL_CDC` and `SCD_TYPE_2` take the row of such a key from the source snapshot at
-  `V`. When the key itself holds such a value, the whole change set comes from comparing
-  that snapshot with the target.
-- `APPEND_LOAD` takes the inserted rows from the data files their commit added. When one
-  commit both updated and inserted rows that look the same in the change feed but are
-  not, the load fails with `CHANGE_FEED_UNAVAILABLE` rather than guess; see "Recovering
-  from CHANGE_FEED_UNAVAILABLE".
+  `V`. When the key itself holds such a value, that key, and every key that looks like it in
+  the change feed, is compared between that snapshot and the target. (When
+  `enforce_schema` changes the type of a key column, all keys are compared.)
+- `APPEND_LOAD` looks at the data files the commit added. When they hold no such value, the
+  rows of the change feed are exact and are used. Otherwise it takes the inserted rows from
+  those files. When one commit also updated or copied rows that look the same in the change
+  feed but are not, the load fails with `CHANGE_FEED_UNAVAILABLE` rather than guess; see
+  "Recovering from CHANGE_FEED_UNAVAILABLE".
+
+This costs an extra read of the source for a load whose changed rows hold text with U+FFFD
+or timestamps before 1900 (such as `0001-01-01` used for "unknown"); such a key makes every
+load that changes it slower. Delta skips data files in that read when the new rows have
+increasing numbers or times in one of the first columns.
 
 Delta itself can also miss such a text in a filter (`WHERE name = <text>` finds nothing,
 because of its data skipping); `hex(name) = '...'` finds it. handu-flow matches keys with
 joins, which are not affected.
 
-Text that really contains U+FFFD is read from the table in the same way. Rows that releases
-up to 1.0.1 loaded with altered values are corrected when their key changes again, or for
-all keys by one snapshot comparison (`handuflow.nextLoadMode`, above), which runs with the
-next load that finds the source changed.
+Rows that releases up to 1.0.1 loaded with altered values are corrected when their key
+changes again, or for all keys by one snapshot comparison (`handuflow.nextLoadMode`,
+above), which runs with the next load that finds the source changed.
 
 Staging rows for `INCREMENTAL_CDC` and `SCD_TYPE_2` also carry `__x_change`
 (`upsert` or `delete`). It is never written to the target.

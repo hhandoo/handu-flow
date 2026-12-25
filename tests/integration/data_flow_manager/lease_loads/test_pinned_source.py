@@ -88,3 +88,32 @@ def test_custom_selection_reads_the_pinned_source_or_is_guarded(
     STRATEGIES["FULL_LOAD"](manifest, context).execute()
     pinned = [(1, "a"), (2, "b")]
     assert rig.rows(rig.target, "id", "name") == pinned + ([(3, "c")] if through_view else [])
+
+
+def test_a_commit_that_changes_no_row_does_not_stop_a_checked_load(
+    rig: LeaseLoadRig, tmp_path: Path
+) -> None:
+    """The source, read through a view, is compacted after the pin: the checked rows are
+    still the rows loaded, so the guard lets the load pass."""
+
+    rig.create_source([(1, "a")])
+    rig.insert([(2, "b")])
+    rig.spark.sql(f"CREATE VIEW {rig.source}_v AS SELECT * FROM {rig.source}")
+    sql_file = tmp_path / "selection.sql"
+    sql_file.write_text(f"SELECT id, name FROM {rig.source}_v", "utf-8")
+    manifest = replace(
+        rig.manifest("FULL_LOAD"),
+        feed_specs=FeedSpecs(
+            primary_key="id",
+            custom_selection=CustomSelection(enabled=True, sql_file=str(sql_file)),
+        ),
+    )
+    snapshot = resolve_snapshot(
+        rig.spark, [manifest], run_id="run-1", logger=rig.logger, pre_load_feeds=["feed"]
+    )
+    history = f"DESCRIBE HISTORY {rig.source}"
+    before = rig.spark.sql(history).count()
+    rig.spark.sql(f"OPTIMIZE {rig.source}")
+    assert rig.spark.sql(history).count() == before + 1
+    STRATEGIES["FULL_LOAD"](manifest, rig.context("run-1", run_snapshot=snapshot)).execute()
+    assert rig.rows(rig.target, "id", "name") == [(1, "a"), (2, "b")]

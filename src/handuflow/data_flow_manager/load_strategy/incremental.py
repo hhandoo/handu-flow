@@ -32,7 +32,7 @@ from delta.tables import DeltaTable
 from pyspark import StorageLevel
 from pyspark.sql import Column, DataFrame, Row, Window
 from pyspark.sql import functions as F
-from pyspark.sql.types import StructType
+from pyspark.sql.types import StructField, StructType
 
 from ...platform.exceptions import DataFlowError, HanduflowError, LoadErrors
 from ..dataclass.load_result import LoadResult
@@ -62,7 +62,7 @@ from .base import (
     quote,
     row_hash,
 )
-from .feed_values import any_altered
+from .feed_values import any_altered, feed_image_hash
 from .fencing import CreateRaced, check_pin_table_id, creating, pin_version, snapshot_pin
 
 # Change feed columns used while building the change set.
@@ -85,6 +85,8 @@ _FILE = "__x_hf_file"
 # Whether the change feed may have altered a value of the row, or of its key (feed_values).
 ALTERED = "__x_hf_altered"
 ALTERED_KEY = "__x_hf_altered_key"
+# What such a row, or for keyed loads its key, looks like in the feed (feed_values).
+IMAGE = "__x_hf_image"
 # Working columns of the per-key consistency check.
 _NET = "__x_hf_net"
 _RUNNING = "__x_hf_running"
@@ -809,34 +811,46 @@ class IncrementalLoadStrategy(LoadStrategy):
 
     def _business_changes(self, raw: DataFrame) -> DataFrame:
         """Change rows with their business columns, change type and version, and whether the
-        feed may have altered them (``ALTERED``, ``ALTERED_KEY``)."""
+        feed may have altered them (``ALTERED``, ``ALTERED_KEY``, ``IMAGE``)."""
 
         # Asked of the raw values: a cast of enforce_schema could hide an altered one.
         enforce_schema = self.load_manifest.feed_specs.enforce_schema
-        used = {field_.name.lower() for field_ in enforce_schema.fields} if enforce_schema else None
-        fields = [
-            field_
-            for field_ in raw.schema.fields
-            if field_.name.lower() not in CHANGE_FEED_COLUMNS
-            and (used is None or field_.name.lower() in used)
-        ]
+        fields = self._used_fields(raw.schema)
         key = {name.lower() for name in self.business_key_columns}
-        flagged = raw.withColumn(
-            ALTERED, any_altered([(col(field_.name), field_.dataType) for field_ in fields])
-        ).withColumn(
-            ALTERED_KEY,
-            any_altered(
-                [
-                    (col(field_.name), field_.dataType)
-                    for field_ in fields
-                    if field_.name.lower() in key
-                ]
-            ),
+        key_fields = [field_ for field_ in fields if field_.name.lower() in key]
+        altered, imaged = (ALTERED_KEY, key_fields) if self.KEYED else (ALTERED, fields)
+        flagged = (
+            raw.withColumn(
+                ALTERED, any_altered([(col(field_.name), field_.dataType) for field_ in fields])
+            )
+            .withColumn(
+                ALTERED_KEY,
+                any_altered([(col(field_.name), field_.dataType) for field_ in key_fields]),
+            )
+            .withColumn(
+                IMAGE,
+                F.when(
+                    F.col(altered),
+                    feed_image_hash([(field_.name, field_.dataType) for field_ in imaged]),
+                ),
+            )
         )
-        flags = (CHANGE_TYPE, COMMIT_VERSION, ALTERED, ALTERED_KEY)
+        flags = (CHANGE_TYPE, COMMIT_VERSION, ALTERED, ALTERED_KEY, IMAGE)
         if enforce_schema is not None:
             return self._business(flagged, keep=flags)
         return flagged.select(*[col(field_.name) for field_ in fields], *flags)
+
+    def _used_fields(self, schema: StructType) -> list[StructField]:
+        """The source columns the feed loads: all, or those enforce_schema names."""
+
+        enforce_schema = self.load_manifest.feed_specs.enforce_schema
+        used = {field_.name.lower() for field_ in enforce_schema.fields} if enforce_schema else None
+        return [
+            field_
+            for field_ in schema.fields
+            if field_.name.lower() not in CHANGE_FEED_COLUMNS
+            and (used is None or field_.name.lower() in used)
+        ]
 
     def _range_history(self, start: int, end: int) -> list[Row]:
         """The source's history rows for versions start..end.
@@ -1265,19 +1279,13 @@ class IncrementalLoadStrategy(LoadStrategy):
                 commit_versions=null_versions,
             )
 
+        compared: ChangeSet | None = None
         if any(row["altered_keys"] for row in probe):
-            # Two different keys can look the same in the feed, so it cannot be reduced.
-            self.configuration_context.logging.logger.warning(
-                "Feed %s: the change feed holds key values that Delta may have altered (text "
-                "that is not valid UTF-8, or a date in October 1582), so the changes are "
-                "worked out by comparing the source at version %d with the target instead.",
-                self.feed_id,
-                context.source_version,
-            )
-            compared = self._snapshot_change_set(
-                self._read_snapshot(context.source_version), None, context
-            )
-            return ChangeSet(compared.frame, rows_read + compared.rows_read, compared.mode)
+            compared = self._compare_altered_keys(changes, context)
+            if compared.mode != MODE_INCREMENTAL:
+                return ChangeSet(compared.frame, rows_read + compared.rows_read, compared.mode)
+            changes = changes.where(~F.col(ALTERED_KEY))
+            rows_read += compared.rows_read
 
         # Several checks and the staging write read the change rows: read them once.
         flagged = self._cache(
@@ -1317,7 +1325,62 @@ class IncrementalLoadStrategy(LoadStrategy):
                 reduced.where(~F.col(_IS_UPSERT)).select(*[col(name) for name in upserts.columns])
             )
         frame = self._stage_frame(reduced, context, F.col(COMMIT_VERSION), F.col(_IS_UPSERT))
+        if compared is not None:
+            frame = frame.unionByName(compared.frame)
         return ChangeSet(frame=frame, rows_read=rows_read, mode=MODE_INCREMENTAL)
+
+    def _compare_altered_keys(self, changes: DataFrame, context: LoadContext) -> ChangeSet:
+        """The changes of the keys whose value the feed may have altered.
+
+        Two different keys can look the same in the feed, so their changes cannot be told
+        apart there. Every key that looks like one of them, in the source at ``V`` or in
+        the target, is compared between the two instead (mode INCREMENTAL). When
+        enforce_schema changes the type of a key column, the target's keys cannot be
+        matched like that and all rows are compared (mode SNAPSHOT_COMPARISON).
+        """
+
+        self.configuration_context.logging.logger.info(
+            "Feed %s: the change feed holds key values that Delta may have altered (text that "
+            "is not valid UTF-8, a timestamp before 1900 or a date in October 1582); these keys "
+            "are compared between the source at version %d and the target.",
+            self.feed_id,
+            context.source_version,
+        )
+        raw = self._read_source_table(context.source_version)
+        target = self._current_target_rows()
+        key = {name.lower() for name in self.business_key_columns}
+
+        def key_types(schema: StructType) -> dict[str, str]:
+            return {
+                field_.name.lower(): field_.dataType.simpleString()
+                for field_ in schema.fields
+                if field_.name.lower() in key
+            }
+
+        if key_types(raw.schema) != key_types(target.schema):
+            return self._snapshot_change_set(
+                self._read_snapshot(context.source_version), None, context
+            )
+        images = self._cache(changes.where(F.col(ALTERED_KEY)).select(IMAGE).distinct())
+        flagged = self._business_changes(
+            raw.withColumn(CHANGE_TYPE, F.lit(INSERT)).withColumn(COMMIT_VERSION, F.lit(0))
+        )
+        snapshot = (
+            flagged.where(F.col(ALTERED_KEY))
+            .join(F.broadcast(images), on=IMAGE, how="left_semi")
+            .select(*[col(name) for name in context.business_columns])
+        )
+        fields = [field_ for field_ in target.schema.fields if field_.name.lower() in key]
+        current = (
+            target.where(any_altered([(col(field_.name), field_.dataType) for field_ in fields]))
+            .withColumn(
+                IMAGE, feed_image_hash([(field_.name, field_.dataType) for field_ in fields])
+            )
+            .join(F.broadcast(images), on=IMAGE, how="left_semi")
+            .drop(IMAGE)
+        )
+        compared = self._compare_with_target(self._cache(snapshot), None, context, current)
+        return ChangeSet(compared.frame, compared.rows_read, MODE_INCREMENTAL)
 
     def _resolve_ambiguous_keys(
         self, flagged: DataFrame, reduced: DataFrame, context: LoadContext, altered: bool = False
@@ -1415,7 +1478,18 @@ class IncrementalLoadStrategy(LoadStrategy):
     def _snapshot_change_set(
         self, snapshot: DataFrame, old: DataFrame | None, context: LoadContext
     ) -> ChangeSet:
-        """Compare the snapshot at V with the target's current rows (keyed load types).
+        """Compare the snapshot at V with the target's current rows (keyed load types)."""
+
+        return self._compare_with_target(snapshot, old, context, self._current_target_rows())
+
+    def _compare_with_target(
+        self,
+        snapshot: DataFrame,
+        old: DataFrame | None,
+        context: LoadContext,
+        current: DataFrame,
+    ) -> ChangeSet:
+        """The changes that make ``current``, rows of the target, equal to ``snapshot``.
 
         The comparison is on the key and the row hash, against what the target holds
         now rather than against the source snapshot at L: after a run that stopped
@@ -1423,6 +1497,7 @@ class IncrementalLoadStrategy(LoadStrategy):
         L, and only the target itself shows that. The snapshot at L must still be
         readable (CHANGE_FEED_UNAVAILABLE otherwise) and counts towards records_read; it is
         None when the change feed was read in full and only its key values are in doubt.
+        Then ``snapshot`` and ``current`` can also be the rows of just those keys.
         """
 
         key = self.business_key_columns
@@ -1438,7 +1513,6 @@ class IncrementalLoadStrategy(LoadStrategy):
         self._check_snapshot_keys(snapshot, context.source_version)
         rows_read = snapshot.count() + (old.count() if old is not None else 0)
 
-        current = self._current_target_rows()
         new_hashed = snapshot.withColumn(
             _COMPARE_HASH, row_hash(list(snapshot.columns), snapshot.schema)
         )

@@ -134,8 +134,7 @@ class FullLoadStrategy(LoadStrategy):
         self._quiet_for = 0.0
         mode = self._decide(target_state, source_version, source_table_id)
         selection = self._selection
-        same_version = mode == MODE_UNCHANGED
-        if same_version and self._selection_changed(target_state):
+        if mode == MODE_UNCHANGED and self._selection_changed(target_state):
             mode = MODE_RELOAD
         if mode == MODE_UNCHANGED:
             logger.info(
@@ -191,10 +190,10 @@ class FullLoadStrategy(LoadStrategy):
         properties = self._progress(source_version, target_state)
         if source_table_id is not None:
             properties[SOURCE_TABLE_ID_PROPERTY] = source_table_id
-        if same_version:
-            # V stays the same, so if this run stops between its overwrite and recording
-            # what it loaded, only this tells a later run that the target may hold
-            # something else than the properties say.
+        if target_state is not None and properties.get(SELECTION_PROPERTY) is not None:
+            # The source need not have changed, so if this run stops between its overwrite
+            # and recording what it loaded, only this tells a later run that the target may
+            # hold something else than the properties say.
             self._set_table_properties(target, {SELECTION_PROPERTY: SELECTION_UNKNOWN})
         partition_columns = self.load_manifest.feed_specs.partition_columns
 

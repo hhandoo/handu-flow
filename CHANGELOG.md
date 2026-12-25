@@ -79,9 +79,10 @@ starting a release, rename `Unreleased` to the version and date.
 
 ### Fixed
 
-- Changes between two texts that are not valid UTF-8, and between dates or timestamps on
-  1582-10-05 to 1582-10-14, were missed or loaded with a wrong value, because Delta's
-  change feed alters them. Such rows are now taken from the source table.
+- Changes between two texts that are not valid UTF-8, between dates or timestamps on
+  1582-10-05 to 1582-10-14, and between some timestamps before 1900 (depending on the time
+  zone of the JVM) were missed or loaded with a wrong value, because Delta's change feed
+  alters them. Such rows are now taken from the source table.
 - The same `MAP` entries in another order no longer count as a change. Delta's change feed
   returns the entries of a map in another order than the table, so a load that compared
   snapshots (after a `RESTORE`) recorded changes that were none. The row hash of a map
@@ -91,8 +92,11 @@ starting a release, rename `Unreleased` to the version and date.
   when the declared source did. The first run after the upgrade loads such a target once.
 - In development builds with the target lease on, a feed that reads another feed's target
   took the lease's own commits for new data: a chained `FULL_LOAD` was loaded again by
-  every run, and an `APPEND_LOAD` behind it appended all of its rows again. Commits of
-  handu-flow that change no row no longer count as a change of the source.
+  every run, and an `APPEND_LOAD` behind it appended all of its rows again. Commits that
+  change no row (the lease, progress records, `VACUUM`, `OPTIMIZE`, and a `MERGE` of
+  handu-flow that changed nothing) no longer count as a change of the source, neither for
+  the next load nor for the check that the source is still at the version that was checked
+  (`HF-LOAD-026`).
 - `APPEND_LOAD` fails with `CHANGE_FEED_UNAVAILABLE` for every commit that repartitioned
   the source by hand. When it was the first commit of a range, or changed the columns too,
   every row was appended again.

@@ -72,6 +72,7 @@ from ..platform.exceptions import (
     PlanningErrors,
 )
 from .dataclass.load_manifest import LoadManifest
+from .housekeeping import quiet_seconds
 
 # Spark's built-in session catalog, and the prefix of catalog configurations.
 _SESSION_CATALOG = "spark_catalog"
@@ -558,8 +559,10 @@ class TableMove:
 
 
 def find_moves(spark: SparkSession, pins: Iterable[PinnedTable], when: str) -> list[TableMove]:
-    """Return the pinned tables whose latest version or table id differs from the pin.
+    """Return the pinned tables that changed since the pin.
 
+    That is another latest version or table id, but not a newer version made only by commits
+    that change no row, such as another run's lease on the table (housekeeping.py).
     Unpinned pins are ignored. A table that is gone, no longer Delta, or replaced
     while it is read counts as moved; any other read failure propagates.
     """
@@ -575,9 +578,23 @@ def find_moves(spark: SparkSession, pins: Iterable[PinnedTable], when: str) -> l
             continue
         if observed.kind is not TableKind.DELTA:
             moves.append(TableMove(pin, when, None, observed.table_id))
-        elif observed.version != pin.version or observed.table_id != pin.table_id:
+        elif observed.table_id != pin.table_id or not _only_housekeeping(
+            spark, pin, observed.version
+        ):
             moves.append(TableMove(pin, when, observed.version, observed.table_id))
     return moves
+
+
+def _only_housekeeping(spark: SparkSession, pin: PinnedTable, version: int | None) -> bool:
+    if version == pin.version:
+        return True
+    if version is None or pin.version is None:
+        return False
+    try:
+        table = DeltaTable.forName(spark, pin.table_identifier)
+        return quiet_seconds(table, pin.version, version) is not None
+    except Exception:  # noqa: BLE001 - not certain: the table counts as moved
+        return False
 
 
 def guard_versions[T](

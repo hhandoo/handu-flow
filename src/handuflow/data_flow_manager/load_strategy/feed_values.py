@@ -1,15 +1,18 @@
 """Values Delta's change feed returns differently from the table.
 
-The change feed converts every row to Java objects and back. Two kinds of value do not
-survive that (measured for every DATE from year 1 to 2098 and for TIMESTAMPs over the same
-range, in three time zones, with Delta 4.5):
+The change feed converts every row to Java objects and back. Three kinds of value do not
+survive that (measured with Delta 4.5: every DATE from year 1 to 2098, TIMESTAMPs over the
+same range, and the clock changes of every Java time zone):
 
 * a STRING that is not valid UTF-8 comes back with U+FFFD for its invalid bytes;
 * a DATE or a TIMESTAMP on 1582-10-05 .. 1582-10-14, days the hybrid Julian/Gregorian
-  calendar does not have, comes back on 1582-10-15.
+  calendar does not have, comes back on 1582-10-15;
+* a TIMESTAMP before 1900 in an hour (once, in Alaska, a day) that the clocks of the JVM's
+  time zone went through twice comes back as the later one.
 
 So two different values can look the same in the feed. The table itself holds them
-exactly. ``may_be_altered`` finds the few rows that need their values from there.
+exactly. ``any_altered`` finds the few rows that need their values from there, and
+``feed_image`` finds a feed row's rows in the table.
 """
 
 from __future__ import annotations
@@ -23,56 +26,68 @@ from pyspark.sql.types import (
     DateType,
     MapType,
     StringType,
+    StructField,
     StructType,
     TimestampType,
     VarcharType,
 )
 
+from .base import canonical_value, col
+
 _REPLACEMENT = "\ufffd"
-_FIRST_DATE, _LAST_DATE = "1582-10-05", "1582-10-15"
-# 1582-10-04T00:00:00Z and 1582-10-17T00:00:00Z: the days above in every time zone.
-_FIRST_MICROS, _END_MICROS = -12_220_243_200_000_000, -12_219_120_000_000_000
+_FIRST_DATE, _LAST_DATE, _FEED_DATE = "1582-10-05", "1582-10-14", "1582-10-15"
+# 1900-01-01T00:00:00Z: every earlier TIMESTAMP is taken for altered. Which ones are
+# depends on the time zone of each executor's JVM, which is not known here.
+_END_MICROS = -2_208_988_800_000_000
+# An altered one comes back later, but always before 01:00 of that day.
+FEED_END_MICROS = _END_MICROS + 3_600_000_000
 
 
-def may_be_altered(value: Column, data_type: DataType) -> Column | None:
-    """Whether the feed may return ``value`` altered, or may have; None: never.
+def _altered(value: Column, data_type: DataType, stored: bool) -> Column | None:
+    """Whether the feed alters ``value`` (None: it never does this type; NULL: it is NULL).
 
-    The answer is the same for a value of the table and for what the feed returns for it.
-    It is NULL for a NULL value.
+    With ``stored``, ``value`` comes from the table. Without, it may come from the feed, and
+    the question is whether it may have been altered: the answer is the same for a value of
+    the table and for what the feed returns for it.
     """
 
     if isinstance(data_type, (StringType, CharType, VarcharType)):
-        return ~F.is_valid_utf8(value) | value.contains(_REPLACEMENT)
+        invalid = ~F.is_valid_utf8(value)
+        return invalid if stored else invalid | value.contains(_REPLACEMENT)
     if isinstance(data_type, DateType):
-        return value.between(F.lit(_FIRST_DATE).cast("date"), F.lit(_LAST_DATE).cast("date"))
+        last = _LAST_DATE if stored else _FEED_DATE
+        return value.between(F.lit(_FIRST_DATE).cast("date"), F.lit(last).cast("date"))
     if isinstance(data_type, TimestampType):
-        micros = F.unix_micros(value)
-        return (micros >= F.lit(_FIRST_MICROS)) & (micros < F.lit(_END_MICROS))
+        return F.unix_micros(value) < F.lit(_END_MICROS if stored else FEED_END_MICROS)
     if isinstance(data_type, ArrayType):
-        return _any_element(value, data_type.elementType)
+        return _any_element(value, data_type.elementType, stored)
     if isinstance(data_type, MapType):
         return _any_of(
             [
-                _any_element(F.map_keys(value), data_type.keyType),
-                _any_element(F.map_values(value), data_type.valueType),
+                _any_element(F.map_keys(value), data_type.keyType, stored),
+                _any_element(F.map_values(value), data_type.valueType, stored),
             ]
         )
     if isinstance(data_type, StructType):
         return _any_of(
             [
-                may_be_altered(value.getField(field.name), field.dataType)
+                _altered(value.getField(field.name), field.dataType, stored)
                 for field in data_type.fields
             ]
         )
     return None
 
 
-def _any_element(array: Column, element_type: DataType) -> Column | None:
-    if may_be_altered(F.lit(None).cast(element_type), element_type) is None:
+def _never_altered(data_type: DataType) -> bool:
+    return _altered(F.lit(None).cast(data_type), data_type, False) is None
+
+
+def _any_element(array: Column, element_type: DataType, stored: bool) -> Column | None:
+    if _never_altered(element_type):
         return None
 
     def element(item: Column) -> Column:
-        altered = may_be_altered(item, element_type)
+        altered = _altered(item, element_type, stored)
         return F.coalesce(F.lit(False) if altered is None else altered, F.lit(False))
 
     return F.exists(array, element)
@@ -88,10 +103,10 @@ def _any_of(conditions: list[Column | None]) -> Column | None:
     return result
 
 
-def any_altered(values: list[tuple[Column, DataType]]) -> Column:
-    """Whether any of the values may be altered; never NULL."""
+def any_altered(values: list[tuple[Column, DataType]], *, stored: bool = False) -> Column:
+    """Whether the feed alters any of the values (see ``_altered``); never NULL."""
 
-    condition = _any_of([may_be_altered(value, data_type) for value, data_type in values])
+    condition = _any_of([_altered(value, data_type, stored) for value, data_type in values])
     return F.lit(False) if condition is None else condition
 
 
@@ -102,19 +117,19 @@ def feed_image(value: Column, data_type: DataType) -> Column:
     alters is its own image.
     """
 
-    if may_be_altered(F.lit(None).cast(data_type), data_type) is None:
+    if _never_altered(data_type):
         return value
     if isinstance(data_type, (StringType, CharType, VarcharType)):
         # Java and Spark can write a different number of U+FFFD for the same invalid bytes.
         return F.regexp_replace(F.make_valid_utf8(value), f"{_REPLACEMENT}+", _REPLACEMENT)
-    if isinstance(data_type, DateType):
-        altered = may_be_altered(value, data_type)
-        assert altered is not None  # nosec B101 - for the type checker; a DATE always has one
-        return F.when(altered, F.lit(_LAST_DATE).cast("date")).otherwise(value)
-    if isinstance(data_type, TimestampType):
-        altered = may_be_altered(value, data_type)
-        assert altered is not None  # nosec B101 - for the type checker; as above
-        return F.when(altered, F.timestamp_micros(F.lit(_FIRST_MICROS))).otherwise(value)
+    if isinstance(data_type, DateType | TimestampType):
+        altered = _altered(value, data_type, False)
+        assert altered is not None  # nosec B101 - for the type checker; these always have one
+        if isinstance(data_type, DateType):
+            same = F.lit(_FEED_DATE).cast("date")
+        else:
+            same = F.timestamp_micros(F.lit(_END_MICROS))
+        return F.when(altered, same).otherwise(value)
     if isinstance(data_type, ArrayType):
         element_type = data_type.elementType
         return F.transform(value, lambda item: feed_image(item, element_type))
@@ -126,14 +141,50 @@ def feed_image(value: Column, data_type: DataType) -> Column:
         return F.when(value.isNotNull(), F.struct(*fields))
     if isinstance(data_type, MapType):
         key_type, value_type = data_type.keyType, data_type.valueType
-        entry = F.transform(
-            F.map_entries(value),
-            lambda item: F.to_json(
-                F.struct(
-                    feed_image(item["key"], key_type).alias("key"),
-                    feed_image(item["value"], value_type).alias("value"),
-                )
-            ),
-        )
-        return F.array_sort(entry)
+
+        def entry(item: Column) -> Column:
+            key = _image_text(item["key"], key_type).alias("key")
+            whole = F.to_json(F.struct(key, _image_text(item["value"], value_type).alias("value")))
+            altered = _altered(item["key"], key_type, False)
+            # Two keys can become one in the feed, which then keeps one of the values: such a
+            # key counts without its value, and once.
+            return (
+                whole
+                if altered is None
+                else F.when(altered, F.to_json(F.struct(key))).otherwise(whole)
+            )
+
+        return F.array_sort(F.array_distinct(F.transform(F.map_entries(value), entry)))
     return value
+
+
+def _image_type(data_type: DataType) -> DataType:
+    """The type of ``feed_image`` for a value of this type."""
+
+    if _never_altered(data_type):
+        return data_type
+    if isinstance(data_type, MapType):
+        return ArrayType(StringType())
+    if isinstance(data_type, ArrayType):
+        return ArrayType(_image_type(data_type.elementType))
+    if isinstance(data_type, StructType):
+        return StructType(
+            [StructField(field.name, _image_type(field.dataType)) for field in data_type.fields]
+        )
+    return data_type
+
+
+def _image_text(value: Column, data_type: DataType) -> Column:
+    """``feed_image`` as a value whose to_json text depends on nothing else."""
+
+    return canonical_value(feed_image(value, data_type), _image_type(data_type))
+
+
+def feed_image_hash(fields: list[tuple[str, DataType]]) -> Column:
+    """One text for the images of a row's columns, given by name."""
+
+    images = [
+        _image_text(col(name), data_type).alias(name.lower())
+        for name, data_type in sorted(fields, key=lambda item: item[0].lower())
+    ]
+    return F.sha2(F.to_json(F.struct(*images), {"ignoreNullFields": "true"}), 256)

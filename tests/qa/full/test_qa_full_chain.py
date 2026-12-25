@@ -25,7 +25,7 @@ BUSINESS = {
 }
 
 
-@pytest.mark.parametrize("first", ["FULL_LOAD", "INCREMENTAL_CDC"])
+@pytest.mark.parametrize("first", ["FULL_LOAD", "INCREMENTAL_CDC", "APPEND_LOAD"])
 def test_runs_without_a_change_load_nothing_again(
     world: World, tmp_path: Path, monkeypatch, first: str
 ) -> None:
@@ -89,5 +89,13 @@ def test_runs_without_a_change_load_nothing_again(
             n: {r["__x_run_id"] for r in table_rows(spark, f"{target}.{n}")} for n in "abd"
         } == loaded
         assert table_rows(spark, f"{target}.c") == appended
+        if first != "FULL_LOAD":
+            # The source rewrites its rows with the same values, and a table is compacted:
+            # commits land on a and b, but no row of them changes.
+            world.sql(f"UPDATE {world.src()} SET name = name")
+            world.sql(f"OPTIMIZE {target}.a")
+            assert built.run(spark).success is True
+            assert {r["__x_run_id"] for r in table_rows(spark, f"{target}.b")} == loaded["b"]
+            assert table_rows(spark, f"{target}.c") == appended
     finally:
         spark.conf.unset("spark.databricks.delta.properties.defaults.enableChangeDataFeed")

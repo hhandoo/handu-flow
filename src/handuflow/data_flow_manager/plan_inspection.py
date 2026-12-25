@@ -136,7 +136,7 @@ def _location(relation: Any) -> Any | None:
 
 
 def substituted(spark: SparkSession, text: str) -> str | None:
-    """``text`` with its ``${...}`` variables replaced, as Spark does before it parses.
+    """``text`` with its ``${...}`` variables replaced, as ``spark.sql`` does before it parses.
 
     None when that is not possible although the text has one.
     """
@@ -145,7 +145,20 @@ def substituted(spark: SparkSession, text: str) -> str | None:
         return text
     try:
         jvm: Any = spark._jvm  # pyright: ignore[reportPrivateUsage]
-        return str(jvm.org.apache.spark.sql.internal.VariableSubstitution().substitute(text))
+        own: Any = spark._jsparkSession  # pyright: ignore[reportPrivateUsage]
+        sessions = jvm.org.apache.spark.sql.classic.SparkSession
+        # The settings come from this thread's active session, which can be another one.
+        before = sessions.getActiveSession()
+        sessions.setActiveSession(own)
+        try:
+            if not sessions.active().equals(own):
+                return None
+            return str(jvm.org.apache.spark.sql.internal.VariableSubstitution().substitute(text))
+        finally:
+            if before.isDefined():
+                sessions.setActiveSession(before.get())
+            else:
+                sessions.clearActiveSession()
     except Exception:  # noqa: BLE001 - None: the caller takes its safe path
         return None
 

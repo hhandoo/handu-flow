@@ -108,7 +108,8 @@ def plan_selection(
 
     resolved = substituted(spark, text)
     query = text if resolved is None else resolved
-    original = single_query(spark, query)  # a bad query fails here, with its own text
+    # A bad query fails here. Run as written: its variables are Spark's own business.
+    original = single_query(spark, text)
     frame = original
     try:
         pinned = _pinned_text(spark, query, source, source_version if source_id else -1)

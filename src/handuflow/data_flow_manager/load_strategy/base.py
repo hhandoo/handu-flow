@@ -189,7 +189,8 @@ def _hash_value(value: Column, data_type: DataType) -> Column | None:
     * A STRING that is not valid UTF-8 (to_json would replace every invalid
       byte with U+FFFD, so different byte strings would collide) becomes its
       repaired text followed by U+FFFD and the hex of its bytes. Valid strings
-      are unchanged.
+      are unchanged, except one that itself is such a text of another string: it
+      is written the same way, so no two strings share a text.
     * A MAP whose keys are BINARY, ARRAY or STRUCT (to_json would write the
       JVM object's identity, which differs on every read) becomes the array of
       its entries, sorted by key. Any other map keeps its shape, with its entries
@@ -198,9 +199,8 @@ def _hash_value(value: Column, data_type: DataType) -> Column | None:
     """
 
     if isinstance(data_type, (StringType, CharType, VarcharType)):
-        return F.when(F.is_valid_utf8(value), value).otherwise(
-            F.concat(F.make_valid_utf8(value), F.lit("\ufffd"), F.hex(value.cast("binary")))
-        )
+        marked = F.concat(F.make_valid_utf8(value), F.lit("\ufffd"), F.hex(value.cast("binary")))
+        return F.when(F.is_valid_utf8(value) & ~_looks_marked(value), value).otherwise(marked)
     # format_string writes a null argument as "null": keep null values null.
     if isinstance(data_type, DateType):
         return F.when(value.isNotNull(), _date_text(value))
@@ -210,12 +210,12 @@ def _hash_value(value: Column, data_type: DataType) -> Column | None:
         element_type = data_type.elementType
         if not _needs_rewrite(element_type):
             return None
-        return F.transform(value, lambda item: _rewritten(item, element_type))
+        return F.transform(value, lambda item: canonical_value(item, element_type))
     if isinstance(data_type, StructType):
         if not _needs_rewrite(data_type):
             return None
         fields = [
-            _rewritten(value.getField(field.name), field.dataType).alias(field.name)
+            canonical_value(value.getField(field.name), field.dataType).alias(field.name)
             for field in data_type.fields
         ]
         return F.when(value.isNotNull(), F.struct(*fields))
@@ -233,15 +233,17 @@ def _hash_value(value: Column, data_type: DataType) -> Column | None:
             return F.transform(
                 entries,
                 lambda entry: F.struct(
-                    _rewritten(entry["key"], key_type).alias("key"),
-                    _rewritten(entry["value"], value_type).alias("value"),
+                    canonical_value(entry["key"], key_type).alias("key"),
+                    canonical_value(entry["value"], value_type).alias("value"),
                 ),
             )
         rewritten = _sorted_map(value)
         if _needs_rewrite(key_type):
-            rewritten = F.transform_keys(rewritten, lambda key, _: _rewritten(key, key_type))
+            rewritten = F.transform_keys(rewritten, lambda key, _: canonical_value(key, key_type))
         if _needs_rewrite(value_type):
-            rewritten = F.transform_values(rewritten, lambda _, item: _rewritten(item, value_type))
+            rewritten = F.transform_values(
+                rewritten, lambda _, item: canonical_value(item, value_type)
+            )
         return rewritten
     return None
 
@@ -283,7 +285,21 @@ def _needs_rewrite(data_type: DataType) -> bool:
     return False
 
 
-def _rewritten(value: Column, data_type: DataType) -> Column:
+def _looks_marked(value: Column) -> Column:
+    """Whether a valid string is what ``_hash_value`` writes for some other string."""
+
+    pattern = "(?s)^(.*)\ufffd((?:[0-9A-F]{2})+)\\z"
+    hidden = F.unhex(F.regexp_extract(value, pattern, 2)).cast("string")
+    return (
+        value.contains("\ufffd")
+        & value.rlike(pattern)
+        & (F.make_valid_utf8(hidden) == F.regexp_extract(value, pattern, 1))
+    )
+
+
+def canonical_value(value: Column, data_type: DataType) -> Column:
+    """The value ``row_hash`` serializes for ``value`` (see ``_hash_value``)."""
+
     canonical = _hash_value(value, data_type)
     return value if canonical is None else canonical
 

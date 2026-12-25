@@ -3,22 +3,32 @@
 from __future__ import annotations
 
 import uuid
+from functools import reduce
 from typing import Any
 
 from pyspark.sql import Column, DataFrame, Window
 from pyspark.sql import functions as F
-from pyspark.sql.types import ArrayType, DataType, MapType, StructType, VariantType
+from pyspark.sql.types import (
+    ArrayType,
+    DataType,
+    DecimalType,
+    IntegralType,
+    MapType,
+    StructType,
+    TimestampType,
+    VariantType,
+)
 
 from ...platform.exceptions import DataFlowError, LoadErrors
 from ..lease import is_rewrite_commit
 from ..plan_inspection import partition_columns
 from .base import MODE_INCREMENTAL, MODE_SNAPSHOT_COMPARISON, SOURCE_VERSION_COLUMN, col, row_hash
-from .feed_values import feed_image
+from .feed_values import FEED_END_MICROS, any_altered, feed_image_hash
 from .incremental import (
     ALTERED,
-    ALTERED_KEY,
     CHANGE_TYPE,
     COMMIT_VERSION,
+    IMAGE,
     INSERT,
     UPDATE_POSTIMAGE,
     ChangeSet,
@@ -36,16 +46,20 @@ _L_ROW_KEY = "__x_hf_l_row_key"
 _L_OCCURRENCE = "__x_hf_l_occurrence"
 _L_COLUMN = "__x_hf_l_"
 # Working columns of the exact values of altered inserts.
-_FILE_PATH = "__x_hf_file_path"
-_IMAGE = "__x_hf_image"
 _EXACT = "__x_hf_exact"
+_STORED = "__x_hf_stored"
 _UPDATED = "__x_hf_updated"
 _SINGLE = "__x_hf_single"
-_CERTAIN = "__x_hf_certain"
 _WANTED = "__x_hf_wanted"
 _FOUND = "__x_hf_found"
+_HELD = "__x_hf_held"
+_NET = "__x_hf_net"
+_TAKE = "__x_hf_take"
 _VALUES = "__x_hf_values"
 _POSITION = "__x_hf_position"
+# Delta keeps statistics of a table's first 32 columns by default.
+_STATISTICS_COLUMNS = 32
+_RANGE_COLUMNS = 6
 
 
 class AppendLoadStrategy(IncrementalLoadStrategy):
@@ -215,14 +229,16 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
             )
         inserts = changes.where(F.col(CHANGE_TYPE) == INSERT)
         altered = {
-            int(row[COMMIT_VERSION]): (int(row["rows"]), int(row["altered"]))
+            int(row[COMMIT_VERSION]): int(row["altered"])
             for row in probe
             if row[CHANGE_TYPE] == INSERT and row["altered"]
         }
-        if altered:
-            exact = self._exact_inserts(changes, altered, set(not_append_only))
+        stored = self._exact_inserts(changes, altered) if altered else None
+        if stored is not None:
+            versions, exact = stored
             columns = [*[col(name) for name in context.business_columns], col(COMMIT_VERSION)]
-            inserts = inserts.where(~F.col(ALTERED)).select(*columns)
+            replaced = F.col(ALTERED) & F.col(COMMIT_VERSION).isin(versions)
+            inserts = inserts.where(~replaced).select(*columns)
             inserts = inserts.unionByName(exact.select(*columns))
         frame = self._stage_frame(inserts, context, F.col(COMMIT_VERSION), F.lit(True))
         return ChangeSet(frame=frame, rows_read=rows_read, mode=MODE_INCREMENTAL)
@@ -284,219 +300,256 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
     # ------------------------------------------- exact values of altered inserts
 
     def _exact_inserts(
-        self,
-        changes: DataFrame,
-        altered: dict[int, tuple[int, int]],
-        mixed: set[int],
-    ) -> DataFrame:
-        """The inserted rows the feed may have altered, with the values the table holds.
+        self, changes: DataFrame, altered: dict[int, int]
+    ) -> tuple[list[int], DataFrame] | None:
+        """The inserted rows of the commits whose values the feed did alter, as the table holds
+        them, and those commits. None when it altered none.
 
-        ``altered`` maps a commit to its number of inserted rows and of altered ones;
-        ``mixed`` are the commits that also update or delete rows. The rows of a commit
-        that only inserts are those of the data files it added. In a mixed commit those
-        files also hold updated and copied rows, which are told apart by comparison with
-        the files it removed and with the feed. When a row cannot be told for certain the
-        load fails with CHANGE_FEED_UNAVAILABLE: nothing is guessed.
+        ``altered`` maps a commit to the number of its inserted rows that look altered. An
+        inserted row is always in a data file its commit added. Those files are read at that
+        commit's own version, and rows are matched by their image: what the feed returns for
+        them. When the files hold no value the feed alters, its rows are exact.
+
+        Otherwise the added files can also hold rows the commit updated or copied. The
+        inserted rows of an image are certain in two cases only:
+
+        * every row of that image in the added files has the same exact values;
+        * the commit updated no row to that image, and the added files hold exactly as many
+          rows of it that the removed files did not hold as the feed has inserts.
+
+        In any other case the load fails with CHANGE_FEED_UNAVAILABLE: nothing is guessed.
         """
 
         versions = sorted(altered)
-        self.configuration_context.logging.logger.info(
-            "Feed %s: the change feed may have altered values of %d inserted rows (text that is "
-            "not valid UTF-8, or a date in October 1582); they are read from the source's data "
-            "files instead.",
-            self.feed_id,
-            sum(count for _rows, count in altered.values()),
-        )
         try:
-            files = {
-                version: self._files(version)
-                for version in sorted({v for c in versions for v in (c - 1, c)})
-            }
-            added = {version: files[version] - files[version - 1] for version in versions}
-            parts, remaining = self._inserts_of_pure_commits(altered, mixed, files, added)
-            for version in remaining:
-                removed = files[version - 1] - files[version]
-                parts.append(
-                    self._inserts_of_commit(
-                        changes, version, altered[version], added[version], removed
-                    )
-                )
-            exact = parts[0]
-            for part in parts[1:]:
-                exact = exact.unionByName(part)
-            exact = self._cache(exact)
-            found = {
-                int(row[COMMIT_VERSION]): int(row["count"])
-                for row in exact.groupBy(COMMIT_VERSION).count().collect()
-            }
+            return self._stored_inserts(changes, altered)
         except DataFlowError:
             raise
         except Exception as error:  # noqa: BLE001 - classified, never swallowed
             raise self._change_data_error(
                 error, versions=f"{versions[0]}..{versions[-1]}"
             ) from error
-        wrong = [version for version in versions if found.get(version, 0) != altered[version][1]]
+
+    def _stored_inserts(
+        self, changes: DataFrame, altered: dict[int, int]
+    ) -> tuple[list[int], DataFrame] | None:
+        versions = sorted(altered)
+        added: dict[int, set[str]] = {}
+        removed: dict[int, set[str] | None] = {}
+        for version in versions:
+            files, before = self._files(version), self._files(version - 1)
+            if files is None:
+                raise self._not_told_apart([version], "the source cannot be read at this version")
+            # Without the version before, every file may be a new one.
+            added[version] = files if before is None else files - before
+            removed[version] = None if before is None else before - files
+        ranges = self._insert_ranges(changes, versions)
+        new = self._cache(
+            _union([self._stored_rows(v, v, added[v], ranges.get(v, [])) for v in versions])
+        )
+        by_image = [F.col(COMMIT_VERSION), F.col(IMAGE)]
+
+        def only(change_type: str) -> Column:
+            return F.sum(F.when(F.col(CHANGE_TYPE) == change_type, 1).otherwise(0))
+
+        feed = self._cache(
+            changes.where(F.col(ALTERED) & F.col(COMMIT_VERSION).isin(versions))
+            .groupBy(*by_image)
+            .agg(only(INSERT).alias(_WANTED), only(UPDATE_POSTIMAGE).alias(_UPDATED))
+        )
+        wanted = feed.where(F.col(_WANTED) > 0)
+        found = new.groupBy(*by_image).agg(F.count(F.lit(1)).alias(_FOUND))
+        lost = _versions(
+            wanted.join(found, on=[COMMIT_VERSION, IMAGE], how="left").where(
+                F.coalesce(F.col(_FOUND), F.lit(0)) < F.col(_WANTED)
+            )
+        )
+        inexact = _versions(new.where(F.col(_STORED)))
+        # Where every row of the added files was read and none is altered, the feed is exact
+        # whatever its rows look like.
+        unread = [version for version in lost if version in inexact or version in ranges]
+        if unread:
+            raise self._not_told_apart(unread)
+        if not inexact:
+            return None
+        self.configuration_context.logging.logger.info(
+            "Feed %s: the change feed altered values of rows inserted in the source versions %s "
+            "(text that is not valid UTF-8, a timestamp before 1900 or a date in October 1582); "
+            "those rows are read from the source's data files.",
+            self.feed_id,
+            inexact,
+        )
+        old_parts = [
+            self._stored_rows(version - 1, version, files, ranges.get(version, []))
+            for version in inexact
+            if (files := removed[version])
+        ]
+        by_value = [*by_image, F.col(_EXACT)]
+        keys = [COMMIT_VERSION, IMAGE]
+        new = new.where(F.col(COMMIT_VERSION).isin(inexact))
+        values = new.groupBy(*by_value).agg(F.count(F.lit(1)).alias(_FOUND))
+        held = F.lit(0)
+        if old_parts:
+            old = _union(old_parts).groupBy(*by_value).agg(F.count(F.lit(1)).alias(_HELD))
+            values = values.join(old, on=[*keys, _EXACT], how="left")
+            held = F.coalesce(F.col(_HELD), F.lit(0))
+        values = self._cache(
+            values.withColumn(_NET, F.greatest(F.col(_FOUND) - held, F.lit(0))).select(
+                *by_value, _NET
+            )
+        )
+        known = [version for version in inexact if removed[version] is not None]
+        images = values.groupBy(*by_image).agg(
+            F.count(F.lit(1)).alias(_VALUES), F.sum(F.col(_NET)).alias(_NET)
+        )
+        judged = self._cache(
+            images.join(feed, on=keys, how="left")
+            .withColumn(_WANTED, F.coalesce(F.col(_WANTED), F.lit(0)))
+            .withColumn(_UPDATED, F.coalesce(F.col(_UPDATED), F.lit(0)))
+            .withColumn(_SINGLE, F.col(_VALUES) == 1)
+        )
+        is_known = F.col(COMMIT_VERSION).isin(known)
+        told_apart = is_known & (F.col(_UPDATED) == 0) & (F.col(_NET) == F.col(_WANTED))
+        # A new row that looks like none of the feed's: its image is not to be trusted.
+        stray = is_known & (F.col(_WANTED) + F.col(_UPDATED) == 0) & (F.col(_NET) > 0)
+        doubtful = _versions(
+            judged.where(stray | ((F.col(_WANTED) > 0) & ~F.col(_SINGLE) & ~told_apart))
+        )
+        if doubtful:
+            raise self._not_told_apart(doubtful)
+        take = values.join(
+            judged.where(F.col(_WANTED) > 0).select(*by_image, _WANTED, _SINGLE), on=keys
+        ).select(
+            *by_value,
+            F.when(F.col(_SINGLE), F.col(_WANTED)).otherwise(F.col(_NET)).alias(_TAKE),
+        )
+        position = Window.partitionBy(*by_value).orderBy(F.col(_EXACT))
+        rows = self._cache(
+            new.withColumn(_POSITION, F.row_number().over(position))
+            .join(take, on=[*keys, _EXACT])
+            .where(F.col(_POSITION) <= F.col(_TAKE))
+            .drop(_POSITION, _TAKE, _EXACT, _STORED, IMAGE)
+        )
+        counts = {
+            int(row[COMMIT_VERSION]): int(row["count"])
+            for row in rows.groupBy(COMMIT_VERSION).count().collect()
+        }
+        wrong = [version for version in inexact if counts.get(version, 0) != altered[version]]
         if wrong:
             raise self._not_told_apart(wrong)
-        return exact
+        return inexact, self._business_changes(rows)
 
-    def _not_told_apart(self, versions: list[int]) -> DataFlowError:
+    def _not_told_apart(self, versions: list[int], detail: str | None = None) -> DataFlowError:
         return DataFlowError(
             LoadErrors.CHANGE_FEED_UNAVAILABLE,
             feed=self.feed_id,
             source=self.load_manifest.source_address.table_identifier,
             versions=", ".join(str(version) for version in versions),
-            reason="the change feed altered values of inserted rows (text that is not valid "
-            "UTF-8, or a date in October 1582), and the inserted rows cannot be told from "
-            "the updated ones in these commits",
+            reason="the change feed can have altered values of inserted rows (text that is not "
+            "valid UTF-8, a timestamp before 1900 or a date in October 1582), and the inserted "
+            f"rows cannot be told for certain: {detail or 'updated or copied rows look the same'}",
         )
 
-    def _files(self, version: int) -> set[str]:
-        return set(self._read_source_table(version).inputFiles())
+    def _files(self, version: int) -> set[str] | None:
+        """The source's data files at ``version``; None when it is no longer readable."""
 
-    def _rows_of_files(self, version: int, commits: dict[str, int]) -> DataFrame:
-        """The altered rows of data files at ``version``, each with its file's commit.
+        try:
+            return set(self._read_source_table(version).inputFiles())
+        except DataFlowError:
+            return None
 
-        All rows are kept; ``ALTERED`` tells which the feed may alter.
+    def _stored_rows(
+        self, version: int, commit: int, files: set[str], within: list[Column]
+    ) -> DataFrame:
+        """The rows of ``files`` at ``version`` that look altered in the feed, uncast.
+
+        Each has its image, a hash of its exact values, and whether the feed does alter it.
+        ``within`` holds for every row looked for; it only lets Delta skip files.
         """
 
         raw = self._read_source_table(version)
-        paths = self.spark_session.createDataFrame(
-            list(commits.items()), f"{_FILE_PATH} STRING, {COMMIT_VERSION} BIGINT"
+        # inputFiles() gives plain paths, the metadata percent-encoded ones (a + is a +).
+        encoded = raw.metadataColumn("_metadata").getField("file_path")
+        path = F.url_decode(F.replace(encoded, F.lit("+"), F.lit("%2B")))
+        rows = raw.where(path.isin(sorted(files)))
+        for condition in within:
+            rows = rows.where(condition)
+        schema = StructType(self._used_fields(self._source_schema_at_v()))
+        aligned = self._align_segment(
+            rows.withColumn(CHANGE_TYPE, F.lit(INSERT)).withColumn(
+                COMMIT_VERSION, F.lit(commit).cast("long")
+            ),
+            version,
+            schema,
+            self._renames(),
         )
-        # inputFiles() gives plain paths, _metadata percent-encoded ones (where a + is a +).
-        path = F.url_decode(F.replace(F.col("_metadata.file_path"), F.lit("+"), F.lit("%2B")))
-        rows = raw.withColumn(_FILE_PATH, path).join(F.broadcast(paths), on=_FILE_PATH, how="inner")
-        rows = rows.withColumn(CHANGE_TYPE, F.lit(INSERT)).drop(_FILE_PATH)
-        aligned = self._align_segment(rows, version, self._source_schema_at_v(), self._renames())
-        return self._business_changes(aligned).drop(CHANGE_TYPE, ALTERED_KEY)
+        values = [(col(field_.name), field_.dataType) for field_ in schema.fields]
+        return (
+            aligned.where(any_altered(values))
+            .withColumn(_STORED, any_altered(values, stored=True))
+            .withColumn(_EXACT, row_hash(schema.fieldNames(), schema))
+            .withColumn(
+                IMAGE, feed_image_hash([(field_.name, field_.dataType) for field_ in schema.fields])
+            )
+        )
 
-    def _inserts_of_pure_commits(
-        self,
-        altered: dict[int, tuple[int, int]],
-        mixed: set[int],
-        files: dict[int, set[str]],
-        added: dict[int, set[str]],
-    ) -> tuple[list[DataFrame], list[int]]:
-        """The altered rows of the insert-only commits, and the commits left to read alone.
+    def _insert_ranges(self, changes: DataFrame, versions: list[int]) -> dict[int, list[Column]]:
+        """Per commit, ranges of plain columns that hold every inserted row looked for.
 
-        Commits whose files still exist at a later one are read together at that version.
-        A commit whose files do not hold exactly its inserted rows there (some were
-        deleted since) is left.
+        Delta skips data files by them (it does not by path), so a small commit to a large
+        table does not read the whole table. Columns the feed can alter are not used, nor
+        any column when one was renamed or dropped in the range.
         """
 
-        groups: list[tuple[int, list[int]]] = []
-        for version in sorted(set(altered) - mixed, reverse=True):
-            if groups and added[version] <= files[groups[-1][0]]:
-                groups[-1][1].append(version)
-            else:
-                groups.append((version, [version]))
-        frames: list[DataFrame] = []
-        good: set[int] = set()
-        for at, versions in groups:
-            commits = {path: version for version in versions for path in added[version]}
-            if not commits:
-                continue
-            rows = self._cache(self._rows_of_files(at, commits))
-            counts = {
-                int(row[COMMIT_VERSION]): (int(row["rows"]), int(row["altered"]))
-                for row in rows.groupBy(COMMIT_VERSION)
-                .agg(
-                    F.count(F.lit(1)).alias("rows"),
-                    F.sum(F.when(F.col(ALTERED), 1).otherwise(0)).alias("altered"),
-                )
-                .collect()
-            }
-            exact = [version for version in versions if counts.get(version) == altered[version]]
-            if exact:
-                good.update(exact)
-                frames.append(
-                    rows.where(F.col(ALTERED) & F.col(COMMIT_VERSION).isin(exact)).drop(ALTERED)
-                )
-        return frames, [version for version in sorted(altered) if version not in good]
+        moved = ("RENAME COLUMN", "DROP COLUMN", "DROP COLUMNS")
+        if any(row["operation"] in moved for row in self._history):
+            return {}
+        loaded = {field_.name: field_.dataType for field_ in changes.schema.fields}
+        names = [
+            field_.name
+            for field_ in self._source_schema_at_v().fields[:_STATISTICS_COLUMNS]
+            if isinstance(field_.dataType, IntegralType | DecimalType | TimestampType)
+            and loaded.get(field_.name) == field_.dataType
+        ][:_RANGE_COLUMNS]
+        if not names:
+            return {}
 
-    def _inserts_of_commit(
-        self,
-        changes: DataFrame,
-        version: int,
-        counts: tuple[int, int],
-        added: set[str],
-        removed: set[str],
-    ) -> DataFrame:
-        """The altered inserted rows of one commit that may also update or delete rows.
+        def plain(name: str) -> Column:
+            value = col(name)
+            return F.unix_micros(value) if isinstance(loaded[name], TimestampType) else value
 
-        Rows are matched by their image: what the feed returns for them. The inserted rows
-        of an image are certain in two cases only. Either every row of that image in the
-        files the commit added or removed has the same exact value, so theirs is that one.
-        Or the commit updated no row to that image, and the added files hold exactly as many
-        rows of it that the removed files did not hold, so those are the inserted ones.
-        """
-
-        if not added:
-            raise self._not_told_apart([version])
-        rows = self._rows_of_files(version, dict.fromkeys(added, version))
-        if rows.count() == counts[0]:
-            # An inserted row is always in an added file, so these are the inserted rows.
-            return rows.where(F.col(ALTERED)).drop(ALTERED)
-        new = rows.where(F.col(ALTERED)).drop(ALTERED)
-        names = [name for name in new.columns if name != COMMIT_VERSION]
-        old = new.limit(0)
-        if removed:
-            old = self._rows_of_files(version - 1, dict.fromkeys(removed, version))
-            old = old.where(F.col(ALTERED)).drop(ALTERED)
-
-        def with_image(frame: DataFrame) -> DataFrame:
-            types = {field_.name: field_.dataType for field_ in frame.schema.fields}
-            images = {name: f"{_IMAGE}_{index}" for index, name in enumerate(sorted(names))}
-            seen = frame.select(
-                "*",
-                *[
-                    feed_image(col(name), types[name]).alias(image)
-                    for name, image in images.items()
-                ],
+        rows = (
+            changes.where(
+                F.col(ALTERED)
+                & (F.col(CHANGE_TYPE) == INSERT)
+                & F.col(COMMIT_VERSION).isin(versions)
             )
-            return seen.withColumn(_IMAGE, row_hash(list(images.values()), seen.schema)).drop(
-                *images.values()
+            .groupBy(COMMIT_VERSION)
+            .agg(
+                F.count(F.lit(1)).alias("rows"),
+                *[F.min(plain(name)).alias(f"low{n}") for n, name in enumerate(names)],
+                *[F.max(plain(name)).alias(f"high{n}") for n, name in enumerate(names)],
+                *[F.count(col(name)).alias(f"held{n}") for n, name in enumerate(names)],
             )
-
-        def exact(frame: DataFrame) -> DataFrame:
-            return with_image(frame).withColumn(_EXACT, row_hash(names, frame.schema))
-
-        def only(change_type: str) -> Column:
-            return F.sum(F.when(F.col(CHANGE_TYPE) == change_type, 1).otherwise(0))
-
-        wanted = (
-            with_image(changes.where(F.col(ALTERED) & (F.col(COMMIT_VERSION) == version)))
-            .groupBy(_IMAGE)
-            .agg(only(INSERT).alias(_WANTED), only(UPDATE_POSTIMAGE).alias(_UPDATED))
-            .where(F.col(_WANTED) > 0)
+            .collect()
         )
-        values = (
-            exact(new.unionByName(old)).groupBy(_IMAGE).agg(F.count_distinct(_EXACT).alias(_VALUES))
-        )
-        added_rows = exact(self._multiset_difference(new, old, names))
-        found = added_rows.groupBy(_IMAGE).agg(F.count(F.lit(1)).alias(_FOUND))
-        single = F.coalesce(F.col(_VALUES) == 1, F.lit(False))
-        told_apart = (F.col(_UPDATED) == 0) & (F.col(_FOUND) == F.col(_WANTED))
-        images = self._cache(
-            wanted.join(values, on=_IMAGE, how="left")
-            .join(found, on=_IMAGE, how="left")
-            .withColumn(_SINGLE, single)
-            .withColumn(_CERTAIN, single | F.coalesce(told_apart, F.lit(False)))
-            .select(_IMAGE, _WANTED, _SINGLE, _CERTAIN)
-        )
-        if images.where(~F.col(_CERTAIN)).limit(1).count():
-            raise self._not_told_apart([version])
-        columns = [*[col(name) for name in names], col(COMMIT_VERSION)]
-        position = Window.partitionBy(_IMAGE).orderBy(_EXACT)
-        same_value = (
-            exact(new)
-            .withColumn(_POSITION, F.row_number().over(position))
-            .join(images.where(F.col(_SINGLE)), on=_IMAGE, how="inner")
-            .where(F.col(_POSITION) <= F.col(_WANTED))
-        )
-        others = added_rows.join(images.where(~F.col(_SINGLE)), on=_IMAGE, how="left_semi")
-        return same_value.select(*columns).unionByName(others.select(*columns))
+        ranges: dict[int, list[Column]] = {}
+        for row in rows:
+            conditions: list[Column] = []
+            for n, name in enumerate(names):
+                low, high = row[f"low{n}"], row[f"high{n}"]
+                if row[f"held{n}"] != row["rows"]:
+                    continue
+                if isinstance(loaded[name], TimestampType):
+                    if low < FEED_END_MICROS:
+                        continue
+                    bounds = F.timestamp_micros(F.lit(low)), F.timestamp_micros(F.lit(high))
+                else:
+                    bounds = F.lit(low).cast(loaded[name]), F.lit(high).cast(loaded[name])
+                conditions.append(col(name).between(*bounds))
+            if conditions:
+                ranges[int(row[COMMIT_VERSION])] = conditions
+        return ranges
 
     def _initial_target_frame(self, staged: DataFrame, context: LoadContext) -> DataFrame:
         return staged
@@ -597,6 +650,16 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
             .limit(1)
             .count()
         )
+
+
+def _union(frames: list[DataFrame]) -> DataFrame:
+    return reduce(lambda left, right: left.unionByName(right), frames)
+
+
+def _versions(rows: DataFrame) -> list[int]:
+    """The commit versions in ``rows``, sorted."""
+
+    return sorted(int(row[0]) for row in rows.select(COMMIT_VERSION).distinct().collect())
 
 
 def _needs_hash(data_type: DataType) -> bool:

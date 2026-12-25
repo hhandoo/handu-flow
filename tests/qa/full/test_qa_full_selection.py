@@ -174,12 +174,14 @@ def test_a_view_that_is_redefined(world: World, tmp_path: Path) -> None:
     check(world, sql, ["id"])
 
 
+@pytest.mark.parametrize("history_readable", [True, False])
 @pytest.mark.parametrize("plain_first", [False, True])
 def test_a_crash_before_recording_is_not_forgotten(
-    world: World, tmp_path: Path, monkeypatch, plain_first: bool
+    world: World, tmp_path: Path, monkeypatch, plain_first: bool, history_readable: bool
 ) -> None:
     """A run with a new query stops after its overwrite; then the old configuration comes
-    back. The recorded version and query match again, but the target holds the other rows."""
+    back. The recorded version and query match again, but the target holds the other rows.
+    So also when the stopped run could not read the source's history and reloaded for that."""
 
     world.create_source("id INT, name STRING", [(1, "a"), (2, "b")])
     first = None if plain_first else f"SELECT id, name FROM {world.src()} WHERE id = 1"
@@ -194,6 +196,8 @@ def test_a_crash_before_recording_is_not_forgotten(
 
     with monkeypatch.context() as patched:
         patched.setattr(FullLoadStrategy, "_set_table_properties", stop)
+        if not history_readable:
+            patched.setattr(FullLoadStrategy, "_quiet_seconds", lambda *_: None)
         with pytest.raises(LoadExecutionError):
             project(world, tmp_path, second).run(world.spark)
     check(world, second, ["id", "name"])  # the overwrite did happen
@@ -226,6 +230,39 @@ def test_variables_and_a_recreated_table(world: World, tmp_path: Path) -> None:
         assert [r["r"] for r in table_rows(world.spark, world.tgt())] == ["new"]
     finally:
         world.spark.conf.unset(setting)
+
+
+def test_variables_come_from_the_session_of_the_run(world: World, tmp_path: Path) -> None:
+    """Two feeds of one wave on spark.newSession(): their threads have no active session of
+    their own, and the first session has another value for the setting."""
+
+    world.create_source("id INT", [(1,), (2,)])
+    setting = f"qa.wanted{world.tag}"
+    sql = f"SELECT id, 'v${{{setting}}}' AS v FROM {world.src()} WHERE id = ${{{setting}}}"
+    built = project(world, tmp_path, sql)
+    built.add_feed(
+        "second.yml",
+        feed_yaml(
+            "second",
+            "FULL_LOAD",
+            (world.source_db, "src"),
+            (world.target_db, "second"),
+            custom_selection={"enabled": True, "sql_file": "sql/second.sql"},
+        ),
+    )
+    built.files["sql/second.sql"] = sql
+    other = world.spark.newSession()
+    try:
+        world.spark.conf.set(setting, "1")
+        for value in ("2", "1"):
+            other.conf.set(setting, value)
+            assert built.run(other).success is True
+            for name in ("tgt", "second"):
+                rows = table_rows(world.spark, f"{world.target_db}.{name}")
+                assert [(r["id"], r["v"]) for r in rows] == [(int(value), f"v{value}")]
+    finally:
+        world.spark.conf.unset(setting)
+        world.spark.sql("SELECT 1")  # makes the first session the active one again
 
 
 def test_copied_tables_that_share_a_table_id(world: World, tmp_path: Path) -> None:

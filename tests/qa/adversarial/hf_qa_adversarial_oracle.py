@@ -384,6 +384,8 @@ def json_value(value: Any, data_type: T.DataType, *, top_level_ts_micros: bool =
         if not isinstance(data_type.keyType, T.StringType):
             raise TypeError("doc_row_hash: only MAP<STRING, ...> is modelled")
         pairs = list(value) if isinstance(value, MapPairs) else list(value.items())
+        # "A MAP with other keys is written with its entries sorted by key": by its bytes.
+        pairs.sort(key=lambda pair: pair[0].encode("utf-8"))
         items = [
             jackson_string(k) + ":" + ("null" if v is None else json_value(v, data_type.valueType))
             for k, v in pairs

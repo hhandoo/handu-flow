@@ -1,4 +1,4 @@
-"""Which commits count as handu-flow's own housekeeping (they change no row)."""
+"""Which commits count as housekeeping (they change no row)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,12 @@ import pytest
 from handuflow.data_flow_manager.housekeeping import is_housekeeping
 
 ZERO = {"numAddedFiles": "0", "numRemovedFiles": "0", "numUpdatedRows": "0", "scanTimeMs": "7"}
+MERGED = {
+    "numTargetRowsInserted": "0",
+    "numTargetRowsUpdated": "0",
+    "numTargetRowsDeleted": "0",
+    "numTargetRowsCopied": "2",
+}
 LEASE = 'handuflow:lease:{"op":"acquire"}'
 OWN = '{"handuflow.sourceVersion":"5","delta.logRetentionDuration":"interval 30 days"}'
 
@@ -38,7 +44,15 @@ OWN = '{"handuflow.sourceVersion":"5","delta.logRetentionDuration":"interval 30 
         ("SET TBLPROPERTIES", None, {"properties": "{}"}, {}, False),
         ("SET TBLPROPERTIES", None, {}, {}, False),
         ("UNSET TBLPROPERTIES", None, {"properties": '["handuflow.nextLoadMode"]'}, {}, True),
-        ("OPTIMIZE", None, {}, ZERO, False),
+        ("MERGE", "handuflow:run:1", {}, MERGED, True),
+        ("MERGE", "handuflow:run:1", {}, MERGED | {"numTargetRowsUpdated": "1"}, False),
+        ("MERGE", "handuflow:run:1", {}, {"numTargetRowsCopied": "2"}, False),
+        ("MERGE", None, {}, MERGED, False),
+        ("VACUUM START", None, {}, {}, True),
+        ("VACUUM END", None, {}, {}, True),
+        ("OPTIMIZE", None, {}, {"numAddedFiles": "1"}, True),
+        ("REORG", None, {}, ZERO, False),
+        ("DELETE", None, {}, {"numDeletedRows": "0"}, False),
         (None, None, None, None, False),
     ],
 )

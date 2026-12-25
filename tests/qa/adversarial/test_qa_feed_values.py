@@ -288,6 +288,44 @@ def test_append_after_an_overwrite_and_a_renamed_column(world: World) -> None:
     }
 
 
+@pytest.mark.parametrize("load_type", KEYED)
+def test_a_key_in_doubt_leaves_every_other_key_alone(world: World, load_type: str) -> None:
+    """A column is dropped and one key that looks altered is new. The other keys keep the
+    dropped column's value, as for any new key (docs/load-types.md)."""
+
+    world.create_source("id STRING, c STRING, v INT")
+    world.sql(
+        f"ALTER TABLE {world.src()} SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name', "
+        "'delta.minReaderVersion' = '2', 'delta.minWriterVersion' = '5')"
+    )
+    world.sql(f"INSERT INTO {world.src()} VALUES ('a', 'keep', 1), ('b', 'keep', 2)")
+    assert world.load(load_type, primary_key="id", run_id="run-1").success
+    world.sql(f"ALTER TABLE {world.src()} DROP COLUMN c")
+    world.sql(f"INSERT INTO {world.src()} VALUES ({text('EFBFBD')}, 3), ({text('FF')}, 4)")
+    result = world.load(load_type, primary_key="id", run_id="run-2")
+    assert (result.records_inserted, result.records_updated) == (2, 0)
+    stored = world.spark.table(world.tgt()).selectExpr("hex(id)", "c", "v").collect()
+    assert sorted(tuple(r) for r in stored) == [
+        ("61", "keep", 1),
+        ("62", "keep", 2),
+        ("EFBFBD", None, 3),
+        ("FF", None, 4),
+    ]
+
+
+def test_a_valid_text_that_spells_the_mark_of_an_invalid_one(world: World) -> None:
+    """The row hash marks X'FF' as its repaired text, U+FFFD and 'FF'. The valid text of just
+    those characters is another value."""
+
+    world.create_source("id INT, name STRING")
+    world.sql(f"INSERT INTO {world.src()} VALUES (1, {text('FF')})")
+    assert world.load("INCREMENTAL_CDC", primary_key="id", run_id="run-1").success
+    world.sql(f"UPDATE {world.src()} SET name = {text('EFBFBDEFBFBD4646')} WHERE id = 1")
+    assert world.load("INCREMENTAL_CDC", primary_key="id", run_id="run-2").records_updated == 1
+    stored = world.spark.table(world.tgt()).selectExpr("hex(name) h").first()
+    assert stored is not None and stored["h"] == "EFBFBDEFBFBD4646"
+
+
 MAP = "map_from_arrays(transform(sequence(1, 9), x -> concat('k', x)), sequence(1, 9))"
 
 
