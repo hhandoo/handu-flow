@@ -1,0 +1,102 @@
+"""A source version older than delta.deletedFileRetentionDuration (7 days unless set).
+
+Delta refuses to read it, by time travel and as the start of a change feed, although no file
+is gone. Regression for the QA finding R-1 of 2026-12-25.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+
+import pytest
+from hf_qa_helpers import World
+from hf_qa_tracker_helpers import (
+    ALL,
+    SCHEMA,
+    Tracker,
+    goose_bay,  # noqa: F401 - autouse fixture
+    row,
+    set_property,
+)
+
+DAYS = 8  # one more than Delta's default delta.deletedFileRetentionDuration
+
+
+def age(world: World, upto: int) -> None:
+    """Make the source's commits 0..upto eight days old: Delta takes a commit's time from
+    its log file. No data, change or log file is removed; nothing was vacuumed."""
+
+    location = world.spark.sql(f"DESCRIBE DETAIL {world.src()}").first()["location"]
+    log = Path(location.removeprefix("file://").removeprefix("file:")) / "_delta_log"
+    then = time.time() - DAYS * 86_400
+    for version in range(upto + 1):
+        stamp = then + version
+        os.utime(log / f"{version:020d}.json", (stamp, stamp))
+    world.spark.sparkContext._jvm.org.apache.spark.sql.delta.DeltaLog.clearCache()
+
+
+def beyond_retention(world: World, version: int) -> bool:
+    """Whether Delta refuses to read ``version`` for its age (the premise)."""
+
+    try:
+        world.spark.read.format("delta").option("versionAsOf", version).table(world.src()).count()
+    except Exception as error:  # noqa: BLE001
+        return "BEYOND_DELETED_FILE_RETENTION_DURATION" in str(error)
+    return False
+
+
+def paused_feed(world: World, load_type: str) -> Tracker:
+    """Loaded, one insert, eight days without a run, one more insert."""
+
+    world.create_source(SCHEMA)
+    src = world.src()
+    run = Tracker(world, load_type)
+    run.commit(f"INSERT INTO {src} VALUES {row(1)}, {row(2)}")
+    run.load()
+    old = run.commit(f"INSERT INTO {src} VALUES {row(10)}", "id = 10")
+    run.commit(f"INSERT INTO {src} VALUES {row(11)}", "id = 11")
+    age(world, old)
+    assert beyond_retention(world, old), "Delta reads the old version: no premise"
+    return run
+
+
+def refused_then_recovers(run: Tracker) -> None:
+    assert run.load({"HF-LOAD-012"}) == "HF-LOAD-012"
+    assert "delta.deletedFileRetentionDuration" in run.refusal
+    set_property(run.world, "delta.deletedFileRetentionDuration", "interval 30 days")
+    run.load()
+
+
+@pytest.mark.parametrize("load_type", ALL)
+def test_a_feed_that_did_not_run_for_eight_days(world: World, load_type: str) -> None:
+    """Refused as CHANGE_FEED_UNAVAILABLE (never as "run the load again", which would not
+    help) with the way out, and that way out loads exactly what is missing."""
+
+    run = paused_feed(world, load_type)
+    refused_then_recovers(run)
+
+
+@pytest.mark.parametrize("load_type", ALL)
+def test_its_snapshot_comparison(world: World, load_type: str) -> None:
+    """The comparison needs the snapshot at L, which Delta refuses as well."""
+
+    run = paused_feed(world, load_type)
+    run.ask_for_comparison()
+    refused_then_recovers(run)
+
+
+def test_append_of_an_overwrite_eight_days_after_the_last_load(world: World) -> None:
+    """Only the commit at L is old; the range L+1..V is one overwrite of today with the same
+    (no) partitioning, which can only be told by reading the version at L."""
+
+    world.create_source(SCHEMA)
+    src = world.src()
+    run = Tracker(world, "APPEND_LOAD")
+    at_l = run.commit(f"INSERT INTO {src} VALUES {row(1)}, {row(2)}")
+    run.load()
+    run.commit(f"INSERT OVERWRITE {src} VALUES {row(1, n=5)}, {row(3)}", "true")
+    age(world, at_l)
+    assert beyond_retention(world, at_l), "Delta reads the version at L: no premise"
+    refused_then_recovers(run)

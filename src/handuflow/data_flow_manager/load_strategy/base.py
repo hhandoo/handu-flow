@@ -990,19 +990,24 @@ class LoadStrategy(ABC):
         )
 
     def _check_partition_values(self, staged: DataFrame, partition_columns: list[str]) -> None:
-        """PARTITION_VALUE_EMPTY when a partition value of a row to write would become NULL.
+        """PARTITION_VALUE_EMPTY when Delta would not store a partition value of a row to write.
 
-        See ``_null_partition_value``. Only rows that are written count, not the deletes
+        See ``_lost_partition_values``. Only rows that are written count, not the deletes
         of a change set.
         """
 
-        empty = _null_partition_value(staged, partition_columns)
-        if empty is None:
+        lost = _lost_partition_values(staged, partition_columns)
+        if not lost:
             return
+        any_lost = functools.reduce(operator.or_, lost.values())
         if CHANGE_COLUMN in staged.columns:
-            empty = empty & (F.col(CHANGE_COLUMN) == UPSERT)
+            any_lost = any_lost & (F.col(CHANGE_COLUMN) == UPSERT)
         try:
-            row = staged.where(empty).select(*_texts(staged, partition_columns)).first()
+            row = (
+                staged.where(any_lost)
+                .select(*[flag.alias(name) for name, flag in lost.items()])
+                .first()
+            )
         except Exception as error:
             if self._staging_replaced(error):
                 raise TargetMoved("another run replaced the staging table") from error
@@ -1012,9 +1017,7 @@ class LoadStrategy(ABC):
                 LoadErrors.PARTITION_VALUE_EMPTY,
                 feed=self.feed_id,
                 target=self.load_manifest.target_address.table_identifier,
-                columns=[
-                    name for name, value in row.asDict().items() if value in _NULL_PARTITION_TEXTS
-                ],
+                columns=[name for name, flag in row.asDict().items() if flag],
             )
 
     def _staging_replaced(self, error: BaseException) -> bool:
@@ -1362,11 +1365,12 @@ class LoadStrategy(ABC):
             return
 
         frame = strict_session(self.spark_session).table(table_identifier)
-        empty = _null_partition_value(frame, requested_partition_columns)
-        if empty is not None and frame.where(empty).limit(1).count():
+        lost = _lost_partition_values(frame, requested_partition_columns)
+        if lost and frame.where(functools.reduce(operator.or_, lost.values())).limit(1).count():
             raise ValueError(
                 "a partition column holds an empty value (or the text "
-                "__HIVE_DEFAULT_PARTITION__), which Delta would store as NULL"
+                "__HIVE_DEFAULT_PARTITION__), which Delta would store as NULL, or text that is "
+                "not valid UTF-8, whose bytes Delta would replace"
             )
         writer = frame.write.format("delta").mode("overwrite").option("overwriteSchema", "true")
         if requested_partition_columns:
@@ -1532,30 +1536,23 @@ def _error_chain_text(error: BaseException) -> str:
 _NULL_PARTITION_TEXTS = ("", "__HIVE_DEFAULT_PARTITION__")
 
 
-def _texts(frame: DataFrame, names: list[str]) -> list[Column]:
-    """The STRING and BINARY columns of ``frame`` among ``names``, as text.
+def _lost_partition_values(frame: DataFrame, names: list[str]) -> dict[str, Column]:
+    """For each column of ``names`` that can hold one: whether a row's value is not what Delta
+    would store for it. Names are compared as Spark resolves them.
 
-    Names are compared as Spark resolves them.
+    Delta keeps a partition value as text in a path: the texts above become NULL, and bytes
+    that are not valid UTF-8 become U+FFFD, so two different values would become one.
     """
 
     wanted = {name.lower() for name in names}
-    return [
-        col(item.name).cast("string").alias(item.name)
-        for item in frame.schema.fields
-        if item.name.lower() in wanted
-        and isinstance(item.dataType, (StringType, CharType, VarcharType, BinaryType))
-    ]
-
-
-def _null_partition_value(frame: DataFrame, names: list[str]) -> Column | None:
-    """Whether a row has a value in ``names`` that Delta would store as NULL.
-
-    None when no column of ``names`` can hold one.
-    """
-
-    columns = _texts(frame, names)
-    if not columns:
-        return None
-    return functools.reduce(
-        operator.or_, [column.isin(*_NULL_PARTITION_TEXTS) for column in columns]
-    )
+    lost: dict[str, Column] = {}
+    for item in frame.schema.fields:
+        if item.name.lower() in wanted and isinstance(
+            item.dataType, (StringType, CharType, VarcharType, BinaryType)
+        ):
+            text = col(item.name).cast("string")
+            # A NULL is stored as it is.
+            lost[item.name] = F.coalesce(
+                text.isin(*_NULL_PARTITION_TEXTS) | ~F.is_valid_utf8(text), F.lit(False)
+            )
+    return lost

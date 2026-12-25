@@ -79,6 +79,23 @@ starting a release, rename `Unreleased` to the version and date.
 
 ### Fixed
 
+- An incremental load of a source whose first commit to read is older than the source's
+  `delta.deletedFileRetentionDuration` (7 days unless set) failed with
+  `CHANGE_FEED_READ_FAILED` and "run the load again", which never helped, and the snapshot
+  comparison failed the same way. It is `CHANGE_FEED_UNAVAILABLE` now, and the reason and
+  docs/load-types.md say how to load without losing anything.
+- With a `NOT NULL` `DATE` column holding days from 1582-10-05 to 1582-10-14, keyed loads
+  could delete or miss such rows and `APPEND_LOAD` could append 1582-10-15 instead.
+- Text (or `BINARY`) that is not valid UTF-8 in a partition column is refused with
+  `PARTITION_VALUE_EMPTY` (`HF-LOAD-030`). Delta stored other bytes, and a keyed target
+  partitioned on its key could get a row twice.
+- `APPEND_LOAD` could append a copied row in place of the inserted one when both differ only
+  in the type of a value inside a `VARIANT`; it is refused now.
+- `custom_selection` read the latest version of every table when the query held a table name
+  that Spark's parser repeats (a simple `CASE` over a subquery, `FROM t SELECT ... SELECT
+  ...`), or when the columns of a table changed after the run noted its version.
+- After an upgrade from 1.0.1, a column added to a source with a `MAP` column no longer makes
+  every touched row count as changed.
 - Changes between two texts that are not valid UTF-8, between dates or timestamps on
   1582-10-05 to 1582-10-14, and between some timestamps before 1900 (depending on the time
   zone of the JVM) were missed or loaded with a wrong value, because Delta's change feed
@@ -381,11 +398,8 @@ starting a release, rename `Unreleased` to the version and date.
 - docs/TESTING.md describes `scripts/run_full_regression.sh`.
 - docs/load-types.md says how to load again after correcting a value `enforce_schema`
   refused.
-- docs/load-types.md states the limits that remain: a `custom_selection` query reads
-  the latest snapshot of every table it names, and `FULL_LOAD` only follows the declared
-  source (QA C40); `MAP` entries stored in another order change
-  the row hash (QA C29); and Delta's change feed itself alters invalid UTF-8 strings and
-  dates from 1582-10-05 to 1582-10-14 (QA NEW-adversarial-2 and -3).
+- docs/load-types.md states the limits that remain, among them the cost of values the change
+  feed alters, and what to do for a feed that did not run for more than 7 days.
 
 ## [1.0.1] - 2026-12-22
 

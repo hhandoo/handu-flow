@@ -115,7 +115,9 @@ def named_relations(spark: SparkSession, text: str) -> list[NamedRelation] | Non
         plan(session.sessionState().sqlParser().parsePlan(text), frozenset())
     except Exception:  # noqa: BLE001 - None: the caller takes its safe path
         return None
-    return found
+    # Spark's parser can put one name into the plan twice (the operand of a simple CASE, the
+    # FROM of "FROM t SELECT ... SELECT ..."); each place in the text counts once.
+    return list(dict.fromkeys(found))
 
 
 def _walk(root: Any) -> Iterator[Any]:

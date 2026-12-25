@@ -35,7 +35,9 @@ from pyspark.sql.types import (
 from .base import canonical_value, col
 
 _REPLACEMENT = "\ufffd"
-_FIRST_DATE, _LAST_DATE, _FEED_DATE = "1582-10-05", "1582-10-14", "1582-10-15"
+_FEED_DATE = "1582-10-15"
+# Days since 1970-01-01 of 1582-10-05, 1582-10-14 and 1582-10-15.
+_FIRST_DAY, _LAST_DAY, _FEED_DAY = -141437, -141428, -141427
 # 1900-01-01T00:00:00Z: every earlier TIMESTAMP is taken for altered. Which ones are
 # depends on the time zone of each executor's JVM, which is not known here.
 _END_MICROS = -2_208_988_800_000_000
@@ -55,8 +57,10 @@ def _altered(value: Column, data_type: DataType, stored: bool) -> Column | None:
         invalid = ~F.is_valid_utf8(value)
         return invalid if stored else invalid | value.contains(_REPLACEMENT)
     if isinstance(data_type, DateType):
-        last = _LAST_DATE if stored else _FEED_DATE
-        return value.between(F.lit(_FIRST_DATE).cast("date"), F.lit(last).cast("date"))
+        # As a number: Spark hands a comparison of the DATE itself down to the Parquet reader,
+        # where these days become 1582-10-15, so it would skip the very files that hold them.
+        last = _LAST_DAY if stored else _FEED_DAY
+        return F.unix_date(value).between(F.lit(_FIRST_DAY), F.lit(last))
     if isinstance(data_type, TimestampType):
         return F.unix_micros(value) < F.lit(_END_MICROS if stored else FEED_END_MICROS)
     if isinstance(data_type, ArrayType):

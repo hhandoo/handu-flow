@@ -80,11 +80,12 @@ class LoadErrors:
         message=(
             "The source's change data for the versions to load does not exist (vacuumed, "
             "recorded before the change feed was enabled, or not readable across a schema "
-            "change). To recover without losing anything, set the target table property "
+            "change), or Delta refuses to read it for its age: then the reason below says "
+            "what to do. Otherwise, to recover without losing anything, set the target property "
             "handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON' so the next run compares source "
             "snapshots instead of reading the change feed. Do not drop an APPEND_LOAD or "
             "SCD_TYPE_2 target: it holds rows or history the source no longer has. Only for "
-            "INCREMENTAL_CDC, or when the older snapshot is no longer readable either, drop "
+            "INCREMENTAL_CDC, or when the files of the older snapshot are gone as well, drop "
             "the target so the next run does an initial load from the current source."
         ),
     )
@@ -247,8 +248,9 @@ class LoadErrors:
     PARTITION_VALUE_EMPTY = ErrorDefinition(
         code="HF-LOAD-030",
         message=(
-            "A row to load has an empty value (or the text __HIVE_DEFAULT_PARTITION__) in a "
-            "partition column of the target. Delta stores it as NULL, so the target would "
+            "A row to load has an empty value (or the text __HIVE_DEFAULT_PARTITION__) or text "
+            "that is not valid UTF-8 in a partition column of the target. Delta stores the "
+            "first as NULL and replaces bytes of the second, so the target would "
             "not equal the source. Nothing was written to the target. Map it to another "
             "value in the source. An APPEND_LOAD, or a target already partitioned on that "
             'column, needs one more step: see "Empty partition values" in '

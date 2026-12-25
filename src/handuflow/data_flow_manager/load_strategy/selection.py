@@ -108,17 +108,18 @@ def plan_selection(
 
     resolved = substituted(spark, text)
     query = text if resolved is None else resolved
-    # A bad query fails here. Run as written: its variables are Spark's own business.
-    original = single_query(spark, text)
-    frame = original
+    # The pinned query comes first: a table's columns can have changed since its version was
+    # noted, so the query as written can have other columns now, or fail.
+    frame: DataFrame | None = None
     try:
         pinned = _pinned_text(spark, query, source, source_version if source_id else -1)
         if pinned is not None:
-            candidate = single_query(spark, pinned)
-            if candidate.schema == original.schema:
-                frame = candidate
+            frame = single_query(spark, pinned)
     except Exception:  # noqa: BLE001 - VERSION AS OF is not allowed here: read the latest
-        frame = original
+        frame = None
+    if frame is None:
+        # A bad query fails here. Run as written: its variables are Spark's own business.
+        frame = single_query(spark, text)
 
     reads = plan_reads(frame)
     if reads is None:

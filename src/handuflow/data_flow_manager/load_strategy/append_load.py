@@ -31,12 +31,14 @@ from .incremental import (
     COMMIT_VERSION,
     IMAGE,
     INSERT,
+    TOO_OLD_MARKER,
     UPDATE_POSTIMAGE,
     ChangeSet,
     IncrementalLoadStrategy,
     LoadContext,
     TargetCounts,
     aligned_columns,
+    error_text,
 )
 
 # Working columns of the snapshot comparison; __x_ names never collide with a business
@@ -142,7 +144,12 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
 
         try:
             return partition_columns(self._read_source_table(version))
-        except DataFlowError:  # the version is no longer readable
+        except DataFlowError as error:  # the version is no longer readable
+            if TOO_OLD_MARKER in error_text(error.cause or error):
+                raise self._change_data_error(
+                    error.cause or error,
+                    reason=f"the source's partitioning at version {version} could not be read",
+                ) from error
             return None
 
     def _check_layout(self) -> None:
@@ -316,7 +323,8 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
         inserted rows of an image are certain in three cases only:
 
         * the added files hold exactly as many rows of that image as the feed has inserts;
-        * every row of that image in the added files has the same exact values;
+        * every row of that image in the added files has the same exact values (never said of
+          a row with a VARIANT column: the hash of the values does not show a variant's types);
         * the commit updated no row to that image, and the added files hold exactly as many
           rows of it that the removed files did not hold as the feed has inserts.
 
@@ -403,6 +411,10 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
             )
         )
         known = [version for version in inexact if removed[version] is not None]
+        # '2020-01-01' as a string and as a date in a VARIANT have one JSON text, so one hash.
+        hash_tells = not any(
+            "variant" in field_.dataType.simpleString().lower() for field_ in changes.schema.fields
+        )
         images = values.groupBy(*by_image).agg(
             F.count(F.lit(1)).alias(_VALUES),
             F.sum(F.col(_NET)).alias(_NET),
@@ -413,10 +425,12 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
             .withColumn(_WANTED, F.coalesce(F.col(_WANTED), F.lit(0)))
             .withColumn(_UPDATED, F.coalesce(F.col(_UPDATED), F.lit(0)))
             .withColumn(_ALL, F.col(_FOUND) == F.col(_WANTED))
-            .withColumn(_SINGLE, F.col(_VALUES) == 1)
+            .withColumn(_SINGLE, (F.col(_VALUES) == 1) & F.lit(hash_tells))
         )
         is_known = F.col(COMMIT_VERSION).isin(known)
-        told_apart = is_known & (F.col(_UPDATED) == 0) & (F.col(_NET) == F.col(_WANTED))
+        told_apart = (
+            F.lit(hash_tells) & is_known & (F.col(_UPDATED) == 0) & (F.col(_NET) == F.col(_WANTED))
+        )
         # A new row that looks like none of the feed's: its image is not to be trusted.
         stray = is_known & (F.col(_WANTED) + F.col(_UPDATED) == 0) & (F.col(_NET) > 0)
         doubtful = _versions(

@@ -95,6 +95,9 @@ _ROWS = "__x_hf_rows"
 _AT_V = "__x_hf_at_v"
 _AT_L = "__x_hf_at_l"
 
+# Up to this many key images (64 characters each) are broadcast.
+_BROADCAST_IMAGES = 500_000
+
 CHANGE_FEED_ENABLED_PROPERTY = "delta.enableChangeDataFeed"
 COLUMN_MAPPING_PROPERTY = "delta.columnMapping.mode"
 TIMESTAMP_NTZ_FEATURE = "timestampNtz"
@@ -103,6 +106,10 @@ TIMESTAMP_NTZ_FEATURE = "timestampNtz"
 #: instead of reading the change feed (the non-destructive CHANGE_FEED_UNAVAILABLE
 #: recovery). The load removes it once it has recorded its progress.
 NEXT_LOAD_MODE_PROPERTY = "handuflow.nextLoadMode"
+
+# Delta refuses to read a version older than the table's delta.deletedFileRetentionDuration
+# (7 days unless set), also when no file of it was removed yet.
+TOO_OLD_MARKER = "DELTA_UNSUPPORTED_TIME_TRAVEL_BEYOND_DELETED_FILE_RETENTION_DURATION"
 
 # Error conditions (and Java exceptions) that mean change data or an older snapshot
 # really does not exist, so CHANGE_FEED_UNAVAILABLE is the right error. Any other
@@ -118,11 +125,19 @@ _MISSING_CHANGE_DATA_MARKERS = (
     "DELTA_FILE_NOT_FOUND",
     "DELTA_VERSIONS_NOT_CONTIGUOUS",
     "DELTA_CANNOT_TIME_TRAVEL",
+    TOO_OLD_MARKER,
     "DELTA_LOG_FILE_NOT_FOUND",
     "FAILED_READ_FILE.FILE_NOT_EXIST",
     "PATH_NOT_FOUND",
     "FileNotFoundException",
     "VersionNotFoundException",
+)
+
+_TOO_OLD = (
+    "Delta refuses to read a source version older than the source's "
+    "delta.deletedFileRetentionDuration (7 days unless set), and a snapshot comparison needs such "
+    "a version too. Do not drop the target: set that property of the source to more than the time "
+    "since the last load and run the load again. Nothing is lost if VACUUM removed no file"
 )
 
 # Error conditions of a change feed read across a schema change that Delta cannot read
@@ -786,8 +801,11 @@ class IncrementalLoadStrategy(LoadStrategy):
         advice is to run again, never to drop the target.
         """
 
-        text = _error_text(error)
+        text = error_text(error)
         missing = any(marker in text for marker in _MISSING_CHANGE_DATA_MARKERS)
+        if TOO_OLD_MARKER in text:
+            reason = context.get("reason")
+            context["reason"] = f"{reason}: {_TOO_OLD}" if reason else _TOO_OLD
         return DataFlowError(
             LoadErrors.CHANGE_FEED_UNAVAILABLE if missing else LoadErrors.CHANGE_FEED_READ_FAILED,
             cause=error,
@@ -1059,7 +1077,7 @@ class IncrementalLoadStrategy(LoadStrategy):
                 frame.limit(1).collect()
                 return frame
             except Exception as error:  # noqa: BLE001 - classified, never swallowed
-                text = _error_text(error)
+                text = error_text(error)
                 if _is_schema_incompatible(error) or (
                     time_travel and "DELTA_ILLEGAL_OPTION" in text
                 ):
@@ -1362,12 +1380,14 @@ class IncrementalLoadStrategy(LoadStrategy):
                 self._read_snapshot(context.source_version), None, context
             )
         images = self._cache(changes.where(F.col(ALTERED_KEY)).select(IMAGE).distinct())
+        # Sent to every task only while that is small: the hint has no limit of its own.
+        few = images if images.count() > _BROADCAST_IMAGES else F.broadcast(images)
         flagged = self._business_changes(
             raw.withColumn(CHANGE_TYPE, F.lit(INSERT)).withColumn(COMMIT_VERSION, F.lit(0))
         )
         snapshot = (
             flagged.where(F.col(ALTERED_KEY))
-            .join(F.broadcast(images), on=IMAGE, how="left_semi")
+            .join(few, on=IMAGE, how="left_semi")
             .select(*[col(name) for name in context.business_columns])
         )
         fields = [field_ for field_ in target.schema.fields if field_.name.lower() in key]
@@ -1376,7 +1396,7 @@ class IncrementalLoadStrategy(LoadStrategy):
             .withColumn(
                 IMAGE, feed_image_hash([(field_.name, field_.dataType) for field_ in fields])
             )
-            .join(F.broadcast(images), on=IMAGE, how="left_semi")
+            .join(few, on=IMAGE, how="left_semi")
             .drop(IMAGE)
         )
         compared = self._compare_with_target(self._cache(snapshot), None, context, current)
@@ -1551,12 +1571,13 @@ class IncrementalLoadStrategy(LoadStrategy):
         Releases up to 1.0.1 hashed a map in its stored order, so the hash recorded in the
         target can differ from today's although the row holds the same values. That is not
         a change. None when the recorded hashes are enough: without a map column, or when
-        the target has other business columns than ``schema``.
+        the target has a column that ``schema`` does not (its value is part of the recorded
+        hash). A column the source added is NULL in the target, which no hash shows.
         """
 
         current = self._current_target_rows()
         business = {name.lower() for name in current.columns if not is_reserved_column(name)}
-        if business != {name.lower() for name in schema.fieldNames()} or not any(
+        if not business <= {name.lower() for name in schema.fieldNames()} or not any(
             "map<" in field_.dataType.simpleString() for field_ in schema.fields
         ):
             return None
@@ -1748,7 +1769,7 @@ def _key_value(row: Row, key: list[str]) -> dict[str, Any]:
 def _is_schema_incompatible(error: BaseException) -> bool:
     """Whether Delta refused a change feed range because its schema changed within it."""
 
-    text = _error_text(error)
+    text = error_text(error)
     return any(marker in text for marker in _SCHEMA_INCOMPATIBLE_MARKERS)
 
 
@@ -1776,7 +1797,7 @@ def _json_names(value: Any) -> list[str]:
     return [str(name) for name in names if isinstance(name, str) and _is_top_level(name)]
 
 
-def _error_text(error: BaseException) -> str:
+def error_text(error: BaseException) -> str:
     """The text of an exception and of every exception it was raised from."""
 
     parts: list[str] = []

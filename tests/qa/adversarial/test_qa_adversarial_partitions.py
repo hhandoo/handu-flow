@@ -235,3 +235,39 @@ def test_timestamp_partition_values_keep_instants_across_time_zones(
     assert_exact_rows(read_rows(spark, world.src(), v2), target2, columns, label="IST")
     if load_type != "FULL_LOAD":
         assert sorted(r["id"] for r in target2 if r["__x_run_id"] == "run-2") == [5]
+
+
+@pytest.mark.parametrize("load_type", LOAD_TYPES)
+def test_partition_text_that_is_not_valid_utf8_is_refused(world: World, load_type: str) -> None:
+    """Delta would store U+FFFD for the bytes, so 'caf' + X'E9' and 'caf' + U+FFFD would become
+    one value (for a partitioned key: one row twice). Nothing is written; without the
+    partitioning the exact bytes load."""
+
+    world.create_source(PART_SCHEMA, [(3, "x", 30)])
+    world.sql(f"INSERT INTO {world.src()} VALUES (1, CAST(X'636166E9' AS STRING), 10)")
+    _refused(world, load_type, partition_columns=["region"])
+    assert not world.spark.catalog.tableExists(world.tgt())
+    assert world.load(load_type).success
+    shown = world.spark.table(world.tgt()).selectExpr("id", "hex(CAST(region AS BINARY)) AS h")
+    assert {r["id"]: r["h"] for r in shown.collect()} == {1: "636166E9", 3: "78"}
+
+
+def test_partition_binary_that_is_not_valid_utf8_is_refused(world: World) -> None:
+    world.create_source("id BIGINT, region BINARY, amount INT", [])
+    world.sql(f"INSERT INTO {world.src()} VALUES (1, X'FF', 10), (2, X'78', 20)")
+    _refused(world, "FULL_LOAD", partition_columns=["region"])
+
+
+def test_repartitioning_a_target_with_text_that_is_not_valid_utf8_changes_nothing(
+    world: World,
+) -> None:
+    """partition_columns added later: the rows are in the target already, so step 8 stops."""
+
+    world.create_source(PART_SCHEMA, [(3, "x", 30)])
+    world.sql(f"INSERT INTO {world.src()} VALUES (1, CAST(X'FF' AS STRING), 10)")
+    assert world.load("INCREMENTAL_CDC").success
+    world.insert(PART_SCHEMA, [(4, "y", 40)])
+    with pytest.raises(DataFlowError):
+        world.load("INCREMENTAL_CDC", partition_columns=["region"])
+    shown = world.spark.table(world.tgt()).selectExpr("id", "hex(CAST(region AS BINARY)) AS h")
+    assert {r["id"]: r["h"] for r in shown.collect()} == {1: "FF", 3: "78", 4: "79"}

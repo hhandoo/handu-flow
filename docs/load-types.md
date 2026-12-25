@@ -132,10 +132,11 @@ always has. It refuses a target that another load type manages. This stops, for 
 a `FULL_LOAD` feed from overwriting `SCD_TYPE_2` history.
 
 `CHANGE_FEED_UNAVAILABLE` is only raised when the change data (or a snapshot) really
-does not exist: Delta reports it missing, a change data or data file was vacuumed, the
-history no longer holds the versions, or the change feed cannot be read across a schema
-change. Any other failure while reading it (a network or storage error, a lost executor)
-is `CHANGE_FEED_READ_FAILED`. Nothing has been written then and the change data may
+does not exist or can never be read as things are: Delta reports it missing, a change data
+or data file was vacuumed, the history no longer holds the versions, the change feed cannot
+be read across a schema change, or Delta refuses the version for its age ("A feed that did
+not run for more than 7 days" below). Any other failure while reading it (a network or
+storage error, a lost executor) is `CHANGE_FEED_READ_FAILED`. Nothing has been written then and the change data may
 still exist: run the load again, and do not drop the target.
 
 A load never reads its source (a table, the change feed, an older snapshot, or a
@@ -163,9 +164,34 @@ same) to another one in the source and run it again. Two cases need more:
   without that partition column yourself (an overwrite with `overwriteSchema`), and remove
   the column from `partition_columns`.
 
+Text that is not valid UTF-8 (and a `BINARY` value whose bytes are not) is refused the same
+way: Delta would store U+FFFD in place of the invalid bytes, so two different values could
+become one. The two cases above apply to it as well.
+
+### A feed that did not run for more than 7 days
+
+Delta refuses to read a version of a table that is older than the table's
+`delta.deletedFileRetentionDuration`, which is 7 days unless it is set, even when `VACUUM`
+has not removed any file. An incremental load needs the first commit after its last loaded
+version (and a snapshot comparison, or an `APPEND_LOAD` of a source that was overwritten,
+the last loaded version itself). When that commit is older, the load fails with
+`CHANGE_FEED_UNAVAILABLE`, writes nothing, and names this property in the reason.
+
+Do not drop the target. Raise the property on the **source** above the time since the last
+load, then run the load again:
+
+```sql
+ALTER TABLE <source> SET TBLPROPERTIES ('delta.deletedFileRetentionDuration' = 'interval 30 days')
+```
+
+Nothing is lost as long as `VACUUM` has not removed the files. If it has, the load fails
+with `CHANGE_FEED_UNAVAILABLE` for that reason, and the next section applies. Set the
+property ahead of time on every source whose feed may pause for longer than a week.
+
 ### Recovering from CHANGE_FEED_UNAVAILABLE
 
-Set this property on the target:
+When the reason names `delta.deletedFileRetentionDuration`, follow the section above instead.
+Otherwise set this property on the target:
 
 ```sql
 ALTER TABLE <target> SET TBLPROPERTIES ('handuflow.nextLoadMode' = 'SNAPSHOT_COMPARISON')
@@ -254,10 +280,19 @@ or struct, and take them from the source table, so the target holds the exact va
   feed but are not, the load fails with `CHANGE_FEED_UNAVAILABLE` rather than guess; see
   "Recovering from CHANGE_FEED_UNAVAILABLE".
 
-This costs an extra read of the source for a load whose changed rows hold text with U+FFFD
-or timestamps before 1900 (such as `0001-01-01` used for "unknown"); such a key makes every
-load that changes it slower. Delta skips data files in that read when the new rows have
-increasing numbers or times in one of the first columns.
+This costs extra reads of the source when the changed rows hold text with U+FFFD or
+timestamps before 1900 (such as `0001-01-01` used for "unknown"):
+
+- `INCREMENTAL_CDC` and `SCD_TYPE_2`: one read per load; such a key makes every load that
+  changes it slower.
+- `APPEND_LOAD`: **one read for every source commit that inserted such a row** since the last
+  load (10 such commits were measured to read the source 10 to 11 times more). Delta skips
+  data files in these reads when the new rows have increasing numbers or times in one of the
+  first columns; otherwise each one reads the whole table. For a large source with many small
+  commits, run the load often, or store `NULL` for "unknown".
+
+An `APPEND_LOAD` whose source has a `VARIANT` column refuses more of the unclear cases: the
+row hash does not show the types inside a variant.
 
 Delta itself can also miss such a text in a filter (`WHERE name = <text>` finds nothing,
 because of its data skipping); `hex(name) = '...'` finds it. handu-flow matches keys with
@@ -265,7 +300,10 @@ joins, which are not affected.
 
 Rows that releases up to 1.0.1 loaded with altered values are corrected when their key
 changes again, or for all keys by one snapshot comparison (`handuflow.nextLoadMode`,
-above), which runs with the next load that finds the source changed.
+above), which runs with the next load that finds the source changed. One case is left: when the
+source replaced the invalid bytes of such a row with U+FFFD itself, and changed nothing else in
+it, the hash recorded by 1.0.1 equals that of the new row, so the target keeps the old bytes
+until another column of the row changes.
 
 Staging rows for `INCREMENTAL_CDC` and `SCD_TYPE_2` also carry `__x_change`
 (`upsert` or `delete`). It is never written to the target.
@@ -371,9 +409,11 @@ What this cannot cover:
   again. For a feed with `PRE_LOAD` checks, a source read
   that way must not change during the load (`SOURCE_CHANGED_SINCE_CHECKS`, see "The run
   snapshot and its limits").
-- When the query reads something without a version (a Parquet or JDBC table, a function
-  such as `table_changes`), the session has SQL variables (`DECLARE VARIABLE`), or Spark
-  does not say what the query reads (a Spark Connect session), the target is loaded on
+- For a feed with `PRE_LOAD` checks, the same holds for a query that reads anything without a
+  version (a Parquet or JDBC table, a function such as `table_changes`), also when it names
+  the source directly: a commit to the source during the load is refused.
+- When the query reads something without a version, the session has SQL variables
+  (`DECLARE VARIABLE`), or Spark does not say what the query reads (a Spark Connect session), the target is loaded on
   every run.
 - A query that uses the clock (`current_date`, `now`, `'today'`, ...) is loaded again on
   every new day, not at every moment. Other functions whose result varies (`rand`, `uuid`) and
@@ -622,8 +662,9 @@ runs your SQL, which always reads the latest version, so the run checks that the
 table is at `V` before and after the SQL; if it moved, the run pins again and re-runs
 only the affected check groups, up to three times, then fails with
 `SOURCE_CHANGED_DURING_CHECK` (`HF-DATA-QUALITY-017`). A `FULL_LOAD` `custom_selection`
-reads the source at `V` itself; where that is not possible (the source is read through a
-view), a feed with `PRE_LOAD` checks gets the same guard and fails with
+reads the source at `V` itself; where that is not possible or not certain (the source is read
+through a view, or the query also reads a table without versions), a feed with `PRE_LOAD`
+checks gets the same guard and fails with
 `SOURCE_CHANGED_SINCE_CHECKS` (`HF-LOAD-026`); so does a source that was recreated after
 it was pinned. Nothing is written in either case. Limits:
 
