@@ -38,6 +38,7 @@ class Frame:
         self._may_close = False
         self._asked_at: float | None = None  # a request the page has not reacted to yet
         self._invoker: Any = None
+        self._before: Any = None  # macOS: the place and size before maximizing
 
     def attach(self, window: Any) -> None:
         self.window = window
@@ -189,7 +190,9 @@ class Frame:
             from System.Windows.Forms import FormWindowState
 
             return bool(native.WindowState == FormWindowState.Maximized)
-        return bool(native.isZoomed() if sys.platform == "darwin" else native.isMaximized())
+        if sys.platform == "darwin":
+            return _same_place(native.frame(), _macos_screen(native).visibleFrame())
+        return bool(native.isMaximized())
 
     def _toggle(self) -> bool:
         native = self.window.native
@@ -209,13 +212,41 @@ class Frame:
             native.WindowState = FormWindowState.Maximized
             return True
         if sys.platform == "darwin":
-            native.zoom_(None)
-            return bool(native.isZoomed())
+            # Not zoom_: macOS then decides itself what counts as maximized, and gives a window
+            # that is nearly as large as the screen its old size instead.
+            area = _macos_screen(native).visibleFrame()
+            if _same_place(native.frame(), area):
+                native.setFrame_display_(self._before or _smaller(area), True)
+                return False
+            self._before = native.frame()
+            native.setFrame_display_(area, True)
+            return True
         if native.isMaximized():
             native.showNormal()
             return False
         native.showMaximized()
         return True
+
+
+def _macos_screen(native: Any) -> Any:
+    from AppKit import NSScreen
+
+    return native.screen() or NSScreen.mainScreen()
+
+
+def _parts(rectangle: Any) -> tuple[float, float, float, float]:
+    (x, y), (width, height) = rectangle
+    return x, y, width, height
+
+
+def _same_place(one: Any, other: Any) -> bool:
+    pairs = zip(_parts(one), _parts(other), strict=True)
+    return all(abs(a - b) <= 2 for a, b in pairs)
+
+
+def _smaller(area: Any) -> tuple[tuple[float, float], tuple[float, float]]:
+    x, y, width, height = _parts(area)
+    return (x + width * 0.05, y + height * 0.05), (width * 0.9, height * 0.9)
 
 
 def _windows_drag(native: Any, part: int) -> None:

@@ -26,6 +26,11 @@ starting a release, rename `Unreleased` to the version and date.
   hints and uses none of the system's.
 - The first log line of a run names the framework in the order of its name.
 
+### Fixed
+
+- The desktop app for Windows of 1.1.0 (configurator 0.1.0) ended at once instead of opening its
+  window. The Python package was not affected.
+
 ## [1.1.0] - 2026-12-26
 
 ### Added

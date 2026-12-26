@@ -17,7 +17,7 @@ from conftest import REPOSITORY
 
 from handuflow_configurator import window as window_module
 from handuflow_configurator.app import App, page
-from handuflow_configurator.frame import EDGES, HIT, Frame
+from handuflow_configurator.frame import EDGES, HIT, MIN_SIZE, Frame
 
 UI = REPOSITORY / "configurator" / "handuflow_configurator" / "ui"
 
@@ -152,12 +152,58 @@ def test_only_linux_gets_a_picture_file_as_icon(monkeypatch: pytest.MonkeyPatch)
 
 @pytest.mark.skipif(sys.platform != "win32", reason=".NET is only used on Windows")
 def test_why_windows_gets_no_picture_file() -> None:
-    """Up to 0.1.0 it did, and no test opened the window there."""
+    """Up to 0.1.0 it did, so that app ended at once, and no test opened its window."""
 
     from webview.platforms import winforms
 
     with pytest.raises(Exception, match=r"(?i)icon|picture"):
         winforms.Icon(str(UI / "logo.png"))
+
+
+def test_maximize_on_macos_sets_the_size_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    area = ((0.0, 0.0), (1024.0, 740.0))
+
+    class Native:
+        place: Any = ((20.0, 10.0), (972.0, 703.0))
+
+        def frame(self) -> Any:
+            return self.place
+
+        def screen(self) -> Any:
+            return SimpleNamespace(visibleFrame=lambda: area)
+
+        def setFrame_display_(self, place: Any, display: bool) -> None:
+            self.place = place
+
+    monkeypatch.setitem(sys.modules, "AppKit", SimpleNamespace(NSScreen=None))
+    frame, native = Frame(), Native()
+    first = native.place
+    frame.window = SimpleNamespace(native=native)
+    assert not frame._is_maximized()
+    assert frame._toggle() is True and frame._is_maximized() and native.place == area
+    assert frame._toggle() is False and not frame._is_maximized() and native.place == first
+    # The desktop filled the screen, so there is no size to go back to.
+    other = Frame()
+    other.window, native.place = frame.window, area
+    assert other._toggle() is False and not other._is_maximized()
+
+
+@pytest.mark.parametrize(
+    ("screen", "size"),
+    [((1920, 1055), (1180, 800)), ((1024, 740), (972, 703)), ((640, 400), MIN_SIZE)],
+)
+def test_the_window_starts_no_larger_than_a_mac_screen(
+    monkeypatch: pytest.MonkeyPatch, screen: tuple[int, int], size: tuple[int, int]
+) -> None:
+    free = SimpleNamespace(size=SimpleNamespace(width=screen[0], height=screen[1]))
+    main = SimpleNamespace(visibleFrame=lambda: free)
+    kit = SimpleNamespace(NSScreen=SimpleNamespace(mainScreen=lambda: main))
+    monkeypatch.setitem(sys.modules, "AppKit", kit)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert window_module.start_size() == size
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert window_module.start_size() == (1180, 800)
 
 
 def test_every_edge_has_its_part_of_the_frame() -> None:

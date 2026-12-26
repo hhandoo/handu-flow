@@ -166,6 +166,19 @@ def icon_file() -> str | None:
     return str(Path(__file__).parent / "ui" / "logo.png")
 
 
+def start_size() -> tuple[int, int]:
+    """Windows and the Linux desktops fit a new window to the screen; macOS does not."""
+
+    width, height = 1180, 800
+    if sys.platform == "darwin":
+        from AppKit import NSScreen
+
+        free = NSScreen.mainScreen().visibleFrame().size
+        width = max(MIN_SIZE[0], min(width, int(free.width * 0.95)))
+        height = max(MIN_SIZE[1], min(height, int(free.height * 0.95)))
+    return width, height
+
+
 def open_window(folder: str | None, test_report: str | None = None) -> int:
     if sys.platform == "win32" and not windows_renderer_ready():
         show_message(
@@ -183,6 +196,7 @@ def open_window(folder: str | None, test_report: str | None = None) -> int:
         frame.dirty = value
 
     app = App(on_dirty, folder)
+    width, height = start_size()
     webview.settings["ALLOW_DOWNLOADS"] = False
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
     # ``html``, not ``url``: a local URL would make pywebview start a web server. The page
@@ -191,8 +205,8 @@ def open_window(folder: str | None, test_report: str | None = None) -> int:
         TITLE,
         html=page(),
         js_api=Bridge(app, frame),
-        width=1180,
-        height=800,
+        width=width,
+        height=height,
         min_size=MIN_SIZE,
         text_select=True,
         zoomable=True,
@@ -395,7 +409,8 @@ def _try_mouse(frame: Frame) -> dict[str, Any] | None:
     try:
         start = place()
         moved = drag(start[0] + start[2] / 2, start[1] + 18)
-        sized = drag(moved[0] + moved[2] - 2, moved[1] + moved[3] - 2)
+        # This corner is on the screen, however small that is.
+        sized = drag(moved[0] + 2, moved[1] + 2)
         return {"start": start, "moved": moved, "sized": sized}
     except Exception as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
