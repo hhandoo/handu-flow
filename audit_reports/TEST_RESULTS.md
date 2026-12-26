@@ -63,7 +63,7 @@ The regression ran as many short processes, seven at a time, because one long pr
 the memory and time here. The 12 tests of the built packages ran in the clean copy instead.
 
 Skipped: one test needs root; two of the configurator need Windows or WSL. **NOT TESTED:** the
-project's CI, object stores, Unity Catalog, Databricks. Coverage was not measured.
+QA tests in CI, object stores, Unity Catalog, Databricks. Coverage was not measured.
 
 ### The regression before it
 
