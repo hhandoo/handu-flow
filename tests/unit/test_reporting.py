@@ -586,7 +586,8 @@ def test_text_of_the_run_cannot_become_markup() -> None:
     page = render_html(report)
     assert "<script>alert(1)" not in page
     assert "<img src=x" not in page
-    blocks = re.findall(r"<script[^>]*>(.*?)</script>", page, re.S)
+    # As a browser reads them: in any letter case, and with anything before the ">".
+    blocks = re.findall(r"<script\b[^>]*>(.*?)</script\b[^>]*>", page, re.S | re.I)
     assert len(blocks) == 2, "the data and the page's own script"
     data = next(block for block in blocks if block.lstrip().startswith("{"))
     assert json.loads(data) == report
