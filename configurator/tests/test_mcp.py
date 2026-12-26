@@ -330,8 +330,12 @@ def test_the_command_in_the_window_starts_the_server(example: Path, tmp_path: Pa
 
     shown = connect.connection(example)
     entry = json.loads(shown["json"] or "")["mcpServers"][connect.server_name(example)]
-    assert (shown["command"] or "").startswith("claude mcp add --env PYTHONPATH=")
-    assert f" --transport stdio {connect.server_name(example)} -- " in (shown["command"] or "")
+    # PowerShell needs quotes around the equals sign and the path.
+    quote = "'" if sys.platform == "win32" else ""
+    assert (shown["command"] or "").startswith(f"claude mcp add --env {quote}PYTHONPATH=")
+    end = "'--'" if sys.platform == "win32" else "--"
+    named = f" --transport stdio {connect.server_name(example)} {end} "
+    assert named in (shown["command"] or "")
     library = str(SOURCE.parent / "src")
     environment = os.environ | entry["env"]
     environment["PYTHONPATH"] += os.pathsep + library

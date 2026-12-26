@@ -266,6 +266,18 @@ def test_release_carries_the_desktop_app_but_pypi_does_not() -> None:
     assert "packages-dir" not in (publish.get("with") or {})  # default: dist/
 
 
+def test_git_ignores_no_file_that_the_desktop_app_is_built_from() -> None:
+    """app.spec once fell under ``*.spec``: the build worked here and not from a clone."""
+
+    folder = REPO / "configurator" / "packaging"
+    files = [str(path) for path in folder.rglob("*") if path.is_file() and path.suffix != ".pyc"]
+    assert str(folder / "app.spec") in files
+    found = subprocess.run(
+        ["git", "check-ignore", "--no-index", *files], cwd=REPO, capture_output=True, text=True
+    )
+    assert (found.returncode, found.stdout) == (1, ""), found.stdout + found.stderr
+
+
 def test_pypi_upload_can_be_rerun_after_partial_upload() -> None:
     """Regression for QA defect C66 (fixed). docs/RELEASE_PROCESS.md "If something fails": "Tag and GitHub Release
     created, PyPI upload failed: ... re-run the failed jobs; the existing tag and release are

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -280,6 +281,8 @@ def test_deep_or_repeated_yaml_does_not_hang(call: Call, example: Path) -> None:
 def test_self_test_and_start_time(tmp_path: Path) -> None:
     """The whole start (without a window) stays far below a second of processor time."""
 
+    if os.environ.get("HF_TEST_NEEDS_PYSPARK") and importlib.util.find_spec("webview") is None:
+        pytest.skip("the job that compares with PySpark has no window library")
     target = tmp_path / "report.json"
     environment = {**os.environ, "PYTHONPATH": os.pathsep.join(
         [str(REPOSITORY / "configurator"), str(REPOSITORY / "src")])}  # fmt: skip
