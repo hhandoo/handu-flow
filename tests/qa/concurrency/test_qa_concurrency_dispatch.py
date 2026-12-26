@@ -412,6 +412,7 @@ def test_per_feed_load_results_are_reachable_only_through_the_lower_level_api(
         "reason",
         "error_code",  # added with the target lease (C30): the stop's HF code, no feed detail
         "report_path",  # added with the load report: where the file is, no feed detail
+        "restore_point_id",  # added with the system restore: an id, no feed detail
     ]
     assert Orchestrator.run.__annotations__["return"] in ("RunResult", RunResult)
     rng = random.Random(57)

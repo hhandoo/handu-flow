@@ -43,7 +43,9 @@ Orchestrator(spark, directory).run()
 │                    A target that does not exist yet is deferred: its creating
 │                    commit is the acquire. A lease held by another run →
 │                    the run stops with HF-LOAD-023, nothing is loaded.
-│                    Then the heartbeat thread starts (renews every duration / 3).
+│                    The heartbeat runs from the first acquire on (renews every
+│                    duration / 3, up to 8 leases at once, on the
+│                    driver alone: driver_commit.py).
 ├─ 4. Snapshot       resolve_run_snapshot pins one version V per source
 │                    (ConfigurationContext.run_snapshot, run_leases).
 │
@@ -57,7 +59,7 @@ Orchestrator(spark, directory).run()
 │                    (Kahn's algorithm). Validation has already rejected cycles;
 │                    the planner rejects them again when used on its own.
 ├─ 8. Dispatch       LoadDispatcher runs the waves in order; the feeds of one wave run
-│                    in a thread pool (one thread per feed) with the caller's Spark
+│                    in a thread pool ([ORCHESTRATION] max_parallel_feeds) with the caller's Spark
 │                    local properties. A failed feed (an exception, a LoadResult with
 │                    success=False, or no LoadResult at all) stops the later waves
 │                    and raises DataFlowError (HF-DISPATCH-002).
@@ -137,10 +139,20 @@ the README.
 ## Extension points
 
 - **Storage providers:** implement `StorageProvider` (`platform/storage/base.py`). Only
-  the local filesystem provider ships today.
+  the local filesystem provider ships today. Pass yours as
+  `Orchestrator(..., storage_provider=...)`, or to
+  `SystemConfigurator.set_storage_provider()` when you use the parts yourself.
 - **Load types and checks** are registered in `STRATEGIES` and `CHECK_REGISTRY`; adding
   one also needs a validation rule. There is no plugin loading mechanism.
 
-## Not implemented
+## Restore points
 
-System restore points are designed in [restore.md](restore.md) but not built.
+`restore/` records the state of every target at the end of a run and puts them all back to it
+([restore.md](restore.md)). It uses the leases of the runs, so there is no second lock:
+
+- `manager.py`: the order of a restore, its rollback, the undo and the hold on runs;
+- `table_state.py`: the state of one table, and Delta's `RESTORE` with its checks;
+- `store.py`: the two metadata tables in the staging schema.
+
+`Orchestrator.run()` asks for a hold right after it took the leases (stage `RESTORE_HOLD`) and
+records the restore point right before it releases them.

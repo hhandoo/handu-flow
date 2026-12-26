@@ -34,6 +34,7 @@ from .base import (
     TableState,
     TargetMoved,
     creation_properties,
+    is_reserved_column,
     load_timestamp,
     partition_column,
     quote,
@@ -137,7 +138,9 @@ class FullLoadStrategy(LoadStrategy):
         self._quiet_for = 0.0
         mode = self._decide(target_state, source_version, source_table_id)
         selection = self._selection
-        if mode == MODE_UNCHANGED and self._selection_changed(target_state):
+        if mode == MODE_UNCHANGED and (
+            self._selection_changed(target_state) or self._columns_changed(source_df)
+        ):
             mode = MODE_RELOAD
         if mode == MODE_UNCHANGED:
             logger.info(
@@ -150,7 +153,7 @@ class FullLoadStrategy(LoadStrategy):
                 started_at,
                 mode=mode,
                 source_version=source_version,
-                target_version=self._read_delta_version(target),
+                target_version=self._loaded_target_version(),
             )
 
         # 5. Write the staging table.
@@ -270,7 +273,7 @@ class FullLoadStrategy(LoadStrategy):
             started_at,
             mode=mode,
             source_version=source_version,
-            target_version=self._read_delta_version(target),
+            target_version=self._loaded_target_version(),
             read=records,
             inserted=records,
             written=records,
@@ -367,6 +370,24 @@ class FullLoadStrategy(LoadStrategy):
         elif recorded:
             properties[SELECTION_PROPERTY] = ""
         return properties
+
+    def _columns_changed(self, source: DataFrame) -> bool:
+        """Whether the target's business columns differ from the ones this load would write.
+
+        The source need not have changed for that: a field was added to enforce_schema,
+        removed from it, or given another type.
+        """
+
+        target = self.spark_session.table(self.load_manifest.target_address.table_identifier)
+
+        def types(frame: DataFrame) -> dict[str, str]:
+            return {
+                field.name.lower(): field.dataType.simpleString()
+                for field in frame.schema.fields
+                if not is_reserved_column(field.name)
+            }
+
+        return types(source) != types(target)
 
     def _selection_changed(self, target_state: TableState | None) -> bool:
         """Whether the target may differ from the custom selection although the source did not

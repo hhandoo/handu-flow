@@ -129,6 +129,12 @@ FIELD_CASES: dict[str, tuple[Mutation, str]] = {
         mut_set("data_quality_checks.0.checks", [{"name": "null_check", "threshold": 1.5}]),
         "HF-VALIDATION-094",
     ),
+    "threshold_not_a_number": (
+        mut_set(
+            "data_quality_checks.0.checks", [{"name": "null_check", "threshold": float("nan")}]
+        ),
+        "HF-VALIDATION-094",
+    ),
     "duplicate_check_group_identifier": (duplicate_first_group, "HF-VALIDATION-071"),
 }
 

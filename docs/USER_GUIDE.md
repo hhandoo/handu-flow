@@ -15,7 +15,8 @@ the page with the full rules.
 | [8. Read the report](#8-read-the-report) | What happened, feed by feed |
 | [9. Schedule it](#9-schedule-it) | A job that fails when the load fails |
 | [10. When a run stops](#10-when-a-run-stops) | What to do for each stage |
-| [11. Before production](#11-before-production) | A short checklist |
+| [11. Go back after a bad load](#11-go-back-after-a-bad-load) | Put all targets back together |
+| [12. Before production](#12-before-production) | A short checklist |
 
 ## 1. Install
 
@@ -143,7 +144,8 @@ runs the check sees the data from before the run, not the rows that are loaded. 
 `POST_LOAD` check of the feed that writes it.
 
 handu-flow sorts the feeds into waves. Feeds of one wave load at the same time, and the next
-wave starts when all of them have finished.
+wave starts when all of them have finished. At most 32 load at once; change that with
+[`max_parallel_feeds`](CONFIGURATION.md#orchestration).
 
 ## 6. Validate without loading
 
@@ -242,7 +244,25 @@ break_target_lease(spark, "curated.customers", reason="host was shut down")
 
 All codes: [ERROR_CODES.md](ERROR_CODES.md).
 
-## 11. Before production
+## 11. Go back after a bad load
+
+Each run that loaded every feed records a restore point. When bad data arrived, put all targets
+back together:
+
+```python
+for point in hf.list_restore_points():
+    print(point.restore_point_id, point.created_at)
+
+hf.restore("HFRP-…")        # all targets, or none
+hf.undo_restore()           # if it was the wrong one
+hf.release_restore_hold()   # runs load nothing before this
+```
+
+Here `hf` is the `Orchestrator` of the project. Correct the source **before** you release the
+hold: the next run loads everything the sources gained since the restore point again. With the
+default `vacuum_hours` you can go back about 7 days. Details: [restore.md](restore.md).
+
+## 12. Before production
 
 - Try it on your platform with tables you can afford to lose. handu-flow is tested on local
   Spark; Databricks, Unity Catalog and cloud object stores are not verified yet.

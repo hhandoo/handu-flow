@@ -1,6 +1,6 @@
 """C51: work per load. Measured with Spark job groups (statusTracker), a spy on
 DeltaTable.history and an accumulator-counting UDF on the change-feed scan.
-Measurements are written to artifacts/enterprise-qa/evidence/spark_delta/.
+Measurements are written to tests/reports/evidence/spark_delta/.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from handuflow.data_flow_manager.load_strategy.incremental import IncrementalLoa
 
 SCHEMA = "id INT, region STRING, v STRING"
 BUSINESS = ["id", "region", "v"]
-EVIDENCE = Path(__file__).resolve().parents[3] / "artifacts/enterprise-qa/evidence/spark_delta"
+EVIDENCE = Path(__file__).resolve().parents[2] / "reports/evidence/spark_delta"
 
 
 def _record(name: str, payload: dict[str, Any]) -> None:

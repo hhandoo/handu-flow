@@ -26,8 +26,10 @@ from pyspark.sql import SparkSession
 
 from handuflow.data_flow_manager.load_manager import LoadManager
 from handuflow.data_quality.manager import DataQualityManager
+from handuflow.orchestrator.orchestrator import Orchestrator
 from handuflow.platform.configurator import SystemConfigurator
 from handuflow.platform.configurator.dataclasses.context import ConfigurationContext
+from handuflow.platform.storage import StoragePath
 from handuflow.platform.validation import ValidationRunner
 
 
@@ -123,3 +125,27 @@ def test_data_quality_manager_reads_feeds_through_the_provider(
     assert results[0].failed_rows == expected_failed
     assert results[0].total_rows == len(rows)
     assert results[0].is_passed is (expected_failed == 0)
+
+
+def test_the_orchestrator_runs_a_project_behind_a_storage_provider(
+    names: Names, tmp_path: Path, spark: SparkSession
+) -> None:
+    """Orchestrator always read local files, so only the parts could use a provider."""
+
+    real_root = tmp_path / "store"
+    project = names.project(real_root / "project")
+    project.add_feed("sales/good_feed.yml", _feed(names))
+    project.write()
+    provider = RemappingProvider(f"hfqa-store://{names.tag}", real_root)
+    folder = f"hfqa-store://{names.tag}/project"
+    try:
+        result = Orchestrator(spark, folder, storage_provider=provider).run()
+    finally:
+        close_logger(project.system_name)
+    assert result.success, result
+    assert result.report_path is not None and result.report_path.startswith(folder)
+    assert provider.exists(StoragePath(result.report_path))
+    assert any(uri.endswith("good_feed.yml") for uri in provider.reads)
+    feed = _feed(names)
+    target = f"{'.'.join(feed['target']['namespace'])}.{feed['target']['name']}"
+    assert spark.table(target).count() > 0

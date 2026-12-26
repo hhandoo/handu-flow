@@ -135,7 +135,9 @@ def load_library() -> Library:
         quality_rule = load("validation.validations.enforce_data_quality_checks")
         master_rule = load("validation.validations.enforce_master_config")
         lease = load("configurator.dataclasses.load_lease")
+        orchestration = load("configurator.dataclasses.orchestration")
         outbound = load("configurator.dataclasses.outbound")
+        restore = load("configurator.dataclasses.restore")
     except (ImportError, AttributeError) as exc:
         raise EngineError(f"This handu-flow version cannot be used by the app: {exc}") from exc
 
@@ -174,7 +176,9 @@ def load_library() -> Library:
             "feed_specs.optimize_command": common.OPTIMIZE_COMMAND_KEYS,
             "feed_specs.custom_selection": common.CUSTOM_SELECTION_KEYS,
             "LOAD_LEASE": frozenset(lease.LOAD_LEASE_KEYS),
+            "ORCHESTRATION": frozenset(orchestration.ORCHESTRATION_KEYS),
             "OUTBOUND": frozenset(outbound.OUTBOUND_KEYS),
+            "RESTORE": frozenset(restore.RESTORE_KEYS),
             "STAGING_LAYER": frozenset(master_rule.STAGING_LAYER_KEYS),
         },
     )

@@ -42,6 +42,17 @@ def dispatched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(orchestrator_module, "LoadManager", RecordingLoadManager)
     monkeypatch.setattr(orchestrator_module, "DataQualityManager", RecordingDQ)
+
+    class NoRestores:
+        """No tables here, so runs are not on hold (tested in tests/qa/restore)."""
+
+        def __init__(self, context: Any) -> None:
+            pass
+
+        def hold(self) -> None:
+            return None
+
+    monkeypatch.setattr(orchestrator_module, "RestoreManager", NoRestores)
     monkeypatch.setattr(
         orchestrator_module,
         "open_run_guard",

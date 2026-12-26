@@ -17,9 +17,8 @@
   feed has PRE_LOAD checks; a missing source is left to the checks and the load,
   which raise their usual not-found errors.
 
-A Delta source whose history cannot be read raises HF-LOAD-009 SOURCE_UNREADABLE
-(the load strategies' ``_read_delta_version`` turns such a failure into "no
-version"; the snapshot does not).
+A Delta source whose history cannot be read raises HF-LOAD-009 SOURCE_UNREADABLE,
+as in a load without a snapshot.
 
 ``guard_custom_check`` and ``guard_custom_selection`` are the version sandwich for
 user SQL, which always reads the latest version of a table: the pinned tables must

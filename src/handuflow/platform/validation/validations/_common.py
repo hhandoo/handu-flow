@@ -267,7 +267,19 @@ class FeedConfigurationValidation(Validation):
                 ValidationErrors.FEED_CONFIGURATION_INVALID_ENCODING,
             )
 
-        except yaml.YAMLError:
+        except OSError as error:
+            logger.warning(
+                "The YAML file cannot be read: %s (%s)",
+                yml_file.uri,
+                error,
+            )
+
+            self._raise_validation_error(
+                ValidationErrors.FEED_CONFIGURATION_FILE_READ_FAILED,
+            )
+
+        # ValueError: an impossible date such as 2024-02-30. RecursionError: nested too deep.
+        except (yaml.YAMLError, ValueError, RecursionError):
             logger.warning(
                 "Invalid YAML file: %s",
                 yml_file.uri,
@@ -318,11 +330,16 @@ class FeedConfigurationValidation(Validation):
             )
 
             for yml_file in yml_files:
-                validate_file(
-                    provider,
-                    yml_file,
-                    logger,
-                )
+                try:
+                    validate_file(
+                        provider,
+                        yml_file,
+                        logger,
+                    )
+                except ValidationError as exc:
+                    # With hundreds of feeds, the message has to say which file it is.
+                    exc.context.setdefault("detail", f"File: {yml_file.uri}.")
+                    raise
 
             if finalize is not None:
                 finalize(logger)

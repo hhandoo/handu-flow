@@ -10,7 +10,9 @@ from ..feed_files import FeedFileContents
 from .default import DefaultConfiguration
 from .load_lease import LoadLeaseConfiguration
 from .logging import LoggingConfiguration
+from .orchestration import OrchestrationConfiguration
 from .outbound import OutboundConfiguration
+from .restore import RestoreConfiguration
 from .spark import SparkConfiguration
 
 if TYPE_CHECKING:
@@ -36,6 +38,10 @@ class ConfigurationContext:
     load_lease: LoadLeaseConfiguration = field(default_factory=LoadLeaseConfiguration)
     # [OUTBOUND] of config.ini: where the run writes its load report.
     outbound: OutboundConfiguration = field(default_factory=OutboundConfiguration)
+    # [ORCHESTRATION] of config.ini: how many feeds of a wave load at the same time.
+    orchestration: OrchestrationConfiguration = field(default_factory=OrchestrationConfiguration)
+    # [RESTORE] of config.ini: whether a successful run records a restore point.
+    restore: RestoreConfiguration = field(default_factory=RestoreConfiguration)
     # The source versions this run pinned before PRE_LOAD (C18), set by the
     # orchestrator with dataclasses.replace. None: no run snapshot, so checks and
     # loads read the latest source version, as before.

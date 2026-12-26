@@ -109,4 +109,8 @@ def fake_context(logger: logging.Logger | None = None) -> Any:
     """A stand-in ConfigurationContext; strategies are fakes, so only logging is real."""
 
     logger = logger or logging.getLogger("HFDispatch.unused")
-    return SimpleNamespace(logging=SimpleNamespace(logger=logger), spark_config=None)
+    return SimpleNamespace(
+        logging=SimpleNamespace(logger=logger),
+        spark_config=None,
+        restore=SimpleNamespace(enabled=False),
+    )

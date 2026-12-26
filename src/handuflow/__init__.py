@@ -50,6 +50,8 @@ from .platform.exceptions import (
     LoadErrors,
     ManifestErrors,
     PlanningErrors,
+    RestoreError,
+    RestoreErrors,
     StorageError,
     StorageErrors,
 )
@@ -58,6 +60,14 @@ from .platform.exceptions.errors.validation import ValidationErrors
 from .platform.logging import StorageFileHandler, StorageRotatingFileHandler
 from .platform.storage import StorageManager, StoragePath, StorageProvider
 from .platform.validation import Validation, ValidationResult, ValidationRunner
+from .restore import (
+    RestoreCheck,
+    RestoredTable,
+    RestoreEvent,
+    RestorePoint,
+    RestorePointFeed,
+    RestoreResult,
+)
 
 __all__ = [
     "__version__",
@@ -91,4 +101,12 @@ __all__ = [
     "ValidationErrors",
     "break_target_lease",
     "lease_status",
+    "RestoreError",
+    "RestoreErrors",
+    "RestoreCheck",
+    "RestoreEvent",
+    "RestorePoint",
+    "RestorePointFeed",
+    "RestoreResult",
+    "RestoredTable",
 ]

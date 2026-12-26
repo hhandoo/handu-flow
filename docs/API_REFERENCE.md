@@ -9,8 +9,17 @@ Modules not re-exported there are internal and may change in a minor release.
 ### Orchestrator
 
 ```python
-Orchestrator(spark_session: SparkSession, handu_flow_directory_path: str)
+Orchestrator(spark_session: SparkSession, handu_flow_directory_path: str, *,
+             storage_provider: StorageProvider | None = None)
 Orchestrator.run() -> RunResult
+
+# System restore (restore.md)
+Orchestrator.list_restore_points() -> list[RestorePoint]                  # newest first
+Orchestrator.validate_restore_point(restore_point_id) -> RestoreCheck     # changes nothing
+Orchestrator.restore(restore_point_id, *, initiated_by=None) -> RestoreResult
+Orchestrator.undo_restore(*, initiated_by=None) -> RestoreResult
+Orchestrator.release_restore_hold(*, released_by=None, force=False) -> bool
+Orchestrator.restore_history() -> list[RestoreEvent]                      # oldest first
 ```
 
 Runs the full lifecycle on a project directory ([ARCHITECTURE.md](ARCHITECTURE.md)).
@@ -36,11 +45,26 @@ class RunResult:
     reason: str | None = None
     error_code: str | None = None  # of a held lease (HF-LOAD-023) or the first failed rule
     report_path: str | None = None  # the run's load report (HTML); None when off or not written
+    restore_point_id: str | None = None  # None when the run recorded no restore point
 
 class RunStage(StrEnum):
-    VALIDATION, LOAD_LEASE, PRE_LOAD_CHECKS, POST_LOAD_CHECKS, COMPLETED
+    VALIDATION, LOAD_LEASE, RESTORE_HOLD, PRE_LOAD_CHECKS, POST_LOAD_CHECKS, COMPLETED
     # LOAD_LEASE: another run holds a target's lease (HF-LOAD-023); nothing was loaded
+    # RESTORE_HOLD: runs are on hold after a restore (HF-RESTORE-001); nothing was loaded
 ```
+
+### RestorePoint, RestoreCheck, RestoreResult, RestoreEvent
+
+Frozen dataclasses; [restore.md](restore.md) explains the values.
+
+| Class | Fields |
+|---|---|
+| `RestorePoint` | `restore_point_id`, `created_at`, `run_id`, `failed_checks`, `feeds` |
+| `RestorePointFeed` | `feed_id`, `load_type`, `target`, `state`, `version` |
+| `RestoreCheck` | `restore_point_id`, `restorable`, `problems`, `already_restored`, `warnings` |
+| `RestoreResult` | `execution_id`, `restore_point_id`, `status` (`COMPLETED`, `NO_OP`, `UNDONE`), `runs_held`, `tables`, `feeds_not_covered`, `warnings` |
+| `RestoredTable` | `feed_id`, `target`, `status` (`RESTORED`, `UNCHANGED`, `SKIPPED`, `PENDING`, `FAILED`), `state`, `previous`, `error` |
+| `RestoreEvent` | `sequence`, `event_time`, `event`, `execution_id`, `restore_point_id`, `runs_held`, `held_before`, `initiated_by`, `message`, `tables`, `unfinished` |
 
 ### SystemConfigurator, ConfigurationContext
 
@@ -128,9 +152,10 @@ class HanduflowError(Exception):
 | Class | Raised for |
 |---|---|
 | `ConfigurationError` | `config.ini` and directory problems (`ConfigurationErrors`) |
-| `StorageError` | file access problems (`StorageErrors`) |
+| `StorageError` | the private temporary directory cannot be used (`HF-STORAGE-011`, `StorageErrors.UNSAFE_TEMP_DIRECTORY`); the local provider raises plain `OSError` for file access problems |
 | `DataQualityError` | check configuration problems (`DataQualityErrors`) |
 | `DataFlowError` | manifests, planning, dispatch and load failures (`ManifestErrors`, `PlanningErrors`, `DispatchErrors`, `LoadErrors`) |
+| `RestoreError` | a `DataFlowError`: restore points, restores and the hold on runs (`RestoreErrors`) |
 | `ValidationError` | validation with `raise_on_failure=True` (`ValidationErrors`) |
 
 All codes: [ERROR_CODES.md](ERROR_CODES.md).

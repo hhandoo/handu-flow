@@ -44,6 +44,10 @@ METADATA_PREFIX = "__x_"
 SCD2_COLUMNS = ("__x_valid_from", "__x_valid_to", "__x_is_current", "__x_is_deleted")
 
 
+# In the staging schema after a complete run, beside the staging tables (docs/restore.md).
+RESTORE_POINTS = "t_system_restore"
+
+
 def unique_tag() -> str:
     return uuid.uuid4().hex[:10]
 

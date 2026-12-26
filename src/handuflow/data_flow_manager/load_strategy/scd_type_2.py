@@ -57,23 +57,30 @@ class SCDType2Strategy(IncrementalLoadStrategy):
         valid_to. A driver clock behind the one that wrote the target (another host,
         an NTP step) would close versions before they started; the load is refused
         before the target is written instead.
+
+        Only the rows that break the rule are looked for, normally none: Delta then skips
+        every file whose statistics show older times only, so the check does not read the
+        whole history of the target.
         """
 
         target = self.load_manifest.target_address.table_identifier
-        # Compared in Spark, as epoch microseconds of the timestamps the MERGE writes.
-        load_time = F.unix_micros(F.lit(context.load_time).cast("timestamp"))
+        load_time = F.lit(context.load_time).cast("timestamp")  # as the MERGE writes it
+        not_before = self.spark_session.table(target).where(
+            (col(VALID_FROM_COLUMN) >= load_time) | (col(VALID_TO_COLUMN) >= load_time)
+        )
+        if not not_before.limit(1).select(VALID_FROM_COLUMN).collect():
+            return
         row = (
-            self.spark_session.table(target)
-            .agg(
+            not_before.agg(
                 F.greatest(
                     F.max(F.unix_micros(col(VALID_FROM_COLUMN))),
                     F.max(F.unix_micros(col(VALID_TO_COLUMN))),
                 ).alias("newest"),
             )
-            .select("newest", load_time.alias("load_time"))
+            .select("newest", F.unix_micros(load_time).alias("load_time"))
             .first()
         )
-        if row is None or row["newest"] is None or row["load_time"] > row["newest"]:
+        if row is None or row["newest"] is None:
             return
         raise DataFlowError(
             LoadErrors.LOAD_TIME_NOT_AFTER_TARGET,

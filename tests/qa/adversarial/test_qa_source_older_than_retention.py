@@ -24,6 +24,8 @@ from hf_qa_tracker_helpers import (
     text,
 )
 
+from handuflow.data_flow_manager.driver_commit import DriverCommitUnavailable
+from handuflow.data_flow_manager.load_strategy import incremental
 from handuflow.platform.exceptions import DataFlowError
 
 DAYS = 8  # one more than Delta's default delta.deletedFileRetentionDuration
@@ -131,3 +133,70 @@ def test_append_that_needs_the_files_of_an_old_last_loaded_version(world: World)
     assert world.load("APPEND_LOAD", run_id="run-3").success
     names = world.spark.table(world.tgt()).selectExpr("hex(CAST(name AS BINARY)) AS h").collect()
     assert sorted(r["h"] for r in names) == [FE, FF]
+
+
+@pytest.mark.parametrize("load_type", ALL)
+def test_a_source_that_changes_rarely(world: World, load_type: str) -> None:
+    """Only the last loaded version is old; every change since is of today. Nothing is refused:
+    no load needs the version at L for that."""
+
+    world.create_source(SCHEMA)
+    run = Tracker(world, load_type)
+    at_l = run.commit(f"INSERT INTO {world.src()} VALUES {row(1)}, {row(2)}")
+    run.load()
+    run.commit(f"INSERT INTO {world.src()} VALUES {row(10)}", "id = 10")
+    age(world, at_l)
+    assert beyond_retention(world, at_l), "Delta reads the version at L: no premise"
+    run.load()
+
+
+@pytest.mark.parametrize("load_type", ["INCREMENTAL_CDC", "SCD_TYPE_2"])
+def test_a_source_that_is_overwritten_rarely(world: World, load_type: str) -> None:
+    """An overwrite may change a type, so the schema at L is needed: the log still has it."""
+
+    world.create_source(SCHEMA)
+    src = world.src()
+    run = Tracker(world, load_type)
+    at_l = run.commit(f"INSERT INTO {src} VALUES {row(1)}, {row(2)}")
+    run.load()
+    run.commit(f"INSERT OVERWRITE {src} VALUES {row(1, n=5)}, {row(10)}", "true")
+    age(world, at_l)
+    assert beyond_retention(world, at_l), "Delta reads the version at L: no premise"
+    run.load()
+
+
+@pytest.mark.parametrize("load_type", ["INCREMENTAL_CDC", "SCD_TYPE_2"])
+def test_lost_padding_is_found_past_the_retention(world: World, load_type: str) -> None:
+    """The check on CHAR(n) columns must still refuse, not pass, when the schema is that old."""
+
+    src = world.create_source("id INT, x CHAR(3)")
+    world.sql(f"INSERT INTO {src} VALUES (1, 'a')")
+    at_l = latest_version(world.spark, src)
+    assert world.load(load_type).success
+    before = world.spark.table(world.tgt()).collect()
+    world.sql(f"ALTER TABLE {src} ALTER COLUMN x TYPE STRING")
+    age(world, at_l)
+    assert beyond_retention(world, at_l), "Delta reads the version at L: no premise"
+    with pytest.raises(DataFlowError) as caught:
+        world.load(load_type)
+    assert caught.value.code == "HF-LOAD-019"
+    assert world.spark.table(world.tgt()).collect() == before
+
+
+def test_without_deltas_own_classes_the_old_schema_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never "run the load again" (HF-LOAD-009), which would not help."""
+
+    def unavailable(*_args: object) -> None:
+        raise DriverCommitUnavailable("another Delta")
+
+    monkeypatch.setattr(incremental, "schema_in_log", unavailable)
+    world.create_source(SCHEMA)
+    src = world.src()
+    run = Tracker(world, "INCREMENTAL_CDC")
+    at_l = run.commit(f"INSERT INTO {src} VALUES {row(1)}, {row(2)}")
+    run.load()
+    run.commit(f"INSERT OVERWRITE {src} VALUES {row(1, n=5)}, {row(3)}", "true")
+    age(world, at_l)
+    refused_then_recovers(run)

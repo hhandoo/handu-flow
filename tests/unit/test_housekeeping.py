@@ -60,3 +60,24 @@ def test_only_proven_housekeeping_counts(
     operation, metadata, parameters, metrics, expected
 ) -> None:
     assert is_housekeeping(operation, metadata, parameters, metrics) is expected
+
+
+@pytest.mark.parametrize(
+    ("metadata", "mode", "metrics", "expected"),
+    [
+        ('handuflow:lease:{"op":"renew"}', "Append", {}, True),
+        ('handuflow:lease:{"op":"renew"}', "Append", {"numOutputRows": "3"}, False),
+        ('handuflow:lease:{"op":"renew"}', "Overwrite", {}, False),
+        ('handuflow:lease:{"op":"acquire"}', "Append", {}, False),
+        ("handuflow:lease:[1]", "Append", {}, False),
+        ("handuflow:lease:{", "Append", {}, False),
+        ("handuflow:run:1", "Append", {}, False),
+        (None, "Append", {}, False),
+    ],
+)
+def test_a_commit_without_metrics_is_only_known_from_a_renewal(
+    metadata: str | None, mode: str, metrics: dict[str, str], expected: bool
+) -> None:
+    """A renewal made on the driver writes no file, so Delta records no metrics for it."""
+
+    assert is_housekeeping("WRITE", metadata, {"mode": mode}, metrics) is expected

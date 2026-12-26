@@ -44,13 +44,11 @@ from handuflow.data_flow_manager.load_strategy.incremental import IncrementalLoa
 
 WAIT_SECONDS = 180.0
 
-EVIDENCE_DIR = (
-    Path(__file__).resolve().parents[3] / "artifacts" / "enterprise-qa" / "evidence" / "concurrency"
-)
+EVIDENCE_DIR = Path(__file__).resolve().parents[2] / "reports" / "evidence" / "concurrency"
 
 
 def record_evidence(name: str, payload: dict[str, Any]) -> None:
-    """Append one JSON line to artifacts/enterprise-qa/evidence/concurrency/<name>.jsonl."""
+    """Append one JSON line to tests/reports/evidence/concurrency/<name>.jsonl."""
 
     EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
     payload = {"recorded_at": time.strftime("%Y-%m-%dT%H:%M:%S"), **payload}

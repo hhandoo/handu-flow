@@ -20,10 +20,8 @@ loads them through a staging layer with one of four load types: `FULL_LOAD`,
 | [Configuration](CONFIGURATION.md) | Every `config.ini` and feed YAML key |
 | [Load types](load-types.md) | The contract of each load type |
 | [Load report](RUN_REPORT.md) | The interactive page each run writes |
+| [System restore](restore.md) | Put all targets back to the state after an earlier run |
 | [Architecture](ARCHITECTURE.md) | Run lifecycle and package layout |
 | [API reference](API_REFERENCE.md) | Public classes and functions |
 | [Error codes](ERROR_CODES.md) | Every `HF-*` code |
 | [Development](DEVELOPMENT.md), [Testing](TESTING.md), [Release process](RELEASE_PROCESS.md) | For contributors and maintainers |
-
-System restore points are a design only ([restore.md](restore.md)); they are not
-implemented yet.

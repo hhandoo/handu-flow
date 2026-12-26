@@ -16,7 +16,7 @@ import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -46,7 +46,6 @@ from ...platform.storage.providers.local import LocalStorageProvider
 from ..dataclass.enforce_schema import EnforceSchema
 from ..dataclass.load_manifest import LoadManifest
 from ..dataclass.load_result import LoadResult
-from ..dataclass.transfer_config import TransferConfig
 from ..housekeeping import quiet_seconds
 from ..lease import (
     FILE_SKIP_SETTINGS,
@@ -71,6 +70,11 @@ _URI_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+:")
 
 # Spark error conditions that mean a table, or its namespace, does not exist.
 _NOT_FOUND_CONDITIONS = ("TABLE_OR_VIEW_NOT_FOUND", "SCHEMA_NOT_FOUND")
+_NO_SUCH_CATALOG_CONDITIONS = ("CATALOG_NOT_FOUND", "REQUIRES_SINGLE_PART_NAMESPACE")
+# What DeltaTable.forName says about a missing table, a view and a table in another format.
+_NOT_DELTA_CONDITION = "DELTA_MISSING_DELTA_TABLE"
+# Commits read by the first look for one of the newest commits (then x4).
+_FIRST_HISTORY_DEPTH = 16
 
 # Target table properties.
 LOAD_TYPE_PROPERTY = "handuflow.loadType"
@@ -93,6 +97,8 @@ _DELTA_PROPERTY_DEFAULTS_PREFIX = "spark.databricks.delta.properties.defaults."
 # The change a staged row of an incremental load carries.
 CHANGE_COLUMN = "__x_change"
 UPSERT = "upsert"
+# CHANGE_COLUMN of a staged row that removes its key (else UPSERT).
+DELETE_CHANGE = "delete"
 
 # Metadata columns carried by staging rows and kept in the target.
 RUN_ID_COLUMN = "__x_run_id"
@@ -322,10 +328,11 @@ def creation_properties(spark: SparkSession, schema: StructType) -> dict[str, st
 def partition_column(name: str) -> Column:
     """A partition column for DataFrameWriterV2.partitionedBy, which parses its name twice.
 
+    Between the two, Spark quotes a name again only when it has a dot.
     ``DataFrameWriter.partitionBy`` parses a name once: it takes ``quote(name)``.
     """
 
-    return col(quote(name))
+    return col(name) if "." in name else col(quote(name))
 
 
 def sorted_map(value: Column) -> Column:
@@ -514,12 +521,18 @@ class LoadStrategy(ABC):
         text = _error_chain_text(error)
         if _ENFORCE_SCHEMA_VALUE_MARKER not in text:
             return None
-        columns = sorted(set(_ENFORCE_SCHEMA_VALUE_PATTERN.findall(text)))
+        columns = sorted(
+            {name.replace("``", "`") for name in _ENFORCE_SCHEMA_VALUE_PATTERN.findall(text)}
+        )
         return DataFlowError(
             LoadErrors.ENFORCE_SCHEMA_MISMATCH,
             cause=error,
             feed=self.feed_id,
-            reason="a source value cannot be cast to its enforce_schema type",
+            reason=(
+                "the source holds NULL in a field enforce_schema declares with nullable: false"
+                if _ENFORCE_SCHEMA_NULL_PATTERN.search(text)
+                else "a source value cannot be cast to its enforce_schema type"
+            ),
             columns=columns,
         )
 
@@ -561,6 +574,8 @@ class LoadStrategy(ABC):
     def _set_table_properties(self, table: Address, properties: dict[str, str]) -> bool:
         """Set several properties on a Delta table in one commit, if the table exists."""
 
+        if table.format.lower() != "delta":
+            return False
         if self._read_delta_version(table) == -1:
             return False
         if table.table_identifier == self.load_manifest.target_address.table_identifier:
@@ -574,27 +589,6 @@ class LoadStrategy(ABC):
             f"ALTER TABLE {table.table_identifier} SET TBLPROPERTIES ({assignments})"
         )
         return True
-
-    def _get_table_property(
-        self,
-        table: Address,
-        key: str,
-    ) -> str | None:
-        """Get a property from a Delta table if it exists."""
-
-        if self._read_delta_version(table) == -1:
-            return None
-
-        properties_df = self.spark_session.sql(  # pyright: ignore[reportUnknownMemberType]
-            f"SHOW TBLPROPERTIES {table.table_identifier} ('{_sql_string(key)}')"
-        )
-
-        row = properties_df.first()
-
-        if row is None:
-            return None
-
-        return str(row["value"])
 
     def _describe_table(self, table: Address) -> TableState | None:
         """Return the table's format, Delta id, partitioning and properties, or None if missing."""
@@ -856,12 +850,47 @@ class LoadStrategy(ABC):
         except AnalysisException:
             cast_value = source.cast(data_type)
         message = (
-            f"{_ENFORCE_SCHEMA_VALUE_MARKER} column {name!r}: a value cannot be cast to "
+            f"{_ENFORCE_SCHEMA_VALUE_MARKER} column {quote(name)}: a value cannot be cast to "
             f"{data_type.simpleString()}"
         )
         return F.when(
             source.isNotNull() & cast_value.isNull(), F.raise_error(F.lit(message))
         ).otherwise(cast_value)
+
+    def _refuse_enforced_nulls(self, frame: DataFrame) -> DataFrame:
+        """``frame`` (rows about to be staged) with ``nullable: false`` of enforce_schema enforced.
+
+        The Spark job that writes a NULL to such a field fails, and execute() reports
+        ENFORCE_SCHEMA_MISMATCH; the target is not written yet. A row that only says which
+        key was deleted in the source is not loaded, so its values are not checked.
+        """
+
+        schema = self.load_manifest.feed_specs.enforce_schema
+        fields = schema.fields if schema is not None else []
+        required = {item.name.lower() for item in fields if not item.nullable}
+        if not required:
+            return frame
+        loaded = (
+            ~F.col(CHANGE_COLUMN).eqNullSafe(F.lit(DELETE_CHANGE))
+            if CHANGE_COLUMN in frame.columns
+            else F.lit(True)
+        )
+        columns: list[Column] = []
+        for field_ in frame.schema.fields:
+            name = field_.name
+            value = col(name)
+            if name.lower() in required:
+                message = (
+                    f"{_ENFORCE_SCHEMA_VALUE_MARKER} column {quote(name)}: NULL is not allowed"
+                )
+                refused = F.raise_error(F.lit(message)).cast(field_.dataType)
+                value = (
+                    F.when(value.isNull() & loaded, refused)
+                    .otherwise(value)
+                    .alias(name, metadata=field_.metadata or {})
+                )
+            columns.append(value)
+        return frame.select(*columns)
 
     def _check_reserved_columns(self, columns: list[str]) -> None:
         """Raise RESERVED_COLUMN when a source column uses a reserved name."""
@@ -876,41 +905,6 @@ class LoadStrategy(ABC):
             )
 
     # ------------------------------------------------- legacy change check
-
-    def _detect_source_target_change(
-        self,
-        source_address: Address,
-        target_address: Address,
-        source_version: int,
-    ) -> bool:
-        """Detect if the source data has changed since the last load.
-
-        A source without a version (not Delta, or unreadable history) cannot be
-        compared, so it is always treated as changed.
-        """
-        if source_version == -1:
-            return True
-
-        target_version = self._get_table_property(target_address, SOURCE_VERSION_PROPERTY)
-
-        if target_version is not None:
-            return str(source_version) != target_version
-        else:
-            return True
-
-    def _generate_transfer_config(
-        self, source_address: Address, target_address: Address
-    ) -> TransferConfig:
-        """Pin the source version and describe what a load would transfer."""
-        source_version = self._read_delta_version(source_address)
-        return TransferConfig(
-            source_data_frame=self._generate_source_data_frame(source_version),
-            staging_layer_identifier=self.staging_identifier,
-            is_source_changed=self._detect_source_target_change(
-                source_address, target_address, source_version
-            ),
-            source_version=source_version,
-        )
 
     # ------------------------------------------------------------- staging
 
@@ -965,7 +959,7 @@ class LoadStrategy(ABC):
             f"DROP TABLE IF EXISTS {staging}"
         )
         tag = f"handuflow:staging:{self.configuration_context.run_id}:{uuid.uuid4()}"
-        frame = _without_column_defaults(frame)
+        frame = _without_column_defaults(self._refuse_enforced_nulls(frame))
         writer = frame.write.format("delta").mode("overwrite").option("userMetadata", tag)
         writer = writer.options(**creation_properties(self.spark_session, frame.schema))
         try:
@@ -1291,32 +1285,70 @@ class LoadStrategy(ABC):
                 minimum=MIN_VACUUM_RETENTION_HOURS,
             )
 
-    def _address_to_dataframe(self, table_address: Address) -> DataFrame:
-        """Read source data from a catalog table."""
-        table_identifier = table_address.table_identifier
-        return self.spark_session.read.format(table_address.format).table(table_identifier)
-
     def _read_delta_version(self, table: Address) -> int:
-        """Read the latest Delta table version, or -1 when it has none."""
+        """Read the latest Delta table version, or -1 when there is no such Delta table.
+
+        -1 is an answer (no table, a view, a table in another format) and decides what a
+        load does. A history that could not be read (a store that did not answer, no
+        permission) is not that answer: SOURCE_UNREADABLE for the source, the error itself
+        for the target.
+        """
 
         if table.format.lower() != "delta":
             return -1
-
         try:
-            delta_table = DeltaTable.forName(
-                self.spark_session,
-                table.table_identifier,
+            row = (
+                DeltaTable.forName(self.spark_session, table.table_identifier)
+                .history(1)
+                .select("version")
+                .first()
             )
-
-            latest_version = delta_table.history(1).select("version").first()
-
-            if latest_version is None:
+        except Exception as error:
+            if self._has_no_delta_table(table, error):
                 return -1
+            if table.table_identifier != self.load_manifest.source_address.table_identifier:
+                raise
+            raise DataFlowError(
+                LoadErrors.SOURCE_UNREADABLE,
+                feed=self.feed_id,
+                source=table.table_identifier,
+                cause=error,
+            ) from error
+        return -1 if row is None else int(row["version"])
 
-            return int(latest_version["version"])
+    def _has_no_delta_table(self, table: Address, error: Exception) -> bool:
+        """Whether ``error`` says that the name is no Delta table."""
 
-        except Exception:
-            return -1
+        condition = (error.getCondition() or "") if isinstance(error, AnalysisException) else ""
+        if condition.startswith((*_NOT_FOUND_CONDITIONS, _NOT_DELTA_CONDITION)):
+            return True
+        # A name in a catalog that does not exist fails without a condition.
+        try:
+            return not self.spark_session.catalog.tableExists(table.table_identifier)
+        except Exception as exists_error:  # noqa: BLE001 - only decides what is reported
+            if not isinstance(exists_error, AnalysisException):
+                return False
+            return (exists_error.getCondition() or "").startswith(_NO_SUCH_CATALOG_CONDITIONS)
+
+    def _loaded_target_version(self) -> int | None:
+        """The target's version for the report of a load that has succeeded already.
+
+        None (logged) when it cannot be read: that does not undo the load.
+        """
+
+        # Every load writes a Delta table, whatever target.format says.
+        target = replace(self.load_manifest.target_address, format="delta")
+        try:
+            return self._read_delta_version(target)
+        except Exception as error:  # noqa: BLE001 - logged; the load is complete
+            self.configuration_context.logging.logger.warning(
+                "Feed %s: loaded, but the version of %s could not be read (%s: %s).",
+                self.feed_id,
+                target.table_identifier,
+                type(error).__name__,
+                error,
+            )
+            return None
 
     def _quiet_seconds(self, table: Address, after: int, upto: int) -> float | None:
         """See ``housekeeping.quiet_seconds``; None (changed) when the history cannot be read."""
@@ -1336,18 +1368,22 @@ class LoadStrategy(ABC):
             return None
 
     def _commit_metrics(self, table: Address, version: int) -> dict[str, str] | None:
-        """The operation metrics of the commit with this version, or None if there is none."""
+        """The operation metrics of the commit with this version, or None if there is none.
 
-        row = (
-            DeltaTable.forName(self.spark_session, table.table_identifier)
-            .history()
-            .where(F.col("version") == version)
-            .select("operationMetrics")
-            .first()
-        )
-        if row is None:
-            return None
-        return dict(cast(dict[str, str] | None, row["operationMetrics"]) or {})
+        The commit is one of the newest, so the history is read from its new end, deeper
+        only while the commit is not among those read.
+        """
+
+        delta_table = DeltaTable.forName(self.spark_session, table.table_identifier)
+        depth = _FIRST_HISTORY_DEPTH
+        while True:
+            rows = delta_table.history(depth).select("version", "operationMetrics").collect()
+            for row in rows:
+                if int(row["version"]) == version:
+                    return dict(cast(dict[str, str] | None, row["operationMetrics"]) or {})
+            if len(rows) < depth or min(int(row["version"]) for row in rows) <= version:
+                return None
+            depth *= 4
 
     def _tagged_commit(
         self, table: Address, after: int, user_metadata: str
@@ -1355,43 +1391,15 @@ class LoadStrategy(ABC):
         """The commit after version ``after`` whose userMetadata is ``user_metadata``.
 
         Returns its version and operation metrics, or None when no such commit exists
-        (Delta skipped the write). Only the commits after ``after`` are read.
+        (Delta skipped the write).
         """
 
-        latest = self._read_delta_version(table)
-        if latest <= after:
-            return None
-        row = (
-            DeltaTable.forName(self.spark_session, table.table_identifier)
-            .history(latest - after)
-            .where((F.col("version") > after) & (F.col("userMetadata") == user_metadata))
-            .select("version", "operationMetrics")
-            .first()
+        version = find_tagged_commit(
+            self.spark_session, table.table_identifier, after, user_metadata
         )
-        if row is None:
+        if version is None:
             return None
-        metrics = cast(dict[str, str] | None, row["operationMetrics"]) or {}
-        return int(row["version"]), dict(metrics)
-
-    def _last_commit(self, table: Address) -> tuple[int, dict[str, str]]:
-        """Return the latest commit's version and operation metrics.
-
-        The latest commit is not necessarily the one a load made (Delta skips empty
-        commits, and auto compaction or another writer can commit after it), so load
-        results are taken from ``_commit_metrics`` / ``_tagged_commit`` or from the
-        metrics a MERGE returns instead.
-        """
-
-        row = (
-            DeltaTable.forName(self.spark_session, table.table_identifier)
-            .history(1)
-            .select("version", "operationMetrics")
-            .first()
-        )
-        if row is None:
-            return -1, {}
-        metrics = cast(dict[str, str] | None, row["operationMetrics"]) or {}
-        return int(row["version"]), dict(metrics)
+        return version, self._commit_metrics(table, version) or {}
 
     def _optimize_table(self, table: Address) -> None:
         """Optimize the target Delta table."""
@@ -1644,7 +1652,12 @@ def _sql_literal(value: str) -> str:
 # The message of the Spark error an enforce_schema value check raises; execute()
 # turns any failure carrying it into ENFORCE_SCHEMA_MISMATCH.
 _ENFORCE_SCHEMA_VALUE_MARKER = "HF_ENFORCE_SCHEMA_VALUE"
-_ENFORCE_SCHEMA_VALUE_PATTERN = re.compile(_ENFORCE_SCHEMA_VALUE_MARKER + r" column '([^']*)'")
+_ENFORCE_SCHEMA_NULL_PATTERN = re.compile(
+    _ENFORCE_SCHEMA_VALUE_MARKER + r" column .+: NULL is not allowed"
+)
+_ENFORCE_SCHEMA_VALUE_PATTERN = re.compile(
+    _ENFORCE_SCHEMA_VALUE_MARKER + r" column `((?:[^`]|``)*)`:"
+)
 
 
 def _reporting_enforce_schema(execute: Callable[[Any], LoadResult]) -> Callable[[Any], LoadResult]:

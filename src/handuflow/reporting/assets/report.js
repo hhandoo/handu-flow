@@ -93,7 +93,8 @@ function headline() {
 }
 document.getElementById("headline").append(
   h("h1", null, headline()),
-  h("p", null, `${run.system_name}, ${run.environment}. Started ${moment(run.started_at)}, run ${run.id}`));
+  h("p", null, `${run.system_name}, ${run.environment}. Started ${moment(run.started_at)}, run ${run.id}`),
+  run.restore_point_id ? h("p", null, `Restore point ${run.restore_point_id}`) : "");
 const checksRun = totals.checks_passed + totals.checks_failed + totals.checks_error;
 document.getElementById("figures").append(...[
   ["Feeds", count(totals.feeds)], ["Rows written", short(totals.rows_written)], ["Rows deleted", short(totals.rows_deleted)],
@@ -446,7 +447,7 @@ function buildDiagram() {
   let screen = null;
   addEventListener("beforeprint", () => {
     screen = { ...view };
-    const cw = 1000, ch = 430; // what the header and a problem leave of an A4 page
+    const cw = 1000, ch = 405; // what the header and a problem leave of an A4 page
     view.k = Math.min(1, cw / plan.width, ch / plan.height); view.x = 0; view.y = 0;
     world.classList.remove("glide");
     world.style.transform = `scale(${view.k})`;

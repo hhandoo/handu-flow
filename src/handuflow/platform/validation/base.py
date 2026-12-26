@@ -53,13 +53,6 @@ class Validation(ABC):
         return provider.exists(path) and provider.is_directory(path)
 
     @staticmethod
-    def _file_exists(
-        provider: StorageProvider,
-        path: StoragePath,
-    ) -> bool:
-        return provider.exists(path) and not provider.is_directory(path)
-
-    @staticmethod
     def _path_name(
         path: StoragePath,
     ) -> str:

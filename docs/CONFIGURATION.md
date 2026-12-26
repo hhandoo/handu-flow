@@ -36,13 +36,13 @@ code of the first rule that failed, and the log has all of them.
 
 Validation runs on the context that `SystemConfigurator.configure()` builds, so a
 `config.ini` the configurator itself cannot use stops the run earlier:
-`Orchestrator.run()` raises `ConfigurationError` (`HF-CONFIGURATION-002`, `-003`, `-005`, `-006` or
-`-007`, [API_REFERENCE.md](API_REFERENCE.md)) and returns no `RunResult`. That is the case for a
+`Orchestrator.run()` raises `ConfigurationError` (`HF-CONFIGURATION-002`, `-003`, `-005`, `-006`,
+`-007` or `-008`, [API_REFERENCE.md](API_REFERENCE.md)) and returns no `RunResult`. That is the case for a
 missing or unreadable file, invalid INI syntax (no section header, a section or key
 written twice), a missing section or key that the configurator reads (every key marked
 required below), a non-integer `default_log_level`, `max_bytes`, `backup_count` or
 `log_retention_days`, a blank `namespace_comma_separated` part, an unsafe log
-location and an invalid `[LOAD_LEASE]` or `[OUTBOUND]` section. Values the configurator accepts but the rules below do not (for example a
+location and an invalid `[LOAD_LEASE]`, `[ORCHESTRATION]`, `[OUTBOUND]` or `[RESTORE]` section. Values the configurator accepts but the rules below do not (for example a
 blank `system_name`, `environment` or `STAGING_LAYER.format`) stop the run with stage
 `VALIDATION`. `config.ini` is read as UTF-8; a leading byte order mark is ignored by the
 configurator and by validation alike.
@@ -59,7 +59,7 @@ file and the closest known key. The keys of `optimize_command.where` (column nam
 of an `enforce_schema` field's `metadata` are data and are not checked; the parameters
 of a check are checked by `HF-VALIDATION-084`.
 
-In `config.ini` only `[LOAD_LEASE]` and `[OUTBOUND]` refuse unknown keys. **A misspelled key in
+In `config.ini` only `[LOAD_LEASE]`, `[ORCHESTRATION]`, `[OUTBOUND]` and `[RESTORE]` refuse unknown keys. **A misspelled key in
 another section, or a misspelled section name, is ignored** and the default applies: with
 `log_retention_day = 0`, old logs are still deleted after 10 days.
 
@@ -152,7 +152,7 @@ acquire_margin_seconds = 60
 | Key | Default | Allowed | Meaning |
 |---|---|---|---|
 | `enabled` | `true` | `true`/`false` (also `yes`/`no`, `on`/`off`, `1`/`0`) | `false` turns the lease off: no lease is taken, no lease commit is written and nothing fences overlapping runs. Everything else is unchanged; in particular every source is still pinned to one version for the whole run. Use it only when every run of the project is scheduled so that runs never overlap. |
-| `duration_seconds` | `900` | `60`..`86400` | How long a lease lasts without renewal. The holder renews it every `duration_seconds / 3`. Must exceed the longest single commit on a target. |
+| `duration_seconds` | `900` | `60`..`86400` | How long a lease lasts without renewal. The holder renews it every `duration_seconds / 3`. A renewal needs no Spark task, so a long stage does not hold it up; when heartbeats failed all the same, the load renews the lease itself before it commits. Must exceed the longest single commit on a target. |
 | `wait_seconds` | `0` | `0`..`86400` | How long a run waits in total for leases another run holds. `0` refuses at once with `HF-LOAD-023`. A feed's `feed_meta.lease_wait_seconds` overrides it: the run waits for the largest value among its feeds. |
 | `poll_seconds` | `15` | `1`..`duration_seconds - 1` | Pause between two looks at a held lease while waiting (each pause varies by up to 20%). |
 | `skew_allowance_seconds` | `300` | `0`..`86400` | Added to a holder's lease duration before another run treats its lease as expired. |
@@ -169,12 +169,26 @@ number, a number outside its range, `poll_seconds` not below `duration_seconds`,
 settings are in `ConfigurationContext.load_lease`.
 
 The lease lives in the target's own Delta history: acquire, renew, release and break are
-commits that change no row and write no change-feed row (they show in `DESCRIBE HISTORY`
-as `UPDATE` commits). On a target with `delta.appendOnly = true`, where Delta refuses
-`UPDATE`, they are appends of zero rows instead (`WRITE` in the history); on an
-unpartitioned append-only target Delta writes one empty data file for each of them,
-which `OPTIMIZE` compacts away. A target that sets
+commits that change no row and write no change-feed row. All have a `userMetadata` that
+starts with `handuflow:lease:`. In `DESCRIBE HISTORY`, acquire, release and break show as
+`UPDATE`; a renewal shows as `WRITE` and adds no file. On a target with
+`delta.appendOnly = true`, where Delta refuses `UPDATE`, all of them are `WRITE`; on an
+unpartitioned one, Delta writes one empty data file for each acquire, release and break,
+which `OPTIMIZE` compacts away. Where the driver cannot make a renewal, SQL makes it, and
+it looks like an acquire. A target that sets
 `delta.setTransactionRetentionDuration` is refused with `HF-LOAD-025`.
+
+### [ORCHESTRATION]
+
+Optional. How many feeds load at the same time.
+
+| Key | Default | Allowed | Meaning |
+|---|---|---|---|
+| `max_parallel_feeds` | `32` | `1`..`256` | Largest number of feeds of one wave that load at once. The others of the wave wait for a free place; `1` loads one feed after the other. Every load plans its queries on the driver, so lower it when the driver runs short of memory. |
+
+An unknown key or an invalid value is rejected by `SystemConfigurator.configure()` with
+`ConfigurationError` `HF-CONFIGURATION-008`. The settings are in
+`ConfigurationContext.orchestration`.
 
 ### [OUTBOUND]
 
@@ -190,6 +204,17 @@ Without `directory_name`, a project whose logs are already in `outbound` uses
 `outbound_reports`. An unknown key or an invalid value is rejected by
 `SystemConfigurator.configure()` with `ConfigurationError` `HF-CONFIGURATION-007`. The settings
 are in `ConfigurationContext.outbound`. Reports are never deleted by handu-flow.
+
+### [RESTORE]
+
+Optional. See [System restore points](restore.md).
+
+| Key | Default | Allowed | Meaning |
+|---|---|---|---|
+| `enabled` | `true` | `true`/`false` (also `yes`/`no`, `on`/`off`, `1`/`0`) | `false` records no restore points. Existing ones can still be restored, and a restore still holds the runs. |
+
+An unknown key or an invalid value is rejected with `ConfigurationError`
+`HF-CONFIGURATION-009`. The setting is in `ConfigurationContext.restore`.
 
 ## Feed YAML
 
@@ -293,7 +318,7 @@ follow that catalog's own rules and are not checked here.
 | `partition_columns` | Optional list; the target is partitioned by these columns. Write a name as it is in the table; one pair of backticks around it is ignored. A row with an empty value (or the text `__HIVE_DEFAULT_PARTITION__`) in a partition column is refused (`HF-LOAD-030`), since Delta would store it as `NULL`. Changing the list on an existing target rewrites the whole table (docs/load-types.md, step 8). |
 | `optimize_command` | Optional: `enabled` (bool), `where` (map of column → value), `zorder_by` (list). Runs `OPTIMIZE` after the load. Each `where` value is one text, number, boolean or date of at most 1024 characters (a list, mapping or null is rejected, `HF-VALIDATION-045`). Columns are quoted as identifiers and values as string literals, so a quote, backslash or comment in them is compared literally; a column the target does not have fails the load with `OPTIMIZE_FAILED`. |
 | `custom_selection` | Optional: `enabled` (bool) and `sql_file`. The SQL file's query replaces reading the source table. The file must hold exactly one read-only query (`SELECT`, `WITH`, `VALUES`, `TABLE` or `FROM ... SELECT`; a trailing `;` is allowed). A statement (`INSERT`, `DELETE`, `DROP`, `CREATE`, `SET`, ...) is refused before it runs with `CUSTOM_SELECTION_NOT_A_QUERY`; text that does not parse as one query (for example a second statement after a `;`) fails with `CUSTOM_SELECTION_QUERY_FAILED`, and nothing runs either. Every Delta table the query names is read at one version, the source at the pinned one, and a change of any table it reads loads the target again (docs/load-types.md, "FULL_LOAD", with the limits). A relative path is relative to the project directory. `FULL_LOAD` only. |
-| `enforce_schema` | Optional Spark struct: `type: struct` and `fields` with `name`, `type`, `nullable`, `metadata`. Types: `string`, `binary`, `boolean`, `byte`, `short`, `integer`, `long`, `float`, `double`, `date`, `timestamp`, `timestamp_ntz`, `interval` and `decimal(p,s)` with `1 <= p <= 38` and `0 <= s <= p` (otherwise `HF-VALIDATION-055`). Field names must be unique, compared case-insensitively as Spark resolves columns (`HF-VALIDATION-114`). |
+| `enforce_schema` | Optional Spark struct: `type: struct` and `fields` with `name`, `type`, `nullable`, `metadata`. Types: `string`, `binary`, `boolean`, `byte`, `short`, `integer`, `long`, `float`, `double`, `date`, `timestamp`, `timestamp_ntz`, `interval` and `decimal(p,s)` with `1 <= p <= 38` and `0 <= s <= p` (otherwise `HF-VALIDATION-055`). Field names must be unique, compared case-insensitively as Spark resolves columns (`HF-VALIDATION-114`). `nullable: false` refuses `NULL`: a load that would write one fails with `HF-LOAD-005` before the target is written (default `true`). Values are cast to `type`, which rounds a decimal and cuts a fraction off for a whole number. |
 
 ### data_quality_checks
 
@@ -309,7 +334,7 @@ exist before the run, so use `POST_LOAD` for such feeds.
 | `check_group_identifier` | yes | Unique id of the group. |
 | `description` | yes | Free text. |
 | `run_type` | yes | `PRE_LOAD` or `POST_LOAD`. |
-| `column` | yes | Column the checks apply to. |
+| `column` | yes | Column the checks apply to. Its letter case does not matter, unless `spark.sql.caseSensitive` is on. |
 | `dependency_datasets` | no | List of datasets the group depends on; empty or null means none. |
 | `checks` | yes | List of checks below. |
 
@@ -331,6 +356,9 @@ How each check reads its data and counts rows:
   `namespace` part and `name`, the same table the load reads or writes. No other table
   is tried, and `environment` does not change which table is read. A missing table, or a
   missing namespace or catalog, raises `HF-DATA-QUALITY-010`.
+- The `null_check`, `not_blank_check` and `range_check` of all groups on one table share one
+  scan of it, when the run pinned its version. `duplicate_check` and `custom_check` run
+  their own queries.
 - `not_blank_check`: a value is blank when it is empty or made only of Unicode
   `White_Space` characters: tab, line feed, vertical tab, form feed, carriage return,
   space, U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F and

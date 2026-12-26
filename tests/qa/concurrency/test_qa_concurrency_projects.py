@@ -42,6 +42,7 @@ from hf_qa_concurrency_harness import (
     wait,
 )
 from hf_qa_helpers import (
+    RESTORE_POINTS,
     Project,
     World,
     assert_same_rows,
@@ -150,7 +151,9 @@ def test_two_projects_running_at_once_in_one_process_stay_isolated_and_correct(
                 check_copy_target(spark, target, source, version, COLUMNS, load_type, label=label)
 
         staging = [
-            r["tableName"] for r in spark.sql(f"SHOW TABLES IN {world.staging_db}").collect()
+            r["tableName"]
+            for r in spark.sql(f"SHOW TABLES IN {world.staging_db}").collect()
+            if r["tableName"] != RESTORE_POINTS
         ]
         assert sorted(n.rsplit("__", 2)[-2] for n in staging) == sorted(
             f"t_{f}" for f in all_feeds

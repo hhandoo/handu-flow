@@ -6,9 +6,10 @@ import base64
 import hashlib
 import html
 import json
+import math
 import re
 from importlib.resources import files
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from ..platform.storage import StoragePath
 from .recorder import RunRecorder
@@ -35,7 +36,7 @@ def write_report(
     try:
         if not context.outbound.enabled:
             return None
-        report = recorder.build(result, error)
+        report = _json_safe(recorder.build(result, error))
         directory = StoragePath(
             f"{context.storage_path.uri.rstrip('/')}/{context.outbound.directory_name}/"
             f"{recorder.started_at:%Y-%m-%d}/{context.run_id}"
@@ -56,6 +57,22 @@ def write_report(
         return None
     logger.info("Load report: %s", page.uri)
     return page.uri
+
+
+def _json_safe(value: Any) -> Any:
+    """``value`` with every NaN and infinity as text (a range bound may be ``.inf``).
+
+    JSON has no such numbers: Python would write them bare, and neither the page's script
+    nor another JSON reader could then open the report.
+    """
+
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in cast(dict[str, Any], value).items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in cast(list[Any], value)]
+    return value
 
 
 def render_html(report: dict[str, Any]) -> str:

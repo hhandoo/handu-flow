@@ -14,33 +14,18 @@ from pyspark.sql.types import (
 )
 
 from ...platform.exceptions.errors.data_quality import DataQualityErrors
-from ..base import BaseDataQualityCheck
-from ..dataclass import CheckResult
+from ..base import RowCheck
 
 
-class RangeCheck(BaseDataQualityCheck):
+class RangeCheck(RowCheck):
     """Validate that the values in a specified column fall within a defined range."""
 
-    def _validate(self) -> CheckResult:
-
-        column = self.check_obj.column
-        table_name = self.check_obj.table_path
-        dataframe = self._generate_test_table_df()
-
-        if column not in dataframe.columns:
-            self._raise_data_quality_error(
-                self._logger,
-                DataQualityErrors.COLUMN_NOT_FOUND,
-                check_identifier=self.check_obj.check_group_identifier,
-                table_name=table_name,
-                column=column,
-            )
-
+    def failed_rows(self, dataframe: DataFrame) -> Column:
+        column = self._checked_column(dataframe)
         check_range = self.check_range or {}
         spark_timestamp_format = self.spark_timestamp_format
         from_inc = check_range.get("from_inc", None)
         to_exc = check_range.get("to_exc", None)
-        total_rows = dataframe.count()
 
         if from_inc is None or to_exc is None:
             self._raise_data_quality_error(
@@ -59,8 +44,17 @@ class RangeCheck(BaseDataQualityCheck):
             bounds = (
                 dataframe.sparkSession.range(1)
                 .select(
-                    F.try_to_timestamp(F.lit(str(from_inc)), timestamp_format),
-                    F.try_to_timestamp(F.lit(str(to_exc)), timestamp_format),
+                    # As a number: a Python datetime does not keep which of the two passes
+                    # through an hour is meant when the clocks go back.
+                    # An instant also where spark.sql.timestampType is TIMESTAMP_NTZ.
+                    *(
+                        F.unix_micros(
+                            F.try_to_timestamp(F.lit(str(bound)), timestamp_format).cast(
+                                "timestamp_ltz"
+                            )
+                        )
+                        for bound in (from_inc, to_exc)
+                    )
                 )
                 .first()
             )
@@ -77,10 +71,9 @@ class RangeCheck(BaseDataQualityCheck):
                 )
 
             parsed = self._as_timestamp(dataframe, column, timestamp_format)
-            in_range = (parsed >= F.lit(bounds[0])) & (parsed < F.lit(bounds[1]))
-            failed_rows = dataframe.filter(
-                F.col(column).isNotNull() & ~F.coalesce(in_range, F.lit(False))
-            ).count()
+            condition = (parsed >= F.timestamp_micros(F.lit(bounds[0]))) & (
+                parsed < F.timestamp_micros(F.lit(bounds[1]))
+            )
         else:
             # Numbers (int or float) are one kind of bound; bool is not a number.
             def kind(value: object) -> type:
@@ -103,13 +96,10 @@ class RangeCheck(BaseDataQualityCheck):
             condition = (value >= self._bound(dataframe, column, from_inc)) & (
                 value < self._bound(dataframe, column, to_exc)
             )
-            failed_rows = dataframe.filter(
-                F.col(column).isNotNull() & ~F.coalesce(condition, F.lit(False))
-            ).count()
-        return self._build_result(total_rows=total_rows, failed_rows=failed_rows)
+        return self._column(column).isNotNull() & ~F.coalesce(condition, F.lit(False))
 
-    @staticmethod
-    def _as_timestamp(dataframe: DataFrame, column: str, timestamp_format: Column) -> Column:
+    @classmethod
+    def _as_timestamp(cls, dataframe: DataFrame, column: str, timestamp_format: Column) -> Column:
         """Return the column as a TIMESTAMP to compare with the parsed bounds.
 
         DATE, TIMESTAMP and TIMESTAMP_NTZ columns already hold a point in time and
@@ -120,8 +110,8 @@ class RangeCheck(BaseDataQualityCheck):
         """
         data_type = dataframe.schema[column].dataType
         if isinstance(data_type, (DateType, TimestampType, TimestampNTZType)):
-            return F.col(column).cast("timestamp")
-        return F.try_to_timestamp(F.col(column).cast("string"), timestamp_format)
+            return cls._column(column).cast("timestamp")
+        return F.try_to_timestamp(cls._column(column).cast("string"), timestamp_format)
 
     @staticmethod
     def _is_number(value: object) -> bool:
@@ -137,8 +127,8 @@ class RangeCheck(BaseDataQualityCheck):
         """
         data_type = dataframe.schema[column].dataType
         if cls._is_number(bound) and isinstance(data_type, StringType):
-            return F.col(column).try_cast("double")
-        return F.col(column)
+            return cls._column(column).try_cast("double")
+        return cls._column(column)
 
     @staticmethod
     def _bound(dataframe: DataFrame, column: str, bound: object) -> Column:

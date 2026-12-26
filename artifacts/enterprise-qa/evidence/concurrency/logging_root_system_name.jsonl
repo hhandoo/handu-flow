@@ -1,3 +1,0 @@
-{"host_line_in_run_log": true, "recorded_at": "2026-12-23T08:30:27", "root_handlers_after_configure": ["StorageFileHandler", "StreamHandler"], "sentinel_saw_host_line": false}
-{"host_line_in_run_log": true, "recorded_at": "2026-12-23T13:07:09", "root_handlers_after_configure": ["StorageFileHandler", "StreamHandler"], "sentinel_saw_host_line": false}
-{"host_line_in_run_log": true, "recorded_at": "2026-12-23T13:14:50", "root_handlers_after_configure": ["StorageFileHandler", "StreamHandler"], "sentinel_saw_host_line": false}

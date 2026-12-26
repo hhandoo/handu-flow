@@ -16,6 +16,7 @@ from delta.tables import DeltaTable
 from pyspark.sql import functions as F
 
 _OWN_METADATA = "handuflow:"
+_LEASE_RECORD = "handuflow:lease:"
 _OWN_PROPERTY = "handuflow."
 # A VACUUM removes files no version in use needs, whoever runs it. An OPTIMIZE changes no
 # row either, but is a new version to load up to (docs/load-types.md).
@@ -60,9 +61,84 @@ def is_housekeeping(
         return "numAddedFiles" in counts and all(str(value) == "0" for value in counts.values())
     if operation == "MERGE":
         return all(str(metrics.get(name)) == "0" for name in _MERGE_COUNTS)
-    if operation == "WRITE":  # a lease commit on a table with delta.appendOnly
-        return parameters.get("mode") == "Append" and str(metrics.get("numOutputRows")) == "0"
+    if operation == "WRITE" and parameters.get("mode") == "Append":
+        # A lease commit on a table with delta.appendOnly, or a renewal made on the driver
+        # (``driver_commit``), which has no file and so no metrics.
+        return str(metrics.get("numOutputRows")) == "0" or (
+            not metrics and _is_renewal(user_metadata)
+        )
     return False
+
+
+def _is_renewal(user_metadata: str) -> bool:
+    if not user_metadata.startswith(_LEASE_RECORD):
+        return False
+    try:
+        record = json.loads(user_metadata[len(_LEASE_RECORD) :])
+    except ValueError:
+        return False
+    return isinstance(record, dict) and record.get("op") == "renew"
+
+
+def restored_version(commit: Any) -> int | None:
+    """The version a RESTORE commit put back; None for another commit or when it is not told."""
+
+    version = str((commit["operationParameters"] or {}).get("version") or "")
+    return int(version) if commit["operation"] == "RESTORE" and version.isdigit() else None
+
+
+def is_system_restore(commit: Any) -> bool:
+    """Whether the restore of handu-flow made the RESTORE commit, not a statement of a user."""
+
+    return commit["operation"] == "RESTORE" and str(commit["userMetadata"] or "").startswith(
+        _OWN_METADATA
+    )
+
+
+def commits_between(commits: Mapping[int, Any], start: int, end: int) -> set[int] | None:
+    """The commits that made the rows at ``end`` out of those at ``start``.
+
+    Followed back from ``end``: a RESTORE leads to the version it restored, so the commits
+    it took back are not among them. None when that does not lead to the rows of ``start``, or
+    only by commits before ``start`` (a RESTORE that itself was loaded, then one further on).
+    """
+
+    same = versions_with_same_rows(commits, start)
+    found: set[int] = set()
+    version = end
+    while version not in same:
+        commit = commits.get(version)
+        if commit is None or version <= start:
+            return None
+        restored = restored_version(commit)
+        if restored is None:
+            if commit["operation"] == "RESTORE":  # by time: the version is not told
+                return None
+            found.add(version)
+            version -= 1
+        else:
+            version = restored
+    return found
+
+
+def versions_with_same_rows(commits: Mapping[int, Any], version: int) -> set[int]:
+    """Versions known to hold the rows of ``version``: back over commits that change no row,
+    and from a RESTORE to the version it restored."""
+
+    known = {version}
+    while (commit := commits.get(version)) is not None:
+        parameters = commit["operationParameters"] or {}
+        restored = restored_version(commit)
+        if restored is not None:
+            version = restored
+        elif commit["operation"] != "MERGE" and is_housekeeping(
+            commit["operation"], commit["userMetadata"], parameters, commit["operationMetrics"]
+        ):
+            version -= 1
+        else:
+            break
+        known.add(version)
+    return known
 
 
 def quiet_seconds(table: DeltaTable, after: int, upto: int) -> float | None:

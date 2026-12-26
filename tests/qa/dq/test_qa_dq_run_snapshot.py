@@ -135,9 +135,12 @@ def test_a_commit_after_the_pre_load_checks_waits_for_the_next_run(
 
 
 def _gating_udf(spark: Any, gate_dir: Path) -> None:
-    """Register ``qa_gate(x)``: a Python UDF that, for every row it sees, asks the
+    """Register ``qa_gate(x)``: a Python UDF that, for the row with x = 1, asks the
     driver (through files in ``gate_dir``: Python UDFs run in worker processes) to
-    commit to the source, waits until that commit is done, and returns true."""
+    commit to the source, waits until that commit is done, and returns true.
+
+    Only one row waits: the session has two task slots, and the commit needs one. With
+    both rows waiting, every attempt lasted until the UDF's own 120 second limit."""
 
     directory = str(gate_dir)
 
@@ -146,6 +149,8 @@ def _gating_udf(spark: Any, gate_dir: Path) -> None:
         import time as _time
         import uuid as _uuid
 
+        if value != 1:
+            return True
         token = _uuid.uuid4().hex
         open(os.path.join(directory, f"req-{token}"), "w").close()
         deadline = _time.monotonic() + 120

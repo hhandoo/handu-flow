@@ -23,6 +23,7 @@ from hf_lease_helpers import (
 )
 from pyspark.sql import DataFrame, SparkSession
 
+from handuflow.data_flow_manager import driver_commit
 from handuflow.data_flow_manager import lease as lease_module
 from handuflow.data_flow_manager.lease import (
     HEARTBEAT_APP_ID,
@@ -119,6 +120,7 @@ def test_a_data_commit_during_a_heartbeat_does_not_lose_the_lease(
     table = rig.table()
     holder = lease(rig.spark, table, "holder")
     holder.acquire()
+    holder._renews_on_driver = False  # with SQL; the driver's renewal reads no history
     # Read 1: the version before the heartbeat; read 2: the first lookup of it.
     seen = _after_history_read(
         monkeypatch, rig.spark, 2, lambda: _plain_append(rig.spark, table, 700)
@@ -126,6 +128,27 @@ def test_a_data_commit_during_a_heartbeat_does_not_lose_the_lease(
 
     assert holder.renew() is True
     assert seen == [1, 1]
+    assert holder.held and not holder.lost
+    assert (700, 0) in _rows(rig.spark, table)
+
+
+def test_a_data_commit_during_a_renewal_on_the_driver_does_not_conflict(
+    rig: LeaseRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The renewal read the table before the append landed, and commits after it."""
+
+    table = rig.table()
+    holder = lease(rig.spark, table, "holder")
+    holder.acquire()
+    real_operation = driver_commit._append_operation
+
+    def after_an_append(*args: Any) -> Any:
+        _plain_append(rig.spark, table, 700)
+        return real_operation(*args)
+
+    monkeypatch.setattr(driver_commit, "_append_operation", after_an_append)
+    assert holder.renew() is True
+    assert holder._renews_on_driver and holder.heartbeat_failures == 0
     assert holder.held and not holder.lost
     assert (700, 0) in _rows(rig.spark, table)
 
@@ -386,13 +409,15 @@ def test_any_commit_conflict_after_a_takeover_is_target_lease_lost(rig: LeaseRig
     assert holder.held
 
 
+@pytest.mark.parametrize("on_driver", [True, False])
 def test_release_waits_for_a_heartbeat_in_flight(
-    rig: LeaseRig, monkeypatch: pytest.MonkeyPatch
+    rig: LeaseRig, monkeypatch: pytest.MonkeyPatch, on_driver: bool
 ) -> None:
     table = rig.table()
     holder = lease(rig.spark, table, "holder")
     holder.acquire()
-    real_commit = lease_module.commit_empty
+    holder._renews_on_driver = on_driver
+    real_commit, real_renewal = lease_module.commit_empty, lease_module.renew_on_driver
     in_heartbeat, resume = threading.Event(), threading.Event()
 
     def commit(*args: Any, **kwargs: Any) -> int | None:
@@ -401,7 +426,13 @@ def test_release_waits_for_a_heartbeat_in_flight(
             assert resume.wait(300)
         return real_commit(*args, **kwargs)
 
+    def renewal(*args: Any, **kwargs: Any) -> Any:
+        in_heartbeat.set()
+        assert resume.wait(300)
+        return real_renewal(*args, **kwargs)
+
     monkeypatch.setattr(lease_module, "commit_empty", commit)
+    monkeypatch.setattr(lease_module, "renew_on_driver", renewal)
     beat = Background(holder.renew)
     assert in_heartbeat.wait(300)
     release = Background(lambda: holder.release())

@@ -7,6 +7,7 @@ from decimal import Decimal
 from functools import reduce
 from typing import Any
 
+from delta.tables import DeltaTable
 from pyspark.sql import Column, DataFrame, Window
 from pyspark.sql import functions as F
 from pyspark.sql.types import (
@@ -21,6 +22,7 @@ from pyspark.sql.types import (
 )
 
 from ...platform.exceptions import DataFlowError, LoadErrors
+from ..housekeeping import commits_between, is_system_restore, restored_version
 from ..lease import is_rewrite_commit
 from ..plan_inspection import partition_columns
 from .base import (
@@ -69,6 +71,8 @@ _VALUES = "__x_hf_values"
 _POSITION = "__x_hf_position"
 # Delta keeps statistics of a table's first 32 columns by default.
 _STATISTICS_COLUMNS = 32
+# Commits read before the two versions compared, to follow earlier restores and leases.
+_EXTRA_HISTORY = 100
 _RANGE_COLUMNS = 6
 
 
@@ -139,6 +143,30 @@ class AppendLoadStrategy(IncrementalLoadStrategy):
             appended,
         )
         return appended
+
+    def _commits_in_force(self, start: int, end: int) -> set[int] | None:
+        """See the base class. A snapshot comparison cannot tell an updated row from a new one.
+
+        After a system restore the target and its source went back together. Comparing the
+        snapshots would append every row the source updated since. After any other RESTORE the
+        documented rule stays: the two snapshots are compared.
+        """
+
+        if not all(
+            is_system_restore(row) for row in self._history if row["operation"] == "RESTORE"
+        ):
+            return None
+        table = DeltaTable.forName(
+            self.spark_session, self.load_manifest.source_address.table_identifier
+        )
+        restored = [restored_version(row) for row in self._history]
+        oldest = min([start, *[version for version in restored if version is not None]])
+        latest = table.history(1).select("version").first()
+        if latest is None:
+            return None
+        depth = int(latest["version"]) - oldest + 1 + _EXTRA_HISTORY
+        commits = {int(row["version"]): row for row in table.history(depth).collect()}
+        return commits_between(commits, start, end)
 
     def _rewrite_commits(self) -> list[int]:
         """Commits of the range in which handu-flow only changed the source's partitioning."""

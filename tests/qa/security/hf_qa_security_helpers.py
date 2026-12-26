@@ -21,8 +21,7 @@ from pyspark.sql import SparkSession
 
 from handuflow.dataclasses.staging_layer import StagingLayerConfiguration
 
-EVIDENCE_DIR = Path(__file__).resolve().parents[3] / "artifacts" / "enterprise-qa" / "evidence"
-EVIDENCE_DIR = EVIDENCE_DIR / "security"
+EVIDENCE_DIR = Path(__file__).resolve().parents[2] / "reports" / "evidence" / "security"
 
 FAKE_SECRET = "HFQA_FAKE_SECRET_7f3a9c51d2"
 

@@ -19,6 +19,8 @@ Raised as `ConfigurationError`.
 | `HF-CONFIGURATION-005` | `INVALID_LOG_LOCATION` | Invalid log location: log_directory_name must be a relative folder under the project directory and log_file_name a plain file name. |
 | `HF-CONFIGURATION-006` | `INVALID_LOAD_LEASE` | Invalid [LOAD_LEASE] section in config.ini: a key is unknown or a value is not a valid boolean or whole number in its allowed range. |
 | `HF-CONFIGURATION-007` | `INVALID_OUTBOUND` | Invalid [OUTBOUND] section in config.ini: a key is unknown, enabled is not a boolean, or directory_name is not a folder of its own under the project directory. |
+| `HF-CONFIGURATION-008` | `INVALID_ORCHESTRATION` | Invalid [ORCHESTRATION] section in config.ini: a key is unknown or max_parallel_feeds is not a whole number in its allowed range. |
+| `HF-CONFIGURATION-009` | `INVALID_RESTORE` | Invalid [RESTORE] section in config.ini: a key is unknown or enabled is not a boolean. |
 
 ## StorageErrors
 
@@ -254,3 +256,19 @@ Raised as `DataFlowError`.
 | `HF-LOAD-028` | `CUSTOM_SELECTION_NOT_A_QUERY` | The custom selection SQL file holds a statement, not a read-only query: it must hold exactly one query (SELECT, WITH, VALUES, TABLE or FROM ... SELECT). Statements such as INSERT, DELETE, DROP, CREATE or SET are refused before anything runs. |
 | `HF-LOAD-029` | `LOAD_TIME_NOT_AFTER_TARGET` | The load time (the driver's clock, UTC) is not later than the newest validity time already in the SCD_TYPE_2 target, so the new versions would break the target's history. Nothing was written. Check the driver's clock and run the load again. |
 | `HF-LOAD-030` | `PARTITION_VALUE_EMPTY` | A row to load has an empty value (or the text __HIVE_DEFAULT_PARTITION__) or text that is not valid UTF-8 in a partition column of the target. Delta stores the first as NULL and replaces bytes of the second, so the target would not equal the source. Nothing was written to the target. Map it to another value in the source. An APPEND_LOAD, or a target already partitioned on that column, needs one more step: see "Empty partition values" in docs/load-types.md. |
+
+## RestoreErrors
+
+Raised as `RestoreError`.
+
+| Code | Name | Message |
+|---|---|---|
+| `HF-RESTORE-001` | `RUNS_ON_HOLD` | Runs of this system are on hold because of a restore: {reason} |
+| `HF-RESTORE-002` | `RESTORE_POINT_NOT_FOUND` | There is no such restore point for this system; list_restore_points() shows the ones there are. |
+| `HF-RESTORE-003` | `NOT_RESTORABLE` | Nothing was changed: not every table can be put back to the wanted version. |
+| `HF-RESTORE-004` | `RESTORE_ROLLED_BACK` | The restore failed. Every table is back in the state it had before the restore, and nothing else changed. |
+| `HF-RESTORE-005` | `RESTORE_INCOMPLETE` | The restore failed and left some tables restored and others not. Runs stay on hold until restore() or undo_restore() succeeds. |
+| `HF-RESTORE-006` | `NOTHING_TO_UNDO` | There is no restore to undo: none was made, or runs were allowed again since. Restore a restore point instead. |
+| `HF-RESTORE-007` | `RESTORE_UNFINISHED` | The hold cannot be released: the last restore did not finish, so the tables may not fit together. Finish it with restore() or undo_restore() first; release_restore_hold(force=True) accepts the tables as they are. |
+| `HF-RESTORE-008` | `METADATA_UNUSABLE` | The restore metadata of the staging schema could not be used. |
+| `HF-RESTORE-009` | `CHANGED_MEANWHILE` | Nothing was changed: another restore, undo or release was made while this call waited for it. Look at restore_history(), then call again if it is still wanted. |

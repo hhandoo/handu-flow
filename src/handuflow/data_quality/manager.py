@@ -15,9 +15,10 @@ from ..platform.configurator.dataclasses.context import ConfigurationContext
 from ..platform.exceptions.definition import ErrorDefinition
 from ..platform.exceptions.domains.data_quality import DataQualityError
 from ..platform.exceptions.errors.data_quality import DataQualityErrors
-from .base import BaseDataQualityCheck
+from .base import BaseDataQualityCheck, RowCheck
 from .checks import CustomCheck, DuplicateCheck, NotBlankCheck, NullCheck, RangeCheck
 from .dataclass import CheckDC, CheckObj, CheckResult
+from .shared_counts import SharedCounts
 
 RUN_TYPES = ("PRE_LOAD", "POST_LOAD")
 # PRE_LOAD attempts when a custom_check finds its pinned table moved (C18).
@@ -39,6 +40,8 @@ class DataQualityManager:
         # The run snapshot the checks read (C18). PRE_LOAD replaces it when a pinned
         # source moved and was pinned again; the caller's loads must then use it.
         self.run_snapshot: RunSnapshot | None = config_context.run_snapshot
+        # One scan for the row checks of a table, for the current run().
+        self.__shared_counts: SharedCounts | None = None
         # For the load report: the result of every check that finished (also when a later
         # one raised), and the (feed, group, check) that raised, if one did.
         self.finished: dict[tuple[int, int], CheckResult] = {}
@@ -482,6 +485,22 @@ class DataQualityManager:
             pins.append(pin)
         self.run_snapshot = snapshot.repinned(pins)
 
+    def __make_check(self, feed: CheckObj, position: int) -> BaseDataQualityCheck | None:
+        check = feed.checks[position]
+        check_cls = CHECK_REGISTRY.get(check.name)
+        if check_cls is None:
+            return None
+        return check_cls(
+            feed,
+            check.name,
+            check.check_range,
+            check.spark_timestamp_format,
+            check.sql_query_full_dataset,
+            check.sql_query_fail_dataset,
+            check.threshold,
+            self.config_context,
+        )
+
     def __run_group(self, feed: CheckObj) -> list[CheckResult]:
         logger = self.config_context.logging.logger
         results: list[CheckResult] = []
@@ -550,16 +569,11 @@ class DataQualityManager:
                 )
 
             try:
-                validator = check_cls(
-                    feed,
-                    check.name,
-                    check.check_range,
-                    check.spark_timestamp_format,
-                    check.sql_query_full_dataset,
-                    check.sql_query_fail_dataset,
-                    check.threshold,
-                    self.config_context,
-                )
+                validator = self.__make_check(feed, position)
+                if validator is None:
+                    raise RuntimeError(f"no validator for check {check.name!r}")
+                if self.__shared_counts is not None and isinstance(validator, RowCheck):
+                    validator.counted = self.__shared_counts.counts(feed, position)
 
                 result = validator.validate()
                 result.feed_identifier = feed.feed_identifier
@@ -630,6 +644,7 @@ class DataQualityManager:
         results: list[CheckResult] = []
 
         groups = self.__groups_of(data_quality_manifest, run_type)
+        self.__shared_counts = SharedCounts(groups, self.__make_check, logger)
         if run_type == "PRE_LOAD" and self.run_snapshot is not None:
             results = self.__run_pre_load(groups)
         else:

@@ -19,6 +19,7 @@ from handuflow.platform.exceptions.errors import (  # noqa: E402
     load,
     manifest,
     planning,
+    restore,
     storage,
     validation,
 )
@@ -32,6 +33,7 @@ CATALOGS = [
     (planning.PlanningErrors, "DataFlowError"),
     (dispatch.DispatchErrors, "DataFlowError"),
     (load.LoadErrors, "DataFlowError"),
+    (restore.RestoreErrors, "RestoreError"),
 ]
 
 

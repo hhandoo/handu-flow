@@ -9,7 +9,9 @@ from .context import ConfigurationContext
 from .default import DefaultConfiguration
 from .load_lease import LoadLeaseConfiguration
 from .logging import LoggingConfiguration
+from .orchestration import OrchestrationConfiguration
 from .outbound import OutboundConfiguration
+from .restore import RestoreConfiguration
 from .spark import SparkConfiguration
 
 __all__ = [
@@ -17,6 +19,8 @@ __all__ = [
     "LoggingConfiguration",
     "DefaultConfiguration",
     "LoadLeaseConfiguration",
+    "OrchestrationConfiguration",
     "OutboundConfiguration",
+    "RestoreConfiguration",
     "SparkConfiguration",
 ]

@@ -70,7 +70,11 @@ def _purge_expired_standard_logs(
     if not storage.exists(log_directory):
         return
 
-    cutoff_date = (now or datetime.now()).date() - timedelta(days=log_retention_days)
+    try:
+        cutoff_date = (now or datetime.now()).date() - timedelta(days=log_retention_days)
+    except OverflowError:
+        # Further back than the calendar goes: no log is that old.
+        return
 
     for year_path in _list_directories(storage, log_directory):
         year_name = Path(year_path.uri).name

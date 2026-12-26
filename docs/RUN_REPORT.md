@@ -19,7 +19,7 @@ or attach it to a ticket.
 
 ## What the page shows
 
-**Top.** The result in one sentence, the totals, and the five stages of the run with their
+**Top.** The result in one sentence, the totals, and the six stages of the run with their
 durations. When a run stopped, the reason and the affected feeds follow.
 
 **Diagram.** Each block is a feed: load type, result, source, target, checks passed before and
@@ -117,7 +117,7 @@ changes its meaning. New fields may appear at any time.
 
 | Field | Content |
 |---|---|
-| `run` | `id`, `system_name`, `environment`, `status` (`succeeded`, `stopped`, `failed`, `interrupted`), `stage`, `reason`, `error_code`, times and duration |
+| `run` | `id`, `system_name`, `environment`, `status` (`succeeded`, `stopped`, `failed`, `interrupted`), `stage`, `reason`, `error_code`, `restore_point_id`, times and duration |
 | `totals` | feeds and checks by result; rows read, written and deleted |
 | `stages` | each stage with its status and times |
 | `validation` | each rule set, whether it passed, and its message |

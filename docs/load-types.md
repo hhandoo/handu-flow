@@ -92,7 +92,8 @@ runs" below). Right before step 6, an incremental load also reads the target's
 the meantime, this run writes nothing and starts again from step 1.
 
 A load also returns the target's Delta version after its commit (and after any
-optimize). The system restore point records it (see `restore.md`).
+optimize). The system restore point of a run records the state of every target after
+all loads (see `restore.md`).
 
 ## Keys
 
@@ -392,7 +393,12 @@ A source's history can contain a `RESTORE` commit in the range `L+1 … V`. This
 when the source is another feed's target and a system restore rolled it back (see
 `restore.md`). It is not certain that the change feed represents a `RESTORE` correctly.
 
-In that case (and when the target property `handuflow.nextLoadMode` asks for it, see
+One case needs no comparison: `APPEND_LOAD` when each `RESTORE` was made by
+[restore()](restore.md) and none took back a change that was already loaded. A system restore
+leaves a chained source and its target like that. The load then reads the change feed and leaves out the commits the `RESTORE` took back. A comparison
+would append each row the source updated since `L`.
+
+In every other case (and when the target property `handuflow.nextLoadMode` asks for it, see
 "Recovering from CHANGE_FEED_UNAVAILABLE"), `APPEND_LOAD`, `INCREMENTAL_CDC` and
 `SCD_TYPE_2` work out the changes by a snapshot comparison (time travel) instead of
 reading the change feed:
@@ -587,6 +593,29 @@ become a single new version.
     is loaded again (for `SCD_TYPE_2` a new version) and the old column is `NULL` for
     them.
 
+  **Columns the change feed cannot fill** (`INCREMENTAL_CDC` and `SCD_TYPE_2`): the change
+  feed only holds changed rows, so a column whose earlier values are not in the target would
+  stay `NULL`, or keep old values, for every other key. The load fails with
+  `SCHEMA_CHANGE_INCOMPATIBLE` before anything is written, also when the source did not
+  change, and the same `handuflow.nextLoadMode` recovery loads the column correctly, for:
+  - a field added to `enforce_schema` that the source already had at `L`;
+  - a column that is back after loads without it (dropped and added again, or taken out of
+    `enforce_schema` and put back). The target property `handuflow.staleColumns` lists them;
+  - a field inside a struct, array or map that was dropped and added again.
+
+  With `FULL_LOAD`, a change of `enforce_schema` reloads the target although the source did
+  not change.
+
+  **Longer text columns:** when a source `VARCHAR(n)` or `CHAR(n)` column was given a larger
+  limit, or was changed to `STRING`, the load gives the target column the same type in one
+  `ALTER TABLE` commit right before the data commit, if the target has the type the source
+  had at `L`. Any other limit is taken for your own rule and stays: a longer value is
+  refused, until you run `ALTER TABLE <target> ALTER COLUMN <column> TYPE STRING`.
+  Spark pads `CHAR(n)` values with blanks, so a `CHAR(n)` source column that became `VARCHAR`
+  or `STRING` changes every row without a change feed row: `INCREMENTAL_CDC` and `SCD_TYPE_2`
+  stop with `SCHEMA_CHANGE_INCOMPATIBLE` and need one snapshot comparison, as above. A limit inside a struct, array
+  or map cannot be lifted in Delta.
+
 `feed_specs.enforce_schema`, when set, selects and casts the change set to its fields
 before staging. It works the same way for every load type. A non-null value that its
 type cannot hold (`'x'` or `3000000000` as an `integer`, `99999999999.99` as
@@ -594,11 +623,17 @@ type cannot hold (`'x'` or `3000000000` as an `integer`, `99999999999.99` as
 written, whatever `spark.sql.ansi.enabled` says; it is never loaded as `NULL` or as a
 wrapped number.
 
-For `INCREMENTAL_CDC` and `SCD_TYPE_2`, correcting the value in the source is not enough:
-the change feed of `L+1 … V` still holds the row with the bad value, so every run keeps
-failing. After correcting it, set `handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON'` on the
-target ("Recovering from CHANGE_FEED_UNAVAILABLE" above): the next run reads only the
-snapshots at `L` and `V`.
+A field with `nullable: false` must not be `NULL` in any row a load writes: such a row
+fails the load with `ENFORCE_SCHEMA_MISMATCH` before the target is written. A `FULL_LOAD`
+checks every row; the other load types check the rows of their change set, not rows loaded
+earlier. For `INCREMENTAL_CDC` and `SCD_TYPE_2` that is the last state of each changed key,
+so a `NULL` corrected in the source by the next run, or a deleted row, is not refused.
+
+For `INCREMENTAL_CDC` and `SCD_TYPE_2`, correcting a value its type cannot hold in the source
+is not enough: the change feed of `L+1 … V` still holds the row with the bad value, so every
+run keeps failing. After correcting it, set
+`handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON'` on the target ("Recovering from
+CHANGE_FEED_UNAVAILABLE" above): the next run reads only the snapshots at `L` and `V`.
 
 ## Re-runs
 
@@ -637,8 +672,9 @@ every run load exactly the source versions its `PRE_LOAD` checks saw (QA defect 
 3. With the leases held, the run pins one version `V` of each source (the run
    snapshot). The `PRE_LOAD` checks and the loads read `V`; commits to a source after
    that wait for the next run.
-4. A background thread renews the leases every `duration_seconds / 3` for the whole
-   run, `PRE_LOAD` and `POST_LOAD` included.
+4. Background threads renew the leases every `duration_seconds / 3` for the whole run,
+   from the first acquire on, `PRE_LOAD` and `POST_LOAD` included. A commit that finds less
+   than `commit_margin_seconds` left renews the lease first.
 5. Every commit that changes a target's data (append, `MERGE`, overwrite, partitioning
    rewrite, create) carries the lease token. The leases are released after `POST_LOAD`,
    on every exit path. A failed release is logged and attached to the original error as
@@ -650,7 +686,7 @@ whose token is not above the table's current one, and fails one whose read snaps
 older than a winning commit with the same id. So once a newer epoch has committed, no
 commit of an older epoch can land, whatever the clocks or pauses. Acquire, renew,
 release and break are change-free commits (`UPDATE <target> SET c = c WHERE false`;
-appends of zero rows on a `delta.appendOnly` target) whose `userMetadata` is
+appends of zero rows for renewals and on a `delta.appendOnly` target) whose `userMetadata` is
 `handuflow:lease:{...}`: they show in `DESCRIBE HISTORY`, change no row and write no
 change-feed row.
 
@@ -712,6 +748,17 @@ change-feed row.
 - **Not verified yet:** cloud object stores, Unity Catalog (including catalog-managed
   commits), Spark Connect and Databricks Runtime. Concurrency was tested with a few
   threads and processes on one machine.
+- **Long stages.** A renewal is a commit the driver makes alone, without a Spark task, so a
+  stage that uses every task slot does not hold it up. It uses Delta's own transaction
+  class, which is not a public API (tested with Delta 4.5). Where that class cannot be used
+  (another Delta version or platform), the run says so in the log and renews with SQL, which
+  is a small Spark job and waits behind such a stage. The run then renews the lease itself
+  before its next commit; but if the stage lasts longer than
+  `duration_seconds + skew_allowance_seconds`, another run may take the lease over, and this
+  run stops with `HF-LOAD-024`. There, set `duration_seconds` above your longest stage.
+- **Checkpoints.** A renewal never writes Delta's checkpoint, which is a Spark job. When a
+  renewal has the version a checkpoint is due at, the next one comes
+  `delta.checkpointInterval` commits later.
 - **Liveness cost.** A takeover that comes too early (a pause longer than the lease) or
   three failed renewals abort a healthy long load. Each target gets about two extra
   commits per run (acquire and release) plus one per renewal, so its history and its
@@ -803,6 +850,7 @@ with `CHANGE_FEED_UNAVAILABLE`; see "Recovering from CHANGE_FEED_UNAVAILABLE".
 | `handuflow.sourceTableId` | target | Delta table id of the source. If it changes, the source was recreated: `FULL_LOAD` reloads, the other load types fail with `SOURCE_VERSION_REGRESSED`. |
 | `handuflow.selectionFingerprint` | target (`FULL_LOAD`) | What a `custom_selection` result depends on: a SHA-256 of the query and its views, and the version of each table, named by a hash. If it changes, the target is loaded again; `unknown`: load every time; empty: loaded without a `custom_selection` |
 | `handuflow.changeDataFeedPending` | target | `true` while the change data feed of a new target with column mapping still has to be turned on ([why](#column-names-that-need-column-mapping)). |
+| `handuflow.staleColumns` | target (`INCREMENTAL_CDC`, `SCD_TYPE_2`) | JSON list of the target columns the last load did not supply. They keep old values, so a load that would supply one again needs a snapshot comparison. |
 | `handuflow.nextLoadMode` | target, by an operator | `SNAPSHOT_COMPARISON`: the next incremental load uses a snapshot comparison instead of the change feed, then removes the property. Other values are ignored with a WARNING. |
 
 An initial load creates the target with these properties in the same commit as its

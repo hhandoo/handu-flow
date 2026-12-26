@@ -93,6 +93,8 @@ class Run:
         self.monkeypatch.setattr(orchestrator_module, "DataQualityManager", StandInDQ)
         self.monkeypatch.setattr(orchestrator_module, "LoadManager", StandInLoadManager)
         # No real tables: no leases and no run snapshot (tested in ../lease_snapshot).
+        # No real tables: runs are not on hold (tested in tests/qa/restore).
+        self.monkeypatch.setattr(orchestrator_module.RestoreManager, "hold", lambda _self: None)
         self.monkeypatch.setattr(
             orchestrator_module,
             "open_run_guard",

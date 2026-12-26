@@ -199,10 +199,14 @@ def test_status_of_a_missing_table(rig: LeaseRig) -> None:
 def test_a_heartbeat_that_fails_after_its_commit_landed_does_not_lose_the_lease(
     rig: LeaseRig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Regression: the retry must not reuse the token of a heartbeat that committed."""
+    """Regression: the retry must not reuse the token of a heartbeat that committed.
+
+    (The renewal with SQL; test_lease_driver_renewal.py has the one on the driver.)
+    """
     table = rig.table()
     holder = lease(rig.spark, table, "holder")
     holder.acquire()
+    holder._renews_on_driver = False
     assert holder.renew() is True
 
     real_read_state = holder.read_state

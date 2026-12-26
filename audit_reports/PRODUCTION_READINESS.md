@@ -1,0 +1,41 @@
+# Production readiness
+
+**Decision: ready for a controlled pilot on the tested versions. Not yet approved for petabyte
+tables, hundreds of feeds, or cloud platforms, because none of these was tested.**
+
+| Area | Status | Evidence |
+|---|---|---|
+| Load results of all four load types | PASS | `DATA_CORRECTNESS_AUDIT.md`; exact targets up to 1,000,000 rows |
+| Known P0 and P1 defects | PASS | 7 found, 7 fixed, each with a regression test |
+| Recovery after a crash | PASS, local | process-death tests of all four load types |
+| Overlapping runs of one target | PASS, local | `tests/qa/concurrency` |
+| System restore | PASS, local | `tests/qa/restore`, `tests/unit/test_restore_parts.py`; crash, overlap and rollback cases included |
+| Final regression | PASS, with a remark | 2,244 passed, 0 failed, 1 skipped; one later fix was covered by rerunning the affected areas, with one timeout that passed on repetition (`TEST_RESULTS.md`) |
+| 2,000,000 rows, all load types | PASS, one machine | `tests/scale` |
+| Static analysis | PASS | ruff, mypy, bandit |
+| Wheel and sdist, installed and run | PASS | `scripts/smoke_installed.py` |
+| Security | PASS in the tested scope | `SECURITY_AUDIT.md` |
+| Backward compatibility | PASS, with behaviour changes | `CHANGELOG_AUDIT.md` |
+| Lease during a stage that fills the cluster | PASS, local | O-01: renewed without a Spark task |
+| Going back further than the retention (about 7 days by default) | RISK ACCEPTED | documented limit, `docs/restore.md`; raise `vacuum_hours` ahead of time |
+| Several targets as one transaction | RISK ACCEPTED | documented limit |
+| More than 2,000,000 rows, hundreds of real feeds, restores of many large tables | NOT TESTED | |
+| Object stores, Unity Catalog, Databricks, Spark Connect | NOT TESTED | no environment |
+| Windows for the library | NOT TESTED | |
+| Clock skew between hosts | NOT TESTED | |
+| Final code in the project's CI | NOT TESTED | committed locally, not pushed |
+| Any FAIL or BLOCKED item | none | |
+
+"Risk accepted" records the current design. The owner should confirm these two.
+
+## Before production
+
+1. If you ran an earlier release: set `handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON'` once on
+   keyed targets whose source had a column dropped and added again, or whose `enforce_schema`
+   gained a field. They may hold wrong values now.
+2. Run the CI on the committed changes.
+3. Run a pilot on the real storage and catalog, and compare each target with its source.
+4. Practise a restore there once, and decide how far back you must be able to go: that sets
+   `vacuum_hours`.
+5. Run `tests/scale` or your own large tables on the real cluster.
+6. Size `max_parallel_feeds` and `duration_seconds` from that pilot.

@@ -318,7 +318,14 @@ def _shape(value: Any) -> Any:
 
 def test_the_report_of_a_good_run(project: Project) -> None:
     recorder = project({"a.yml": _feed("a", "raw"), "b.yml": _feed("b", "a_t", depends_on=["a"])})
-    for name in ("VALIDATION", "LOAD_LEASE", "PRE_LOAD_CHECKS", "LOAD", "POST_LOAD_CHECKS"):
+    for name in (
+        "VALIDATION",
+        "LOAD_LEASE",
+        "RESTORE_HOLD",
+        "PRE_LOAD_CHECKS",
+        "LOAD",
+        "POST_LOAD_CHECKS",
+    ):
         with recorder.stage(name):
             pass
     recorder.managers["PRE_LOAD"] = _manager(_checked("b"), _checked("a"))

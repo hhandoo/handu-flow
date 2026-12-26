@@ -25,11 +25,14 @@ from .dataclasses import (
     DefaultConfiguration,
     LoadLeaseConfiguration,
     LoggingConfiguration,
+    OrchestrationConfiguration,
     OutboundConfiguration,
     SparkConfiguration,
 )
 from .dataclasses.load_lease import LOAD_LEASE_SECTION, parse_load_lease_section
+from .dataclasses.orchestration import ORCHESTRATION_SECTION, parse_orchestration_section
 from .dataclasses.outbound import OUTBOUND_SECTION, parse_outbound_section
+from .dataclasses.restore import RESTORE_SECTION, RestoreConfiguration, parse_restore_section
 from .feed_files import FEED_CONFIGURATION_DIR, discover_feed_files
 
 CONFIG_FILE_NAME = "config.ini"
@@ -158,6 +161,8 @@ class SystemConfigurator:
             list_of_feed_ymls=self._read_list_of_feed_ymls(),
             load_lease=self._build_load_lease_configuration(),
             outbound=self._build_outbound_configuration(logging_config.log_directory_name),
+            orchestration=self._build_orchestration_configuration(),
+            restore=self._build_restore_configuration(),
         )
 
     def _build_load_lease_configuration(self) -> LoadLeaseConfiguration:
@@ -178,6 +183,25 @@ class SystemConfigurator:
             self._config[OUTBOUND_SECTION] if has_section else None,
             ignored_keys=self._config.defaults().keys(),
             reserved_directories=(FEED_CONFIGURATION_DIR, log_directory_name),
+        )
+
+    def _build_orchestration_configuration(self) -> OrchestrationConfiguration:
+        """The optional [ORCHESTRATION] section; defaults when config.ini has none."""
+
+        if not self._config.has_section(ORCHESTRATION_SECTION):
+            return parse_orchestration_section(None)
+        return parse_orchestration_section(
+            self._config[ORCHESTRATION_SECTION],
+            ignored_keys=self._config.defaults().keys(),
+        )
+
+    def _build_restore_configuration(self) -> RestoreConfiguration:
+        """The optional [RESTORE] section; defaults when config.ini has none."""
+
+        if not self._config.has_section(RESTORE_SECTION):
+            return parse_restore_section(None)
+        return parse_restore_section(
+            self._config[RESTORE_SECTION], ignored_keys=self._config.defaults().keys()
         )
 
     def _build_spark_configuration(self):

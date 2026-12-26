@@ -1,6 +1,0 @@
-## ruff check
-All checks passed!
-## ruff format --check
-183 files already formatted
-## mypy
-Success: no issues found in 93 source files

@@ -452,6 +452,20 @@ CONFIG_STEPS: list[dict[str, Any]] = [
         ],
     },
     {
+        "id": "parallel",
+        "title": "Parallel loads",
+        "intro": "Feeds that do not depend on each other load at the same time. The setting is "
+        "optional.",
+        "fields": [
+            _i(
+                "ORCHESTRATION",
+                "max_parallel_feeds",
+                "Feeds loaded at once",
+                "1 to 256. Lower it when the Spark driver runs short of memory. Empty means 32.",
+            ),
+        ],
+    },
+    {
         "id": "report",
         "title": "Load report",
         "intro": "Each run writes a page with a diagram of all feeds, the rows they changed and "
@@ -475,6 +489,23 @@ CONFIG_STEPS: list[dict[str, Any]] = [
             ),
         ],
     },
+    {
+        "id": "restore",
+        "title": "Restore points",
+        "intro": "After each run that loaded every feed, the state of all targets is noted, so "
+        "that they can be put back to it together. The setting is optional.",
+        "fields": [
+            _i(
+                "RESTORE",
+                "enabled",
+                "Record restore points",
+                "The default is true. A restore point that cannot be recorded never fails a run.",
+                kind="select",
+                options=[["true", "true"], ["false", "false"]],
+                same=_BOOLEAN_WORDS,
+            ),
+        ],
+    },
 ]
 
 # Which step shows the fields a rule checks.
@@ -487,12 +518,14 @@ STEP_OF_RULE = {
 }
 STEP_WORDS = [
     ["OUTBOUND", "report"],
+    ["RESTORE", "restore"],
     ["vacuum_hours", "maintenance"],
     ["lease_wait_seconds", "maintenance"],
     ["optimize", "maintenance"],
     ["target", "target"],
     ["STAGING_LAYER", "staging"],
     ["LOAD_LEASE", "lease"],
+    ["ORCHESTRATION", "parallel"],
     ["log", "logging"],
     ["system_name", "project"],
     ["environment", "project"],

@@ -5,7 +5,8 @@ from abc import ABC, abstractmethod
 from typing import Any, NoReturn
 
 from pyspark.errors import AnalysisException
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import Column, DataFrame, SparkSession
+from pyspark.sql import functions as F
 
 from ..data_flow_manager.run_snapshot import TableKind, TableReplacedWhileRead, observe_table
 from ..data_flow_manager.single_query import NotAQuery, single_query
@@ -27,6 +28,10 @@ _TABLE_NOT_FOUND_CONDITIONS = (
     "CATALOG_NOT_FOUND",
     "REQUIRES_SINGLE_PART_NAMESPACE",
 )
+
+# Not registered with the logging module: an application's dictConfig() cannot switch it on.
+_SILENT_LOGGER = logging.Logger("handuflow.data_quality.silent")
+_SILENT_LOGGER.disabled = True
 
 
 class BaseDataQualityCheck(ABC):
@@ -52,9 +57,15 @@ class BaseDataQualityCheck(ABC):
         self.sql_query_fail_dataset = sql_query_fail_dataset
         self.threshold = threshold
 
+        #: The rows a shared scan already counted for this check (see shared_counts).
+        self.counted: tuple[int, int] | None = None
+        #: Set while another check plans a shared scan: this check reports its own errors
+        #: when it is its turn.
+        self.silent = False
+
     @property
     def _logger(self) -> logging.Logger:
-        return self.context.logging.logger
+        return _SILENT_LOGGER if self.silent else self.context.logging.logger
 
     @property
     def _spark(self) -> SparkSession:
@@ -262,6 +273,51 @@ class BaseDataQualityCheck(ABC):
                 check_group_identifier=self.check_obj.check_group_identifier,
             )
 
+    def _checked_column(self, dataframe: DataFrame) -> str:
+        """The table's own name of the check's column, else COLUMN_NOT_FOUND.
+
+        Names match as Spark resolves them: without regard to case, unless
+        spark.sql.caseSensitive is on.
+        """
+
+        column = self.check_obj.column
+        names = dataframe.columns
+        if column in names:
+            return column
+        if (
+            isinstance(column, str)
+            and str(self._spark.conf.get("spark.sql.caseSensitive", "false")).lower() != "true"
+        ):
+            same = [name for name in names if name.lower() == column.lower()]
+            if len(same) == 1:
+                return same[0]
+        self._raise_data_quality_error(
+            self._logger,
+            DataQualityErrors.COLUMN_NOT_FOUND,
+            check_identifier=self.check_obj.check_group_identifier,
+            table_name=self.check_obj.table_path,
+            column=column,
+        )
+
+    @staticmethod
+    def _column(name: str) -> Column:
+        """A top-level column by its exact name (a dot in it does not name a field)."""
+
+        return F.col(f"`{name.replace('`', '``')}`")
+
+    @staticmethod
+    def _count_rows(dataframe: DataFrame, failed: Column) -> tuple[int, int]:
+        """All rows and those for which ``failed`` is true, from one scan of the table.
+
+        One query also means one state of the table: two scans of a table that has no
+        versions could each see other rows.
+        """
+
+        row = dataframe.agg(F.count(F.lit(1)), F.count_if(failed)).first()
+        if row is None:
+            raise RuntimeError("an aggregate without groups returned no row")
+        return int(row[0]), int(row[1])
+
     def _count_query_rows(self, dataframe: DataFrame) -> int:
         """Count the rows of a custom_check query, mapping a failure to SQL_QUERY_ERROR.
 
@@ -361,3 +417,18 @@ class BaseDataQualityCheck(ABC):
             check_group_identifier=self.check_obj.check_group_identifier,
             cause=exc,
         )
+
+
+class RowCheck(BaseDataQualityCheck):
+    """A check that decides on every row by itself, so that one scan can serve several."""
+
+    def _validate(self) -> CheckResult:
+        dataframe = self._generate_test_table_df()
+        total_rows, failed_rows = self.counted or self._count_rows(
+            dataframe, self.failed_rows(dataframe)
+        )
+        return self._build_result(total_rows=total_rows, failed_rows=failed_rows)
+
+    @abstractmethod
+    def failed_rows(self, dataframe: DataFrame) -> Column:
+        """The condition of a row that fails; raises what is wrong with the check itself."""

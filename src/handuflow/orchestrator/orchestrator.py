@@ -14,17 +14,30 @@ from ..platform.exceptions import (
     DataQualityErrors,
     HanduflowError,
     LoadErrors,
+    RestoreErrors,
 )
+from ..platform.storage import StorageProvider
 from ..platform.validation import ValidationResult, ValidationRunner
 from ..reporting import RunRecorder, write_report
+from ..restore import RestoreCheck, RestoreEvent, RestoreManager, RestorePoint, RestoreResult
 from .run_guard import RunGuard, open_run_guard
 from .run_result import RunResult, RunStage
 
 
 class Orchestrator:
-    def __init__(self, spark_session: SparkSession, handu_flow_directory_path: str):
+    def __init__(
+        self,
+        spark_session: SparkSession,
+        handu_flow_directory_path: str,
+        *,
+        storage_provider: StorageProvider | None = None,
+    ):
+        """``storage_provider`` reads the project folder and writes its logs and reports
+        (default: the local file system)."""
+
         self.spark_session = spark_session
         self.handu_flow_directory_path = handu_flow_directory_path
+        self.storage_provider = storage_provider
         self.run_id: str | None = None
         # Where the last run wrote its load report; also set when run() raised.
         self.report_path: str | None = None
@@ -47,6 +60,11 @@ class Orchestrator:
 
         A check that cannot run raises a HanduflowError: an unexpected error is
         raised as DataQualityError HF-DATA-QUALITY-013 with the error as its cause.
+
+        After a restore, runs are on hold: the run stops with stage RESTORE_HOLD and error
+        code HF-RESTORE-001, and nothing is loaded. A run that loaded every feed records a
+        restore point (unless [RESTORE] enabled=false); one that cannot be recorded is logged
+        as an error and changes nothing else.
 
         Last, whatever the outcome, the run writes its load report to the outbound
         folder (unless [OUTBOUND] enabled=false). A report that cannot be written is
@@ -128,6 +146,20 @@ class Orchestrator:
             raise
         failure: BaseException | None = None
         try:
+            # Asked while the run has the leases: a restore holds them until it has said so.
+            with recorder.stage("RESTORE_HOLD"):
+                try:
+                    hold = RestoreManager(guard.context).hold()
+                except Exception as error:
+                    logger.exception(
+                        "Whether runs are on hold cannot be told, terminating workflow: %s", error
+                    )
+                    raise
+            if hold is not None:
+                return replace(
+                    self.__failed(RunStage.RESTORE_HOLD, f"{hold}; nothing was loaded."),
+                    error_code=RestoreErrors.RUNS_ON_HOLD.code,
+                )
             return self.__run_guarded_stages(guard, recorder)
         except BaseException as error:
             failure = error
@@ -162,13 +194,79 @@ class Orchestrator:
             recorder.managers["POST_LOAD"] = manager
             failed_checks = self.__enforce_data_quality(guard.context, "POST_LOAD", manager)
         if failed_checks:
-            return self.__failed(
+            result = self.__failed(
                 RunStage.POST_LOAD_CHECKS,
                 f"[{len(failed_checks)}] post-load data quality check(s) failed, "
                 "the loads are not undone.",
             )
+        else:
+            result = RunResult(run_id=self.run_id, success=True, stage=RunStage.COMPLETED)
+        return replace(
+            result, restore_point_id=self.__record_restore_point(guard, len(failed_checks))
+        )
 
-        return RunResult(run_id=self.run_id, success=True, stage=RunStage.COMPLETED)
+    @staticmethod
+    def __record_restore_point(guard: RunGuard, failed_checks: int) -> str | None:
+        context = guard.context
+        if not context.restore.enabled or not guard.manifests:
+            return None
+        try:
+            point = RestoreManager(context).create_point(
+                guard.manifests, guard.leases, failed_checks
+            )
+        except Exception as error:  # noqa: BLE001 - the loads are done and stay so
+            context.logging.logger.error(
+                "No restore point was recorded for this run; the loads are not affected: %s",
+                error,
+            )
+            return None
+        return point.restore_point_id
+
+    # -------------------------------------------------------------- restore points
+
+    def list_restore_points(self) -> list[RestorePoint]:
+        """The restore points of this system, newest first."""
+
+        return self.__restores().points()
+
+    def validate_restore_point(self, restore_point_id: str) -> RestoreCheck:
+        """Whether a restore point can still be restored, and why not. Changes nothing."""
+
+        return self.__restores().check(restore_point_id)
+
+    def restore(self, restore_point_id: str, *, initiated_by: str | None = None) -> RestoreResult:
+        """Put the target of every feed back to its state in the restore point.
+
+        Every table is checked before the first one is changed. When one cannot be restored,
+        the others are put back and RestoreError HF-RESTORE-004 is raised. Afterwards runs
+        load nothing until release_restore_hold(). Call it again after an interrupted restore.
+        """
+
+        return self.__restores().restore(restore_point_id, initiated_by)
+
+    def undo_restore(self, *, initiated_by: str | None = None) -> RestoreResult:
+        """Put every table back to its state before the last restore, finished or not.
+
+        Possible until the hold is released.
+        """
+
+        return self.__restores().undo(initiated_by)
+
+    def release_restore_hold(self, *, released_by: str | None = None, force: bool = False) -> bool:
+        """Let runs load again after a restore; False when they were not on hold.
+
+        ``force`` also releases it when the last restore did not finish.
+        """
+
+        return self.__restores().release_hold(released_by, force)
+
+    def restore_history(self) -> list[RestoreEvent]:
+        """Every event of every restore of this system, oldest first."""
+
+        return self.__restores().history()
+
+    def __restores(self) -> RestoreManager:
+        return RestoreManager(self.__get_configuration_context())
 
     def __failed(self, stage: RunStage, reason: str) -> RunResult:
         return RunResult(run_id=self.run_id, success=False, stage=stage, reason=reason)
@@ -183,6 +281,8 @@ class Orchestrator:
 
     def __get_configuration_context(self) -> ConfigurationContext:
         configuration = SystemConfigurator(self.handu_flow_directory_path, self.spark_session)
+        if self.storage_provider is not None:
+            configuration.set_storage_provider(self.storage_provider)
         configuration.configure()
         self.run_id = configuration.run_id
         return configuration.get_configuration_context()

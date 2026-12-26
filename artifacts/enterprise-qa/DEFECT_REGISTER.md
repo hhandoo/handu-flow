@@ -1,6 +1,6 @@
 # Defect register
 
-Sources: the testers' and the independent verifiers' records in `evidence/agent_reports/` (IDs `C..` and `NEW-..`) and the defects found while fixing them (`L-..`). Titles describe the behaviour of the first tested version, not of today's code. Severity is the verifier's, the highest one when areas differ; the severities of `L-..` were set by the author of the fix.
+Sources: the testers' and the independent verifiers' records in `evidence/agent_reports/` (removed from the repository since; see the git history) (IDs `C..` and `NEW-..`) and the defects found while fixing them (`L-..`). Titles describe the behaviour of the first tested version, not of today's code. Severity is the verifier's, the highest one when areas differ; the severities of `L-..` were set by the author of the fix.
 
 Severity: **P1** wrong or lost data, or a guarantee broken, in a realistic case; **P2** wrong data in a rare case, or a serious failure; **P3** limited impact.
 
@@ -22,7 +22,7 @@ NEW-adversarial-2, NEW-adversarial-3) are fixed; their tests ran as expected fai
 and now pass as ordinary tests. "No open defect" means none is known, not that none exists.
 
 Limits that remain by design are in `docs/load-types.md` and in
-`FINAL_ENTERPRISE_READINESS_REPORT.md`.
+`FINAL_ENTERPRISE_READINESS_REPORT.md` (in the git history; the current state is in `audit_reports/PRODUCTION_READINESS.md`).
 
 ## Confirmed defects
 

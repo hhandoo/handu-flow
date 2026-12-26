@@ -40,6 +40,7 @@ _AFTER_THE_COMMIT = {
 STAGES = (
     ("VALIDATION", "Validate"),
     ("LOAD_LEASE", "Reserve targets"),
+    ("RESTORE_HOLD", "Restore hold"),
     ("PRE_LOAD_CHECKS", "Pre-load checks"),
     ("LOAD", "Load"),
     ("POST_LOAD_CHECKS", "Post-load checks"),
@@ -117,9 +118,11 @@ class RunRecorder:
     def _run(self, result: RunResult | None, error: BaseException | None) -> dict[str, Any]:
         if result is not None:
             status = "succeeded" if result.success else "stopped"
+            restore_point = result.restore_point_id
             stage, reason, code = str(result.stage), result.reason, result.error_code
         else:
             status = "failed" if isinstance(error, Exception) else "interrupted"
+            restore_point = None
             stage = next(reversed(self._stages), STAGES[0][0])
             reason = str(error) or type(error).__name__
             code = error.code if isinstance(error, HanduflowError) else None
@@ -132,6 +135,7 @@ class RunRecorder:
             "stage": stage,
             "reason": shorten(reason) if reason else None,
             "error_code": code,
+            "restore_point_id": restore_point,
             "started_at": _iso(self.started_at),
             "finished_at": _iso(datetime.now()),
             "duration_seconds": round(time.monotonic() - self._clock, 3),

@@ -11,6 +11,7 @@ from pyspark import inheritable_thread_target
 from pyspark.sql import SparkSession
 
 from ..platform.configurator import ConfigurationContext
+from ..platform.configurator.dataclasses import OrchestrationConfiguration
 from ..platform.exceptions import DataFlowError, DispatchErrors
 from .dataclass.feed_load_result import FeedLoadResult
 from .dataclass.load_manifest import LoadManifest
@@ -91,21 +92,31 @@ class LoadDispatcher:
     def _run_parallel_wave(self, wave: LoadWave) -> list[FeedLoadResult]:
         """Execute all manifests in a wave concurrently and wait for all of them.
 
+        At most [ORCHESTRATION] max_parallel_feeds feeds load at the same time; the others
+        of the wave wait for a free thread. When the run is interrupted (KeyboardInterrupt,
+        SystemExit) the feeds that still wait are not started.
+
         Each feed runs with the calling thread's Spark local properties (scheduler
         pool, job group, job description) and session tags, captured when the wave
         starts, exactly as a feed of a one-feed wave that runs in the calling
         thread. So fair-scheduler pools apply, and cancelling the caller's job
         group also cancels the Spark jobs of parallel feeds.
         """
+        settings = getattr(self._context, "orchestration", None) or OrchestrationConfiguration()
         with ThreadPoolExecutor(
-            max_workers=len(wave),
+            max_workers=min(len(wave), settings.max_parallel_feeds),
             thread_name_prefix=f"handuflow-wave-{wave.index}",
         ) as executor:
             futures = [
                 executor.submit(self._inheriting_spark_state(self._run_feed), manifest, wave.index)
                 for manifest in wave
             ]
-            return [future.result() for future in futures]
+            try:
+                return [future.result() for future in futures]
+            except BaseException:
+                # _run_feed reports every load failure in its result: this is an interrupt.
+                executor.shutdown(wait=False, cancel_futures=True)
+                raise
 
     def _inheriting_spark_state(
         self, target: Callable[[LoadManifest, int], FeedLoadResult]

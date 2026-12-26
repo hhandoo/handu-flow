@@ -24,8 +24,10 @@ from hf_qa_validation_support import (
     bad_feed,
     capture_catalog,
     check_rejected_at_validation,
+    failure_codes,
     good_feed,
     run_project,
+    validation_failures,
 )
 from pyspark.sql import SparkSession
 
@@ -85,7 +87,17 @@ def _not_utf8(names: Names, tmp: Path) -> bytes:
     return _template_text(names).replace("bad_feed", "bad_feed_caf\u00e9").encode("latin-1")
 
 
+def _impossible_date(names: Names, tmp: Path) -> bytes:
+    return (_template_text(names) + "extra: 2024-02-30\n").encode()
+
+
+def _nested_too_deep(names: Names, tmp: Path) -> bytes:
+    return (_template_text(names) + "extra: " + "[" * 5000 + "]" * 5000 + "\n").encode()
+
+
 YAML_CASES = {
+    "impossible_date": (_impossible_date, "HF-VALIDATION-065"),
+    "nested_too_deep": (_nested_too_deep, "HF-VALIDATION-065"),
     "syntax_error": (_syntax_error, "HF-VALIDATION-065"),
     "tab_indentation": (_tab_indentation, "HF-VALIDATION-065"),
     "top_level_list": (_top_level_list, "HF-VALIDATION-065"),
@@ -118,6 +130,20 @@ def test_invalid_yaml_document_is_rejected_at_validation(
     check_rejected_at_validation(project, val_spark, expected_code, label=case)
 
     assert not (tmp_path / "yaml_tag_executed").exists(), "a YAML python tag was executed"
+
+
+def test_a_feed_file_that_cannot_be_read_is_named(
+    names: Names, tmp_path: Path, val_spark: SparkSession
+) -> None:
+    """HF-VALIDATION-064 existed but was never raised: the run said "unexpected error"."""
+
+    project = names.project(tmp_path / "project")
+    project.add_feed("sales/good_feed.yml", good_feed(names))
+    root = project.write()
+    (root / "feed_configuration" / "sales" / "gone.yml").symlink_to(tmp_path / "missing.yml")
+    failures = validation_failures(root, val_spark)
+    assert failures and set(failure_codes(failures).values()) == {"HF-VALIDATION-064"}
+    assert all("gone.yml" in error.message for error in failures.values())
 
 
 def test_tab_indented_value_is_not_a_yaml_error(

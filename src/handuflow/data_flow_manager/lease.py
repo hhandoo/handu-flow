@@ -19,7 +19,8 @@ there is no lease table:
   ``handuflow:<run_id>:<uuid>[;step=partitioning];lease=<epoch>``, so a reader finds
   the epoch even when the lease records scrolled out of the history window that was read.
 * **Heartbeat.** Renewals use their own appId ``handuflow:lease-hb``: a renewal on the
-  lease appId would abort the holder's own in-flight MERGE.
+  lease appId would abort the holder's own in-flight MERGE. A renewal commits on the
+  driver alone (``driver_commit``), so a stage that fills the cluster cannot delay it.
 
 The building blocks are ``TargetLease`` (one target), ``FencedWrite`` (the options or
 child session that carry the token on a data commit), ``LeaseHeartbeat`` (the renewer
@@ -41,7 +42,9 @@ import socket
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from types import TracebackType
@@ -50,11 +53,16 @@ from typing import Any, cast
 from pyspark.errors import AnalysisException
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql.types import StructType
 
 from ..dataclasses.address import TableIdentity, identifier_identity
 from ..platform.configurator.dataclasses.load_lease import LoadLeaseConfiguration
 from ..platform.exceptions import DataFlowError, LoadErrors
+from .driver_commit import (
+    FILES_IN_CHECKSUM_CONF,
+    DriverCommitHangs,
+    DriverCommitUnavailable,
+    renew_on_driver,
+)
 
 LEASE_APP_ID = "handuflow:lease"
 HEARTBEAT_APP_ID = "handuflow:lease-hb"
@@ -125,6 +133,12 @@ _MAX_BREAK_ATTEMPTS = 5
 _TAGGED_FIRST_DEPTH = 16
 # Heartbeat failures in a row after which the holder can no longer prove it is live.
 MAX_HEARTBEAT_FAILURES = 3
+# Renewals (one commit each, on different targets) that run at the same time.
+MAX_PARALLEL_RENEWALS = 8
+# The least time a renewal on the driver gets before the table is asked about it.
+MIN_RENEWAL_TIMEOUT = 10.0
+# How often a commit check renews a lease that has too little validity left.
+MAX_CHECK_RENEWALS = 2
 
 _LOGGER = logging.getLogger("handuflow.lease")
 
@@ -317,6 +331,11 @@ def _read_history(spark: SparkSession, table_identifier: str, depth: int | None)
     epoch = max(record.epoch for record in records)
     newest = max((record for record in records if record.epoch == epoch), key=lambda r: r.version)
     real = [r for r in records if r.epoch == epoch and not r.is_mirror]
+    ended = [r for r in real if r.op in (OP_RELEASE, OP_BREAK)]
+    if ended:
+        # Final for its epoch: the next holder takes a higher one. A renewal the driver gave
+        # up waiting for can still land after the release, and holds nothing.
+        return LeaseState(epoch, max(ended, key=lambda r: r.version), whole, True, latest)
     if newest.is_mirror and real:
         # A data commit after the record of the same epoch: the record says who
         # holds the lease; the mirror is the holder's newest sign of life.
@@ -624,10 +643,15 @@ def commit_empty(
     writes an empty data file on an unpartitioned table.)
 
     Delta refuses UPDATE on a ``delta.appendOnly`` table, so there the commit is
-    a blind ``INSERT INTO <table> (c) SELECT c FROM <empty view>`` instead. It
+    a blind ``INSERT INTO <table> (c) SELECT NULL WHERE false`` instead. It
     adds no row and no change-feed row, but on an unpartitioned table Delta
     writes one empty data file for it. ``append_only`` is the table's
     ``delta.appendOnly``; None reads it with ``DESCRIBE DETAIL``.
+
+    The empty rows must not come from ``child.createDataFrame``: PySpark makes
+    the session it is called on the active one and leaves it so. The caller's own
+    later Delta writes through ``SparkSession.getActiveSession()`` would then
+    carry this transaction id, and Delta would skip them without an error.
 
     The statement names one column ``c``. The catalog schema does not tell which
     columns are identity columns, which Delta refuses to name, so the columns
@@ -648,33 +672,23 @@ def commit_empty(
             USER_METADATA_CONF: user_metadata,
         },
     )
-    fields = list(child.table(table_identifier).schema.fields)
-    view: str | None = None
     refusal: AnalysisException | None = None
-    try:
-        for column in fields:
-            name = quote_identifier_part(column.name)
-            if append_only:
-                if view is None:
-                    view = f"handuflow_lease_empty_{uuid.uuid4().hex}"
-                    child.createDataFrame([], StructType(fields)).createOrReplaceTempView(view)
-                # Bandit B608 is suppressed: the column is quoted above, the view name is
-                # generated here and the table identifier is the validated, quoted target
-                # address (as in base.py).
-                statement = f"INSERT INTO {table_identifier} ({name}) SELECT {name} FROM {view}"  # nosec B608
-            else:
-                statement = f"UPDATE {table_identifier} SET {name} = {name} WHERE false"  # nosec B608
-            try:
-                child.sql(statement)  # pyright: ignore[reportUnknownMemberType]
-            except AnalysisException as error:
-                if not _is_identity_refusal(error):
-                    raise
-                refusal = error
-                continue
-            return find_tagged_commit(spark, table_identifier, before, user_metadata)
-    finally:
-        if view is not None:
-            child.catalog.dropTempView(view)
+    for column in child.table(table_identifier).schema.fields:
+        name = quote_identifier_part(column.name)
+        # Bandit B608 is suppressed: the column is quoted above and the table identifier
+        # is the validated, quoted target address (as in base.py).
+        if append_only:
+            statement = f"INSERT INTO {table_identifier} ({name}) SELECT NULL WHERE false"  # nosec B608
+        else:
+            statement = f"UPDATE {table_identifier} SET {name} = {name} WHERE false"  # nosec B608
+        try:
+            child.sql(statement)  # pyright: ignore[reportUnknownMemberType]
+        except AnalysisException as error:
+            if not _is_identity_refusal(error):
+                raise
+            refusal = error
+            continue
+        return find_tagged_commit(spark, table_identifier, before, user_metadata)
     if refusal is not None:
         raise refusal
     raise ValueError(f"{table_identifier} has no column a lease commit can name")
@@ -796,6 +810,9 @@ class TargetLease:
         # for a heartbeat in flight, and no heartbeat starts after the release.
         self._commit_lock = threading.Lock()
         self._append_only: bool | None = None
+        # Off once Delta's transaction class proved unusable here: SQL renews from then on.
+        self._renews_on_driver = True
+        self._driver_refusals = 0
         self._validity = _Validity()
         self._abandoned_nonces: set[str] = set()
         self.epoch: int | None = None
@@ -1118,13 +1135,38 @@ class TargetLease:
             reason=reason,
         )
 
+    def _remaining(self) -> float:
+        with self._lock:
+            return self._validity.valid_until - self._clock()
+
     def check(self, step: str, *, data_committed: bool = False) -> None:
         """Local validity check before a commit: HF-LOAD-024 when the lease may be gone.
 
         The lease must not be lost, released or missing, and at least
-        ``commit_margin_seconds`` of local validity must remain.
+        ``commit_margin_seconds`` of local validity must remain. When too little is
+        left, the lease is renewed here first: heartbeats can have been held up (a
+        paused driver, a store that did not answer, a renewal with SQL behind a stage that
+        fills every task slot) although the run is healthy. The renewal proves that no
+        other run took the lease meanwhile.
         """
 
+        for _attempt in range(MAX_CHECK_RENEWALS):
+            with self._lock:
+                usable = self.epoch is not None and not self.released and not self._validity.lost
+            if not usable or self._remaining() >= self.settings.commit_margin_seconds:
+                break
+            # Bounded, so that a heartbeat that hangs cannot hang the load as well.
+            if not self._commit_lock.acquire(timeout=self.settings.duration_seconds):
+                break
+            try:
+                # A heartbeat that was in flight may have renewed it by now.
+                if self._remaining() < self.settings.commit_margin_seconds:
+                    self._renew()
+            finally:
+                self._commit_lock.release()
+        self._check_validity(step, data_committed=data_committed)
+
+    def _check_validity(self, step: str, *, data_committed: bool) -> None:
         with self._lock:
             epoch = self.epoch
             released = self.released
@@ -1153,6 +1195,24 @@ class TargetLease:
 
         self.check(step, data_committed=data_committed)
         self._verify_state(step, data_committed=data_committed)
+
+    @contextmanager
+    def renewals_paused(self, step: str) -> Iterator[None]:
+        """No renewal commits meanwhile: Delta refuses a RESTORE when any commit lands.
+
+        Keep it to one statement. A renewal that is due waits, and is made afterwards. The
+        lease is verified once no renewal is in flight: waiting for one can take so long that
+        another run took the lease over.
+        """
+
+        if not self._commit_lock.acquire(timeout=self.settings.duration_seconds):
+            raise self._lost_error(step, "a renewal does not come back", data_committed=False)
+        try:
+            self._check_validity(step, data_committed=False)
+            self._verify_state(step, data_committed=False)
+            yield
+        finally:
+            self._commit_lock.release()
 
     def _verify_state(self, step: str, *, data_committed: bool) -> None:
         state = self.read_state()
@@ -1320,9 +1380,67 @@ class TargetLease:
             return self._renew()
 
     def _renew(self) -> bool:
+        beat = self._next_beat()
+        if beat is None:
+            return False
+        epoch, sequence = beat
+        sent = self._clock()
+        try:
+            renewed = None
+            if self._renews_on_driver:
+                renewed = self._renew_on_driver(epoch, sequence)
+                if renewed is None:
+                    # The commit may have landed all the same: its token is not used again.
+                    beat = self._next_beat()
+                    if beat is None:
+                        return False
+                    epoch, sequence = beat
+                    sent = self._clock()
+            if renewed is None:
+                renewed = self._renew_with_sql(epoch, sequence)
+        except DriverCommitHangs as error:
+            # Not a refusal: the lease stays valid as long as it was, and the next
+            # heartbeat (or the check before a commit) tries again.
+            self.logger.warning(
+                "Heartbeat %d of the lease on %s: %s", sequence, self.table_identifier, error
+            )
+            return False
+        except Exception as error:
+            with self._lock:
+                self._validity.heartbeat_failures += 1
+                failures = self._validity.heartbeat_failures
+            self.logger.warning(
+                "Heartbeat %d of the lease on %s failed (%d in a row): %s",
+                sequence,
+                self.table_identifier,
+                failures,
+                error,
+            )
+            if failures >= MAX_HEARTBEAT_FAILURES:
+                self.mark_lost(f"{failures} heartbeats in a row failed")
+            return False
+        version, newest_epoch, broken = renewed
+        if version is None:
+            self.mark_lost("Delta skipped the heartbeat: a newer lease exists")
+            return False
+        with self._lock:
+            self.commits += 1
+            self._validity.heartbeats += 1
+            self._validity.heartbeat_failures = 0
+        if newest_epoch > epoch or broken:
+            self.mark_lost(f"another run holds epoch {newest_epoch}", newest_epoch)
+            return False
+        with self._lock:
+            if not self._validity.lost:
+                self._validity.valid_until = sent + self.settings.duration_seconds
+        return True
+
+    def _next_beat(self) -> tuple[int, int] | None:
+        """The epoch and a heartbeat sequence never used before; None when none may follow."""
+
         with self._lock:
             if self.epoch is None or self.released or self._validity.lost:
-                return False
+                return None
             epoch = self.epoch
             self._validity.heartbeat_seq += 1
             beat = self._validity.heartbeat_seq
@@ -1334,46 +1452,62 @@ class TargetLease:
                 f"the heartbeat sequence of epoch {epoch} is exhausted "
                 f"({MAX_SEQ} renewals); the lease can no longer be renewed"
             )
-            return False
-        sent = self._clock()
+            return None
+        return epoch, beat
+
+    def _renew_on_driver(self, epoch: int, beat: int) -> tuple[int | None, int, bool] | None:
+        """One renewal without a Spark task: (version, newest epoch, broken).
+
+        None when it cannot be made here. A break takes a new epoch (``break_target_lease``),
+        so the newest epoch shows it as well.
+        """
+
         try:
-            version = commit_empty(
-                self.spark,
+            done = renew_on_driver(
+                child_session(self.spark, {FILES_IN_CHECKSUM_CONF: "false"}),
                 self.table_identifier,
-                app_id=HEARTBEAT_APP_ID,
+                heartbeat_app_id=HEARTBEAT_APP_ID,
+                lease_app_id=LEASE_APP_ID,
                 token=lease_token(epoch, beat),
                 user_metadata=self._record(OP_RENEW, epoch),
-                append_only=self._append_only,
+                timeout=max(MIN_RENEWAL_TIMEOUT, self.settings.heartbeat_interval_seconds),
             )
-            state = self.read_state() if version is not None else None
+        except DriverCommitHangs:
+            raise
         except Exception as error:
-            with self._lock:
-                self._validity.heartbeat_failures += 1
-                failures = self._validity.heartbeat_failures
-            self.logger.warning(
-                "Heartbeat %d of the lease on %s failed (%d in a row): %s",
-                beat,
+            if not isinstance(error, DriverCommitUnavailable) and is_commit_conflict(error):
+                raise
+            # SQL makes this renewal. A store that did not answer once is no reason to do
+            # without the driver's renewals; a class that is not there is.
+            self._driver_refusals += 1
+            self._renews_on_driver = self._driver_refusals < MAX_HEARTBEAT_FAILURES
+            self.logger.info(
+                "The lease on %s is renewed with SQL%s: %s",
                 self.table_identifier,
-                failures,
+                "" if self._renews_on_driver else " from now on",
                 error,
             )
-            if failures >= MAX_HEARTBEAT_FAILURES:
-                self.mark_lost(f"{failures} heartbeats in a row failed")
-            return False
-        if version is None or state is None:
-            self.mark_lost("Delta skipped the heartbeat: a newer lease exists")
-            return False
-        with self._lock:
-            self.commits += 1
-            self._validity.heartbeats += 1
-            self._validity.heartbeat_failures = 0
-        if state.epoch > epoch or (state.record is not None and state.record.op == OP_BREAK):
-            self.mark_lost(f"another run holds epoch {state.epoch}", state.epoch)
-            return False
-        with self._lock:
-            if not self._validity.lost:
-                self._validity.valid_until = sent + self.settings.duration_seconds
-        return True
+            return None
+        self._driver_refusals = 0
+        newest = epoch if done.lease_token is None else token_epoch(done.lease_token)
+        return done.version, newest, False
+
+    def _renew_with_sql(self, epoch: int, beat: int) -> tuple[int | None, int, bool]:
+        """One renewal with a SQL statement and a history read, both of them Spark jobs."""
+
+        version = commit_empty(
+            self.spark,
+            self.table_identifier,
+            app_id=HEARTBEAT_APP_ID,
+            token=lease_token(epoch, beat),
+            user_metadata=self._record(OP_RENEW, epoch),
+            append_only=self._append_only,
+        )
+        if version is None:
+            return None, epoch, False
+        state = self.read_state()
+        broken = state.record is not None and state.record.op == OP_BREAK
+        return version, state.epoch, broken
 
     # --------------------------------------------------------------- release
 
@@ -1385,8 +1519,8 @@ class TargetLease:
         WARNING, kept in ``release_error`` and, when ``error`` (the run's original
         error) is given, attached to it with ``add_note``; it is never raised, so it
         cannot replace the original error, and the lease then simply expires. A
-        heartbeat in flight is waited for first, so no renew record can land after
-        the release record.
+        heartbeat in flight is waited for first. A renewal that did not return in time can
+        still land after the release record; readers ignore it (``_read_history``).
         """
 
         with self._commit_lock:
@@ -1477,18 +1611,24 @@ class LeaseHeartbeat:
     ``RunLeases.start_heartbeat`` uses a third of the lease duration. The thread
     runs off the critical path: a load never waits for it. Each renewal is
     ``TargetLease.renew`` (failures are counted there). ``stop`` ends the thread
-    and waits for a heartbeat in progress to finish (up to ``timeout``).
+    and waits for the renewals in progress to finish (up to ``timeout``).
+
+    A renewal is a commit and a history read, seconds on a slow store, so up to
+    ``MAX_PARALLEL_RENEWALS`` leases are renewed at once: one after the other, a pass over
+    hundreds of targets would outlast the leases. A renewal that hangs holds only its own
+    lease back. ``leases`` is read again for every pass, so leases may be added.
     """
 
     def __init__(
         self,
-        leases: Iterable[TargetLease],
+        leases: Collection[TargetLease],
         interval_seconds: float,
         *,
         name: str = "handuflow-lease-heartbeat",
     ) -> None:
-        self._leases = list(leases)
+        self._leases = leases
         self._interval = interval_seconds
+        self._name = name
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name=name, daemon=True)
 
@@ -1501,11 +1641,21 @@ class LeaseHeartbeat:
         return self._thread.is_alive()
 
     def _run(self) -> None:
-        while not self._stop.wait(self._interval):
-            for lease in self._leases:
-                if self._stop.is_set():
-                    return
-                lease.renew()
+        in_progress: dict[int, Future[None]] = {}
+        with ThreadPoolExecutor(MAX_PARALLEL_RENEWALS, f"{self._name}-renew") as pool:
+            while not self._stop.wait(self._interval):
+                for lease in list(self._leases):
+                    earlier = in_progress.get(id(lease))
+                    if earlier is None or earlier.done():
+                        in_progress[id(lease)] = pool.submit(self._renew, lease)
+
+    def _renew(self, lease: TargetLease) -> None:
+        if self._stop.is_set():
+            return
+        try:
+            lease.renew()
+        except Exception:  # noqa: BLE001 - renew() counts failed commits; this is a defect
+            _LOGGER.exception("A renewal of the lease on %s stopped", lease.table_identifier)
 
     def stop(self, timeout: float | None = None) -> None:
         self._stop.set()
@@ -1521,7 +1671,9 @@ class RunLeases:
     """All target leases of one run: acquired in sorted order, released in reverse.
 
     Every run sorts its targets by the shared table identity, so two runs never
-    wait on each other in opposite orders. A target named twice (aliases the
+    wait on each other in opposite orders. The heartbeat starts with the first
+    acquire: taking the leases of many targets, or waiting for one of them, can take
+    longer than the leases taken first last. A target named twice (aliases the
     normaliser maps to one identity) gets one lease, recording the feeds listed
     under every alias. When an acquire fails, the
     leases already taken are released in reverse order and the error is raised.
@@ -1554,6 +1706,7 @@ class RunLeases:
                 if feed not in merged:
                     merged.append(feed)
         try:
+            self.start_heartbeat()
             for key in sorted(keyed):
                 target = keyed[key]
                 lease = TargetLease(
@@ -1580,9 +1733,12 @@ class RunLeases:
         return iter(self.leases.values())
 
     def start_heartbeat(self) -> LeaseHeartbeat:
-        self.heartbeat = LeaseHeartbeat(
-            self.leases.values(), self.settings.heartbeat_interval_seconds
-        ).start()
+        """Start renewing the leases; the running heartbeat when there is one."""
+
+        if self.heartbeat is None or not self.heartbeat.running:
+            self.heartbeat = LeaseHeartbeat(
+                self.leases.values(), self.settings.heartbeat_interval_seconds
+            ).start()
         return self.heartbeat
 
     def release_all(self, error: BaseException | None = None) -> None:

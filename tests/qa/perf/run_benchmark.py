@@ -3,7 +3,7 @@
 Not a pytest module (it is not collected). Run from the repository root:
 
     python tests/qa/perf/run_benchmark.py --rows 1000 100000 1000000 \
-        --out artifacts/enterprise-qa/evidence/performance
+        --out tests/reports/evidence/performance
 
 Every (tier, load type) runs in a fresh child process with its own JVM, warehouse and
 Derby metastore, so memory figures are not polluted by earlier runs. Per child:
@@ -55,7 +55,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--rows", type=int, nargs="+", default=[1000, 100000, 1000000])
     parser.add_argument("--load-types", nargs="+", default=LOAD_TYPES)
-    parser.add_argument("--out", default=str(REPO / "artifacts/enterprise-qa/evidence/performance"))
+    parser.add_argument("--out", default=str(REPO / "tests/reports/evidence/performance"))
     parser.add_argument("--master", default="local[4]")
     parser.add_argument("--driver-memory", default="8g")
     parser.add_argument("--shuffle-partitions", type=int, default=16)

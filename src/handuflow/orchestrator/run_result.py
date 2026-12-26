@@ -9,6 +9,7 @@ class RunStage(StrEnum):
 
     VALIDATION = "VALIDATION"
     LOAD_LEASE = "LOAD_LEASE"
+    RESTORE_HOLD = "RESTORE_HOLD"
     PRE_LOAD_CHECKS = "PRE_LOAD_CHECKS"
     POST_LOAD_CHECKS = "POST_LOAD_CHECKS"
     COMPLETED = "COMPLETED"
@@ -22,9 +23,12 @@ class RunResult:
     the post-load checks all passed; stage is then COMPLETED. Otherwise stage is
     where the run stopped and reason says why; error_code is the handu-flow error
     code of the stop: HF-LOAD-023 when another run holds a target's lease (then nothing was
-    loaded), the code of the first rule that failed in validation, None for failed checks.
+    loaded), HF-RESTORE-001 when a restore holds the runs (then too), the code of the first
+    rule that failed in validation, None for failed checks.
     report_path is where the run's load report (HTML) was written, or None when it is off
-    or could not be written.
+    or could not be written. restore_point_id is the restore point the run recorded: only
+    when every feed was loaded, also when a post-load check failed; None when restore points
+    are off or it could not be recorded.
     """
 
     run_id: str | None
@@ -33,3 +37,4 @@ class RunResult:
     reason: str | None = None
     error_code: str | None = None
     report_path: str | None = None
+    restore_point_id: str | None = None

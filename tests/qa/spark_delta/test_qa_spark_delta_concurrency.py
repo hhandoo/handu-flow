@@ -138,7 +138,7 @@ def test_target_append_during_merge_fails_cleanly_and_rerun_converges(
         assert recorded == last, "progress must not be recorded without the data"
         assert "Concurrent" in type(error).__name__ or "Concurrent" in str(error), repr(error)
     # The evidence file records which side lost and the exception type.
-    out = Path(__file__).resolve().parents[3] / "artifacts/enterprise-qa/evidence/spark_delta"
+    out = Path(__file__).resolve().parents[2] / "reports/evidence/spark_delta"
     out.mkdir(parents=True, exist_ok=True)
     (out / "concurrent_target_append_during_merge.txt").write_text(
         f"load error: {type(error).__name__ if error else None}: {str(error)[:600] if error else ''}\n"

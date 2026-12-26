@@ -35,6 +35,7 @@ def test_run_stages_are_the_documented_ones() -> None:
     assert [stage.value for stage in handuflow.RunStage] == [
         "VALIDATION",
         "LOAD_LEASE",
+        "RESTORE_HOLD",
         "PRE_LOAD_CHECKS",
         "POST_LOAD_CHECKS",
         "COMPLETED",

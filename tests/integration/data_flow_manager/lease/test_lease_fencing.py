@@ -254,7 +254,11 @@ def test_unfenced_steps_are_checked_against_the_log(rig: LeaseRig) -> None:
     assert read_lease_state(rig.spark, table, 50).epoch == 2
 
 
-def test_a_commit_needs_the_commit_margin_of_local_validity(rig: LeaseRig) -> None:
+def test_a_commit_needs_the_commit_margin_of_local_validity(
+    rig: LeaseRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check first tries to renew the lease; without a renewal the commit is refused."""
+
     table = rig.table()
     clock = FakeClock()
     holder = lease(rig.spark, table, "holder", clock=clock, sleep=clock.sleep)
@@ -262,8 +266,14 @@ def test_a_commit_needs_the_commit_margin_of_local_validity(rig: LeaseRig) -> No
     version = latest_version(rig.spark, table)
     clock.advance(holder.settings.duration_seconds - holder.settings.commit_margin_seconds + 1)
 
-    with pytest.raises(DataFlowError) as caught:
-        holder.fenced_write("append")
+    def refused(*_: object, **__: object) -> None:
+        raise RuntimeError("the store does not answer")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("handuflow.data_flow_manager.lease.renew_on_driver", refused)
+        patch.setattr("handuflow.data_flow_manager.lease.commit_empty", refused)
+        with pytest.raises(DataFlowError) as caught:
+            holder.fenced_write("append")
     assert caught.value.code == LoadErrors.TARGET_LEASE_LOST.code
     assert "commit margin" in caught.value.context["reason"]
     assert latest_version(rig.spark, table) == version

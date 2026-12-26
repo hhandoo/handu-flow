@@ -584,7 +584,9 @@ class EnforceDataQualityChecks(FeedConfigurationValidation):
 
         threshold = float(value)
 
-        if threshold < 0 or threshold >= 1:
+        # Not "threshold < 0 or threshold >= 1": NaN passes that, and no share of failed
+        # rows is greater than NaN, so the check could never fail.
+        if not 0 <= threshold < 1:
             logger.warning(
                 "threshold must be between 0 and 1: %s",
                 yml_file.uri,

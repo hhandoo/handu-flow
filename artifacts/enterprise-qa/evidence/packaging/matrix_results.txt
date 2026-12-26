@@ -1,5 +1,0 @@
-v_w43 e2e_rc=0 smoke_rc=0 "pyspark": "4.3.0"
-v_sd43 e2e_rc=0 smoke_rc=0 "pyspark": "4.3.0"
-v_414 e2e_rc=1(attempt1: ivy could not resolve delta-spark_4.1_2.13 - transient; rerun below) smoke_rc=0
-v_414 e2e_rc(rerun)=0 "pyspark": "4.1.4"
-v_421 e2e_rc=0 smoke_rc=0 "pyspark": "4.2.1"

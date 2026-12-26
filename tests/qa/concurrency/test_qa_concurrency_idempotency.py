@@ -30,6 +30,7 @@ from hf_qa_concurrency_harness import (
     run_project,
 )
 from hf_qa_helpers import (
+    RESTORE_POINTS,
     Project,
     World,
     assert_same_rows,
@@ -73,6 +74,8 @@ def _state(world: World) -> dict:
         }
         state[table] = {"history": history(spark, table), "rows": rows, "properties": props}
     for r in spark.sql(f"SHOW TABLES IN {world.staging_db}").collect():
+        if r["tableName"] == RESTORE_POINTS:  # one row more after every complete run
+            continue
         staging = f"{world.staging_db}.{r['tableName']}"
         state[staging] = {"history": history(spark, staging)}
     return state

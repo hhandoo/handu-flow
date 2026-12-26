@@ -12,6 +12,21 @@ starting a release, rename `Unreleased` to the version and date.
 
 ### Added
 
+- **System restore.** Each run that loaded every feed records a restore point
+  (`RunResult.restore_point_id`). `Orchestrator.restore()` puts all targets back to it
+  together, or none: every table is checked first, and a failure is rolled back. Afterwards
+  runs load nothing (`RunStage.RESTORE_HOLD`, `HF-RESTORE-001`) until
+  `release_restore_hold()`; `undo_restore()` goes back to the state before. Also
+  `list_restore_points()`, `validate_restore_point()`, `restore_history()`, `RestoreError`
+  and `HF-RESTORE-001` to `009`. See `docs/restore.md`. **Runs now write a small metadata
+  table,** `t_system_restore`, to the staging schema; the first restore adds
+  `t_system_restore_history`.
+- `[RESTORE]` section of config.ini (`enabled`; invalid values raise `HF-CONFIGURATION-009`).
+- `[ORCHESTRATION]` section of config.ini with `max_parallel_feeds` (default 32, 1 to 256;
+  invalid values raise `HF-CONFIGURATION-008`).
+- Target property `handuflow.staleColumns` (`INCREMENTAL_CDC` and `SCD_TYPE_2`).
+- `Orchestrator(..., storage_provider=...)` reads the project folder, and writes its logs and
+  reports, with your own `StorageProvider`.
 - **Load report.** Every run writes `outbound/<date>/<run id>/load_report.html` to the project
   folder: a zoomable diagram of all feeds with their source, target, checks, changed rows and
   errors, tables, a timeline, and the versions in use beside the supported ones.
@@ -65,6 +80,26 @@ starting a release, rename `Unreleased` to the version and date.
 
 ### Changed
 
+- **`enforce_schema` enforces `nullable: false`.** A load that would write `NULL` to such a
+  field fails with `ENFORCE_SCHEMA_MISMATCH` (`HF-LOAD-005`) before the target is written; it
+  used to load the `NULL`. **Before upgrading,** look for feeds with `nullable: false` whose
+  source holds `NULL` in that field, and correct the source or write `nullable: true`. Rows
+  already in a target are not checked.
+- A target column that took its `VARCHAR(n)` or `CHAR(n)` limit over from the source gets the
+  longer limit, or `STRING`, when the source column did. A limit you gave the target yourself
+  stays.
+- `INCREMENTAL_CDC` and `SCD_TYPE_2` stop with `SCHEMA_CHANGE_INCOMPATIBLE` when a `CHAR(n)`
+  source column became `VARCHAR` or `STRING`. They kept the blank-padded values: a changed key
+  got a second row and a deleted one stayed. Set `handuflow.nextLoadMode` once, as the error says.
+- A Delta history that cannot be read stops the load: `SOURCE_UNREADABLE` (`HF-LOAD-009`) for
+  the source. Every such error was taken for "no version" before, which reloaded a target, or
+  left the progress of a load that reported success unrecorded.
+- The `null_check`, `not_blank_check` and `range_check` of a table share one scan.
+- `SCD_TYPE_2` no longer reads the validity times of the whole target on every load, and no
+  load reads the target's whole history to count its rows.
+- At most 32 feeds of a wave load at once; there was no limit before.
+- Every quality check reads its table once instead of two or three times. The change set of
+  a keyed load no longer shuffles all keys of the target.
 - `custom_check` queries must be exactly one read-only query each. A statement (`DROP`,
   `DELETE`, `INSERT`, ...), which used to run, is refused before anything runs:
   `HF-DATA-QUALITY-018`. (QA C16)
@@ -90,6 +125,37 @@ starting a release, rename `Unreleased` to the version and date.
   `HF-VALIDATION-065`; PyYAML kept the last block silently. (QA NEW-validation-1)
 
 ### Fixed
+
+- **Rows the caller wrote after a run could be lost.** After a run with a `delta.appendOnly`
+  target, the Spark session of the lease stayed the active one. Later Delta appends through
+  `SparkSession.getActiveSession()` carried its transaction id, and Delta skipped them
+  without an error.
+- **`INCREMENTAL_CDC` and `SCD_TYPE_2` left old or missing values in a column** without an
+  error in three cases: a field added to `enforce_schema`, a column dropped and added again
+  with a load in between, and a struct field dropped and added again. These loads now fail
+  with `SCHEMA_CHANGE_INCOMPATIBLE` before anything is written; set `handuflow.nextLoadMode`
+  to load the column. If one of these cases happened to you with an earlier release, set the
+  property once: the target may still hold the wrong values.
+- `FULL_LOAD` reported `UNCHANGED` after `enforce_schema` was changed; it now reloads.
+- A long stage that used every task slot, or a long wait for another target, cost a healthy
+  run its lease (`HF-LOAD-024`), on every retry. The lease is now renewed from the first
+  acquire on, several targets at once, and again before a commit when too little is left. A
+  renewal no longer needs a Spark task, so another run cannot take the lease over during the
+  stage either.
+- A quality check on a column written in another letter case than the table's was refused
+  with `COLUMN_NOT_FOUND`.
+- The links of the README did not work on PyPI.
+- A load failed on every run after a source `VARCHAR(n)` was given a larger limit.
+- `INCREMENTAL_CDC` and `SCD_TYPE_2` failed for a column name with a dot.
+- A check with `threshold: .nan` could never fail. It is rejected (`HF-VALIDATION-094`).
+- `range_check` with `spark_timestamp_format` was an hour off around a clock change in the
+  driver's time zone, wrong before 1582, and failed for `0001-01-01` and `9999-12-31`.
+- Quality checks failed for a column name with a dot, and `duplicate_check` for a column
+  called `count`.
+- `log_retention_days` above about 739,000 stopped every run after the first.
+- A feed file that cannot be read gives `HF-VALIDATION-064`, and an impossible date
+  `HF-VALIDATION-065`, instead of "unexpected error". Feed validation messages name the file.
+- The load report could not be opened when a range bound was `.inf`.
 
 - Of two runs of one project that started together, one could stop with `LOGGER_ERROR` before it
   loaded anything, because both deleted the same expired log folder, or lose its first log line.

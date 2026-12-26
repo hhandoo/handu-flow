@@ -40,6 +40,7 @@ from hf_qa_concurrency_harness import (
     target_version,
 )
 from hf_qa_helpers import (
+    RESTORE_POINTS,
     Project,
     World,
     assert_same_rows,
@@ -215,7 +216,9 @@ def test_ten_feeds_in_one_parallel_wave_match_the_oracle_on_every_trial(
 
         # One staging table per target (docs/CONFIGURATION.md [STAGING_LAYER]).
         staging = [
-            r["tableName"] for r in spark.sql(f"SHOW TABLES IN {world.staging_db}").collect()
+            r["tableName"]
+            for r in spark.sql(f"SHOW TABLES IN {world.staging_db}").collect()
+            if r["tableName"] != RESTORE_POINTS
         ]
         assert len(staging) == len(set(staging)) == len(FEEDS), staging
         # One log file per run, named after its run id; 10 feed threads logged through

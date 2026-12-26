@@ -130,6 +130,7 @@ def sample(count: int, shape: str, *, fails: bool = False) -> dict[str, Any]:
             "environment": "production", "project": "handuflow_dir",
             "status": "failed" if fails else "succeeded",
             "stage": "LOAD" if fails else "COMPLETED", "reason": reason, "error_code": None,
+            "restore_point_id": None if fails else "HFRP-3f2b8c1e-9d4a-4c2e-8f1a-2b7c9e0d4a61",
             "started_at": start.isoformat(), "finished_at": at.isoformat(),
             "duration_seconds": (at - start).total_seconds(),
         },

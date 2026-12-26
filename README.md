@@ -8,7 +8,7 @@
 [![Latest release](https://img.shields.io/github/v/release/hhandoo/handu-flow?sort=semver)](https://github.com/hhandoo/handu-flow/releases)
 [![PyPI](https://img.shields.io/pypi/v/handu-flow)](https://pypi.org/project/handu-flow/)
 [![Python](https://img.shields.io/pypi/pyversions/handu-flow)](https://pypi.org/project/handu-flow/)
-[![License: MIT](https://img.shields.io/github/license/hhandoo/handu-flow)](LICENSE)
+[![License: MIT](https://img.shields.io/github/license/hhandoo/handu-flow)](https://github.com/hhandoo/handu-flow/blob/main/LICENSE)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
 **Load Delta Lake tables from YAML, with loads that are safe to re-run.**
@@ -78,7 +78,7 @@ are [not verified yet](#limits-to-know-before-you-adopt-it).
   invalid project stops before any data is read or written.
 - **Safe incremental loads.** The change-feed load types read Delta Change Data Feed
   ranges, keep track of the last loaded source version on the target, and are safe to
-  re-run after an interruption (see [docs/load-types.md](docs/load-types.md)).
+  re-run after an interruption (see [docs/load-types.md](https://github.com/hhandoo/handu-flow/blob/main/docs/load-types.md)).
 - **Every run explains itself.** A report shows all feeds as a zoomable diagram, with the
   rows each one changed, its checks, and the reason when something failed.
 - **Always through staging.** Every load writes a staging table first and then loads the
@@ -90,14 +90,14 @@ are [not verified yet](#limits-to-know-before-you-adopt-it).
 |---|---|
 | A target changes in one commit or not at all | Rows go to a staging table first; the target is written by one Delta commit |
 | Re-running after a crash neither duplicates nor loses rows | The loaded source version is recorded on the target, and every load type can repeat a range safely |
-| Two overlapping runs do not overwrite each other | Each target has a lease, and a run that lost it cannot commit its data ([exact scope](docs/load-types.md#overlapping-runs)) |
-| The rows checked are the rows loaded | Each Delta source that no feed of the run writes is pinned to one version for the whole run ([limits](docs/load-types.md#feeds-that-read-another-feeds-target)) |
+| Two overlapping runs do not overwrite each other | Each target has a lease, and a run that lost it cannot commit its data ([exact scope](https://github.com/hhandoo/handu-flow/blob/main/docs/load-types.md#overlapping-runs)) |
+| The rows checked are the rows loaded | Each Delta source that no feed of the run writes is pinned to one version for the whole run ([limits](https://github.com/hhandoo/handu-flow/blob/main/docs/load-types.md#feeds-that-read-another-feeds-target)) |
 | `INCREMENTAL_CDC` equals the source | After a load, the target's business columns hold the source snapshot at that version |
 | `SCD_TYPE_2` history is consistent | At most one current row per key, and versions of a key never overlap |
-| Failures can be handled in code | Every error is a `HanduflowError` with a stable code ([list](docs/ERROR_CODES.md)) |
+| Failures can be handled in code | Every error is a `HanduflowError` with a stable code ([list](https://github.com/hhandoo/handu-flow/blob/main/docs/ERROR_CODES.md)) |
 
 The full contract, with the conditions for each point, is in
-[docs/load-types.md](docs/load-types.md).
+[docs/load-types.md](https://github.com/hhandoo/handu-flow/blob/main/docs/load-types.md).
 
 ## Limits to know before you adopt it
 
@@ -112,15 +112,16 @@ The full contract, with the conditions for each point, is in
   blocked. On S3 with several drivers, Delta itself needs a log store that supports it.
 - **Change-feed loads need Delta sources** with the Change Data Feed enabled.
 - **Configuration is trusted.** Feed files can contain SQL that reads anything your Spark
-  session can read. Review them like code ([SECURITY.md](SECURITY.md)).
-- **No restore points.** They are [designed](docs/restore.md) but not implemented.
+  session can read. Review them like code ([SECURITY.md](https://github.com/hhandoo/handu-flow/blob/main/SECURITY.md)).
+- **Restore points reach back about 7 days** with the default `vacuum_hours`, and are not a
+  backup: they need the old files of the tables ([details](https://github.com/hhandoo/handu-flow/blob/main/docs/restore.md#how-far-back-you-can-restore)).
 - **`APPEND_LOAD` can refuse to guess.** Delta's change feed returns text that is not valid
   UTF-8, and some very old dates, changed. handu-flow takes such rows from the table; where
   that is not certain the load stops with `HF-LOAD-012`
-  ([details](docs/load-types.md#values-the-change-feed-alters)).
+  ([details](https://github.com/hhandoo/handu-flow/blob/main/docs/load-types.md#values-the-change-feed-alters)).
 
 All confirmed defects of the last quality round are fixed
-([register](artifacts/enterprise-qa/DEFECT_REGISTER.md)).
+([register](https://github.com/hhandoo/handu-flow/blob/main/artifacts/enterprise-qa/DEFECT_REGISTER.md)).
 
 It is a poor fit if you need streaming, a hosted service with a user interface, or
 ingestion from APIs and databases: handu-flow loads from tables Spark can already read.
@@ -135,12 +136,11 @@ Implemented in this release:
 | Data quality | `null_check`, `not_blank_check`, `duplicate_check`, `range_check`, `custom_check` (SQL), each as `PRE_LOAD` or `POST_LOAD`, with optional failure thresholds |
 | Orchestration | Feed dependencies (`depends_on`) planned into waves; feeds in the same wave load in parallel threads |
 | Feed options | Primary or composite keys, partition columns, `OPTIMIZE` with `ZORDER BY`, `VACUUM` retention, schema enforcement (`enforce_schema`), custom SQL selection (`FULL_LOAD` only) |
+| Restore | A restore point after each complete run; `restore()` puts all targets back to it together, `undo_restore()` takes that back ([docs/restore.md](https://github.com/hhandoo/handu-flow/blob/main/docs/restore.md)) |
 | Metadata | Row-level audit columns (`__x_run_id`, `__x_row_hash`, `__x_source_version`, …) and Delta table properties recording load progress |
 | Reporting | An HTML page and a JSON file per run: feed diagram, changed rows, checks, timeline, versions |
 | Platform | `config.ini` driven configuration, standard or rotating log files per run, a storage abstraction with a local-filesystem provider |
-| Errors | One exception hierarchy (`HanduflowError`) with stable error codes ([docs/ERROR_CODES.md](docs/ERROR_CODES.md)) |
-
-Designed but **not implemented** yet: system restore points ([docs/restore.md](docs/restore.md)).
+| Errors | One exception hierarchy (`HanduflowError`) with stable error codes ([docs/ERROR_CODES.md](https://github.com/hhandoo/handu-flow/blob/main/docs/ERROR_CODES.md)) |
 
 ## Architecture
 
@@ -156,7 +156,7 @@ Orchestrator.run()
  └─ write_report            outbound/<date>/<run id>/load_report.html and .json
 ```
 
-Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Details: [docs/ARCHITECTURE.md](https://github.com/hhandoo/handu-flow/blob/main/docs/ARCHITECTURE.md).
 
 ## Compatibility
 
@@ -188,7 +188,7 @@ storage will differ. "Next load" has 2 % changed rows.
 | 10,000,000 | 23 to 29 s | 12 to 20 s | 3 to 4 s |
 
 The ranges cover the four load types. A fixed cost of some seconds per feed dominates small
-loads. Details: [performance report](artifacts/enterprise-qa/PERFORMANCE_REPORT.md).
+loads. Details: [performance report](https://github.com/hhandoo/handu-flow/blob/main/artifacts/enterprise-qa/PERFORMANCE_REPORT.md).
 
 ## Installation
 
@@ -201,7 +201,7 @@ pip install "handu-flow[spark]"
 On a managed Spark platform that already ships PySpark and Delta Lake, install without
 the extra so the platform's own Spark is used: `pip install handu-flow`.
 
-More options (extras, from source, from a wheel): [docs/INSTALLATION.md](docs/INSTALLATION.md).
+More options (extras, from source, from a wheel): [docs/INSTALLATION.md](https://github.com/hhandoo/handu-flow/blob/main/docs/INSTALLATION.md).
 
 ## Quick start
 
@@ -295,19 +295,20 @@ if not result.success:
 The change-feed load types need the Delta Change Data Feed on the source table:
 `ALTER TABLE raw.customers SET TBLPROPERTIES (delta.enableChangeDataFeed = true)`.
 
-A runnable example with three dependent feeds is in [examples/](examples/run_example.py). The
-[user guide](docs/USER_GUIDE.md) continues from here: load types, checks, scheduling, and what
+A runnable example with three dependent feeds is in [examples/](https://github.com/hhandoo/handu-flow/blob/main/examples/run_example.py). The
+[user guide](https://github.com/hhandoo/handu-flow/blob/main/docs/USER_GUIDE.md) continues from here: load types, checks, scheduling, and what
 to do when a run stops.
 
 ## Configuration
 
 - `config.ini`: `[DEFAULT]` (system name, environment), `[STAGING_LAYER]` (where staging
   tables go) and `[LOGGING]` (log type, location, level, rotation, retention). Optional:
-  `[LOAD_LEASE]` (overlapping runs) and `[OUTBOUND]` (the load report).
+  `[LOAD_LEASE]` (overlapping runs), `[ORCHESTRATION]` (parallel loads) and `[OUTBOUND]`
+  (the load report).
 - One YAML file per feed under `feed_configuration/`: `feed_meta`, `load_details`,
   `source`, `target`, `feed_specs` and `data_quality_checks`.
 
-Every key, its type and its validation rule: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+Every key, its type and its validation rule: [docs/CONFIGURATION.md](https://github.com/hhandoo/handu-flow/blob/main/docs/CONFIGURATION.md).
 
 ## Load types
 
@@ -319,7 +320,7 @@ Every key, its type and its validation rule: [docs/CONFIGURATION.md](docs/CONFIG
 | `SCD_TYPE_2` | changes since the last load, reduced to one per key | one `MERGE` that closes old versions and opens new ones |
 
 The full contract, including keys, re-runs, schema changes and source restores:
-[docs/load-types.md](docs/load-types.md).
+[docs/load-types.md](https://github.com/hhandoo/handu-flow/blob/main/docs/load-types.md).
 
 ## Data quality checks
 
@@ -348,11 +349,11 @@ file that works offline in any browser:
 
 `load_report.json` holds the same facts for your own tools. The report is written after the
 loads and can never fail or change a run. Settings and details:
-[docs/RUN_REPORT.md](docs/RUN_REPORT.md).
+[docs/RUN_REPORT.md](https://github.com/hhandoo/handu-flow/blob/main/docs/RUN_REPORT.md).
 
 ## Desktop app
 
-[configurator/](configurator/README.md) is a Windows app that guides you through `config.ini`
+[configurator/](https://github.com/hhandoo/handu-flow/blob/main/configurator/README.md) is a Windows app that guides you through `config.ini`
 and the feed files and checks them with handu-flow's own rules, without Spark or Java. It is
 built separately and is not part of the Python package.
 
@@ -360,27 +361,28 @@ built separately and is not part of the Python package.
 
 | Read | For |
 |---|---|
-| [User guide](docs/USER_GUIDE.md) | The whole way from installing to production |
-| [Configuration](docs/CONFIGURATION.md) | Every key of `config.ini` and the feed files |
-| [Load types](docs/load-types.md) | What each load type guarantees, and recovery |
-| [Load report](docs/RUN_REPORT.md) | The page and the JSON file each run writes |
-| [Error codes](docs/ERROR_CODES.md) | Every `HF-*` code |
-| [API reference](docs/API_REFERENCE.md) | Public classes and functions |
-| [Architecture](docs/ARCHITECTURE.md) | How a run works inside |
-| [Installation](docs/INSTALLATION.md), [Development](docs/DEVELOPMENT.md), [Testing](docs/TESTING.md), [Releases](docs/RELEASE_PROCESS.md) | Setting up, contributing, publishing |
+| [User guide](https://github.com/hhandoo/handu-flow/blob/main/docs/USER_GUIDE.md) | The whole way from installing to production |
+| [Configuration](https://github.com/hhandoo/handu-flow/blob/main/docs/CONFIGURATION.md) | Every key of `config.ini` and the feed files |
+| [Load types](https://github.com/hhandoo/handu-flow/blob/main/docs/load-types.md) | What each load type guarantees, and recovery |
+| [Load report](https://github.com/hhandoo/handu-flow/blob/main/docs/RUN_REPORT.md) | The page and the JSON file each run writes |
+| [Error codes](https://github.com/hhandoo/handu-flow/blob/main/docs/ERROR_CODES.md) | Every `HF-*` code |
+| [API reference](https://github.com/hhandoo/handu-flow/blob/main/docs/API_REFERENCE.md) | Public classes and functions |
+| [Architecture](https://github.com/hhandoo/handu-flow/blob/main/docs/ARCHITECTURE.md) | How a run works inside |
+| [Installation](https://github.com/hhandoo/handu-flow/blob/main/docs/INSTALLATION.md), [Development](https://github.com/hhandoo/handu-flow/blob/main/docs/DEVELOPMENT.md), [Testing](https://github.com/hhandoo/handu-flow/blob/main/docs/TESTING.md), [Releases](https://github.com/hhandoo/handu-flow/blob/main/docs/RELEASE_PROCESS.md) | Setting up, contributing, publishing |
 
 ## API overview
 
 | Name | Purpose |
 |---|---|
 | `Orchestrator(spark, directory).run() -> RunResult` | Run the whole lifecycle |
-| `RunResult` | Outcome: `run_id`, `success`, `stage` (a `RunStage`), `reason`, `error_code`, `report_path` |
+| `RunResult` | Outcome: `run_id`, `success`, `stage` (a `RunStage`), `reason`, `error_code`, `report_path`, `restore_point_id` |
+| `Orchestrator.restore(restore_point_id)`, `undo_restore()`, `release_restore_hold()` | Put all targets back to the state after an earlier run |
 | `SystemConfigurator(directory, spark)` | Read `config.ini` and build a `ConfigurationContext` |
 | `ValidationRunner(context).run()` | Validate a project without loading anything |
 | `DataQualityManager(context).run("PRE_LOAD")` | Run one phase of the data quality checks |
 | `HanduflowError` and subclasses | Errors with `code`, `message` and context |
 
-Full reference: [docs/API_REFERENCE.md](docs/API_REFERENCE.md).
+Full reference: [docs/API_REFERENCE.md](https://github.com/hhandoo/handu-flow/blob/main/docs/API_REFERENCE.md).
 
 ## Errors and logging
 
@@ -388,7 +390,7 @@ Full reference: [docs/API_REFERENCE.md](docs/API_REFERENCE.md).
   quality check fails. A load failure is logged and raised (`DataFlowError`, code
   `HF-DISPATCH-002`, with the original error chained).
 - All handu-flow errors are `HanduflowError` subclasses with a stable `code`
-  ([docs/ERROR_CODES.md](docs/ERROR_CODES.md)).
+  ([docs/ERROR_CODES.md](https://github.com/hhandoo/handu-flow/blob/main/docs/ERROR_CODES.md)).
 - Each run logs to `<directory>/<log_directory_name>/YYYY/MM/DD/<log_file_name>_<run_id>.log`
   (with `type = rotating`, all runs log to `<log_directory_name>/<log_file_name>.log`) through Python `logging`, with the logger named after `system_name`.
 
@@ -426,27 +428,27 @@ pytest tests/integration            # Spark + Delta on small local tables
 pytest tests/qa                     # adversarial, failure and concurrency tests (slow)
 ```
 
-Details, including the opt-in scale tests: [docs/TESTING.md](docs/TESTING.md).
+Details, including the opt-in scale tests: [docs/TESTING.md](https://github.com/hhandoo/handu-flow/blob/main/docs/TESTING.md).
 
 ## Development
 
-See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+See [docs/DEVELOPMENT.md](https://github.com/hhandoo/handu-flow/blob/main/docs/DEVELOPMENT.md) and [CONTRIBUTING.md](https://github.com/hhandoo/handu-flow/blob/main/CONTRIBUTING.md).
 Development happens on `dev`; `main` holds released code.
 
 ## Versioning and releases
 
 handu-flow follows [Semantic Versioning](https://semver.org/). The version comes from the
 Git tag (`vMAJOR.MINOR.PATCH`). Releases are started by hand and published to PyPI with
-Trusted Publishing; see [docs/RELEASE_PROCESS.md](docs/RELEASE_PROCESS.md) and
-[CHANGELOG.md](CHANGELOG.md).
+Trusted Publishing; see [docs/RELEASE_PROCESS.md](https://github.com/hhandoo/handu-flow/blob/main/docs/RELEASE_PROCESS.md) and
+[CHANGELOG.md](https://github.com/hhandoo/handu-flow/blob/main/CHANGELOG.md).
 
 ## Security
 
-Please report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+Please report vulnerabilities privately as described in [SECURITY.md](https://github.com/hhandoo/handu-flow/blob/main/SECURITY.md).
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/hhandoo/handu-flow/blob/main/LICENSE).
 
 handu-flow is an independent project. It is not affiliated with, sponsored by or endorsed
 by the Apache Software Foundation, the Delta Lake project, the Linux Foundation or

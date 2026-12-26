@@ -189,10 +189,9 @@ SDIST_TOP_LEVEL = {
 
 def test_sdist_top_level_is_an_allow_list() -> None:
     """MANIFEST.in: "The source distribution ships the library, its tests and docs;
-    repository tooling and local artefacts (including QA evidence under artifacts/) stay
-    out." Guard for C69 (the existing packaging tests only deny-list a few patterns; a
-    scratch-clone experiment shipped uat_test/, .claude/ and reports/ unnoticed - see
-    artifacts/enterprise-qa/evidence/packaging/c69_*). Here: an allow-list of top-level
+    repository tooling and local artefacts (including the QA documents under artifacts/)
+    stay out." Guard for C69 (the existing packaging tests only deny-list a few patterns; a
+    scratch-clone experiment shipped uat_test/, .claude/ and reports/ unnoticed). Here: an allow-list of top-level
     entries, plus no evidence/run files anywhere."""
     names = sdist_relative(sdist_names())
     tops = {n.split("/")[0] for n in names}
@@ -214,7 +213,7 @@ def test_sdist_tests_do_not_need_pruned_directories() -> None:
     sdist does not contain. tests/integration/platform/validation/rules/
     test_validation_load_and_addresses.py::test_sandbox_feeds_pass copies
     ``examples/handuflow_dir`` and fails with FileNotFoundError when run from the extracted
-    sdist (evidence: artifacts/enterprise-qa/evidence/packaging/sdist_suite_run.log)."""
+    sdist."""
     import tarfile
 
     sdist = one_dist("*.tar.gz")
