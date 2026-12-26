@@ -154,6 +154,18 @@ def lock_first_page() -> None:
         stay_on_first_page_qt(BrowserView)
 
 
+def icon_file() -> str | None:
+    """Only Linux needs one: Windows shows the icon of the exe and macOS that of the app.
+
+    pywebview gives the file to .NET's ``Icon`` on Windows, which takes no PNG: the program
+    would end while it makes the window.
+    """
+
+    if not sys.platform.startswith("linux"):
+        return None
+    return str(Path(__file__).parent / "ui" / "logo.png")
+
+
 def open_window(folder: str | None, test_report: str | None = None) -> int:
     if sys.platform == "win32" and not windows_renderer_ready():
         show_message(
@@ -189,10 +201,8 @@ def open_window(folder: str | None, test_report: str | None = None) -> int:
         background_color=SPLASH_COLOR,
     )
     frame.attach(window)
-    # Windows shows the icon of the exe and macOS that of the app; Linux needs the file.
-    icon = str(Path(__file__).parent / "ui" / "logo.png")
     options: dict[str, Any] = {
-        "http_server": False, "private_mode": True, "debug": False, "icon": icon,
+        "http_server": False, "private_mode": True, "debug": False, "icon": icon_file(),
     }  # fmt: skip
     if sys.platform.startswith("linux"):
         options["gui"] = "qt"
@@ -200,9 +210,28 @@ def open_window(folder: str | None, test_report: str | None = None) -> int:
         webview.start(**options)
         return _end(app, 0)
     result: dict[str, Any] = {"ok": False, "error": "the window closed too early"}
-    webview.start(_test_window, (window, frame, result), **options)
-    Path(test_report).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    target = Path(test_report)
+    write_report(target, result)
+    if sys.platform == "win32":
+        report_crash(target, result)
+    webview.start(_test_window, (window, frame, result, target), **options)
+    write_report(target, result)
     return _end(app, 0 if result["ok"] else 1)
+
+
+def write_report(target: Path, result: dict[str, Any]) -> None:
+    target.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+
+
+def report_crash(target: Path, result: dict[str, Any]) -> None:
+    """An error in .NET's own threads ends the program at once and names no reason."""
+
+    from System import AppDomain
+
+    def on_error(sender: Any, args: Any) -> None:
+        write_report(target, result | {"ok": False, "error": f"crash: {args.ExceptionObject}"})
+
+    AppDomain.CurrentDomain.UnhandledException += on_error
 
 
 def _end(app: App, code: int) -> int:
@@ -233,12 +262,13 @@ _STATE = """JSON.stringify({
   marked: window.hf_test === 1, bridge: typeof window.pywebview.api.call})"""
 
 
-def _test_window(window: Any, frame: Frame, result: dict[str, Any]) -> None:
+def _test_window(window: Any, frame: Frame, result: dict[str, Any], report: Path) -> None:
     """Runs beside the real window: is the page shown, does Python answer, does it stay?"""
 
     # A browser that never answers must not hang the check.
     def give_up() -> None:
-        print(json.dumps(result | {"error": "no answer from the window"}), file=sys.stderr)
+        late = "the window did not close" if result["ok"] else "no answer from the window"
+        write_report(report, result | {"ok": False, "error": late})
         os._exit(3)
 
     timer = threading.Timer(90, give_up)
@@ -293,7 +323,7 @@ def _test_window(window: Any, frame: Frame, result: dict[str, Any]) -> None:
             False,
         ):
             raise AssertionError("the page did not notice that the window was maximized")
-        result["mouse"] = _try_mouse(window)
+        result["mouse"] = _try_mouse(frame)
         # Closing with unsaved changes: the page must ask, in its own dialog.
         frame.dirty = True
         window.evaluate_js("dirty = true; 0")
@@ -313,7 +343,7 @@ def _test_window(window: Any, frame: Frame, result: dict[str, Any]) -> None:
     window.run_js("document.getElementById('window-close').click()")
 
 
-def _try_mouse(window: Any) -> dict[str, Any] | None:
+def _try_mouse(frame: Frame) -> dict[str, Any] | None:
     """Windows and macOS: move the window by its title bar and size it at a corner, with the
     real mouse. Only told, not judged: a computer may forbid programs to use the mouse."""
 
@@ -334,10 +364,22 @@ def _try_mouse(window: Any) -> dict[str, Any] | None:
             event = {"down": 1, "drag": 6, "up": 2}[kind]
             Quartz.CGEventPost(0, Quartz.CGEventCreateMouseEvent(None, event, (x, y), 0))
 
+    def measure() -> list[float]:
+        """Left, top, width and height, from the system: WebKit tells the page a wrong place."""
+
+        native = frame.window.native
+        if sys.platform == "win32":
+            at = native.Bounds
+            return [at.X, at.Y, at.Width, at.Height]
+        from AppKit import NSScreen
+
+        # Counted from the bottom of the first screen; the mouse counts from its top.
+        at, first = native.frame(), NSScreen.screens()[0].frame()
+        top = first.size.height - at.origin.y - at.size.height
+        return [at.origin.x, top, at.size.width, at.size.height]
+
     def place() -> list[float]:
-        found: list[float] = json.loads(
-            window.evaluate_js("JSON.stringify([screenX, screenY, innerWidth, innerHeight])")
-        )
+        found: list[float] = frame._on_window_thread(measure)
         return found
 
     def drag(x: float, y: float) -> list[float]:

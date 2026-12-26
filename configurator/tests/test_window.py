@@ -142,6 +142,24 @@ def test_the_bridge_sends_each_command_to_its_place() -> None:
     assert not wrong["ok"] and "Unknown edge" in wrong["message"]
 
 
+def test_only_linux_gets_a_picture_file_as_icon(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert Path(window_module.icon_file() or "").is_file()
+    for system in ("win32", "darwin"):
+        monkeypatch.setattr(sys, "platform", system)
+        assert window_module.icon_file() is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason=".NET is only used on Windows")
+def test_why_windows_gets_no_picture_file() -> None:
+    """Up to 0.1.0 it did, and no test opened the window there."""
+
+    from webview.platforms import winforms
+
+    with pytest.raises(Exception, match=r"(?i)icon|picture"):
+        winforms.Icon(str(UI / "logo.png"))
+
+
 def test_every_edge_has_its_part_of_the_frame() -> None:
     """Windows' numbers: https://learn.microsoft.com/windows/win32/inputdev/wm-nchittest"""
 
