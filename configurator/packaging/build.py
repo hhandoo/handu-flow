@@ -4,7 +4,7 @@
     python packaging/build.py --work <temporary folder> --out <result folder>
 
 Result: a zip on Windows (``installer.iss`` makes the installer from the same folder), a disk
-image on macOS, a tar.xz on Linux. The built app stays in ``<temporary folder>/dist``.
+image on macOS, a tar.xz and a deb on Linux. The built app stays in ``<temporary folder>/dist``.
 """
 
 from __future__ import annotations
@@ -159,7 +159,10 @@ def main() -> None:
             "--distpath", str(work / "dist"), "--workpath", str(work / "build"),
         ]
     )  # fmt: skip
-    print(package(work / "dist", out, match[1]))
+    result = package(work / "dist", out, match[1])
+    print(result)
+    if sys.platform.startswith("linux"):
+        print(debian_package(work / "dist" / NAME, work / "deb", out, match[1]))
 
 
 def system_libraries(folder: Path, work: Path, target: Path) -> None:
@@ -228,6 +231,90 @@ def package(built: Path, out: Path, version: str) -> Path:
         packer.stdin.close()
     if packer.wait(timeout=600):
         raise SystemExit("xz failed")
+    return target
+
+
+# What the app takes from the system instead of bringing it along. The workflow installs the
+# package on systems that have nothing else, and looks for a library that is missing.
+DEBIAN_NEEDS = (
+    "libdrm2", "libegl1", "libgbm1", "libgcc-s1", "libgl1", "libstdc++6", "libwayland-client0",
+    "libwayland-cursor0", "libwayland-egl1", "libwayland-server0", "libxcb-dri3-0", "libxcb1",
+)  # fmt: skip
+
+
+def debian_package(folder: Path, stage: Path, out: Path, version: str) -> Path:
+    """A package for Debian, Ubuntu and their relatives, for all users of a computer. It runs no
+    script when it is installed or removed."""
+
+    shutil.rmtree(stage, ignore_errors=True)  # of an earlier build
+    app = stage / "opt" / NAME
+    # install.sh is for the tar.xz: it copies the app into one user's own folder.
+    shutil.copytree(
+        folder, app, symlinks=True,
+        ignore=lambda place, names: ["install.sh"] if Path(place) == folder else [],
+    )  # fmt: skip
+    # Qt's browser creates this empty folder when root starts the app. As a part of the package
+    # it does not stay behind when the package is removed.
+    (app / "_internal/PySide6/Qt/resources/locales").mkdir(parents=True, exist_ok=True)
+    (stage / "usr" / "bin").mkdir(parents=True)
+    (stage / "usr" / "bin" / NAME).symlink_to(f"/opt/{NAME}/{NAME}")
+    texts = {
+        f"usr/share/applications/{NAME}.desktop": f"""\
+[Desktop Entry]
+Type=Application
+Name=handu-flow configurator
+Comment=Edit the configuration of a handu-flow project
+Exec=/opt/{NAME}/{NAME}
+Icon=/opt/{NAME}/_internal/handuflow_configurator/ui/logo.png
+Terminal=false
+Categories=Development;Database;
+""",
+        f"usr/share/doc/{NAME}/copyright": (
+            (ROOT.parent / "LICENSE").read_text(encoding="utf-8")
+            + f"\nThe licences of the parts from others are in /opt/{NAME}/licenses.\n"
+        ),
+    }
+    for name, text in texts.items():
+        (stage / name).parent.mkdir(parents=True)
+        (stage / name).write_text(text, encoding="utf-8")
+
+    machine = subprocess.run(
+        ["dpkg", "--print-architecture"], capture_output=True, text=True, check=True, timeout=60
+    ).stdout.strip()
+    # A Linux program needs at least the C library of the system it was built on.
+    needs = ", ".join([f"libc6 (>= {platform.libc_ver()[1]})", *DEBIAN_NEEDS])
+    size = 0
+    for path in stage.rglob("*"):
+        if path.is_symlink():
+            continue
+        # The rights of the user who builds must not reach the computers of others.
+        path.chmod(0o755 if path.is_dir() or path.stat().st_mode & 0o100 else 0o644)
+        size += path.stat().st_size if path.is_file() else 0
+    stage.chmod(0o755)
+    (stage / "DEBIAN").mkdir(mode=0o755)
+    (stage / "DEBIAN" / "control").write_text(
+        f"""\
+Package: {NAME}
+Version: {version}
+Architecture: {machine}
+Maintainer: handu-flow <hhandoo@users.noreply.github.com>
+Installed-Size: {size // 1024}
+Depends: {needs}
+Section: database
+Priority: optional
+Homepage: https://hhandoo.github.io/handu-flow/
+Description: Edit the configuration of a handu-flow project
+ Edits the configuration of a handu-flow project (Framework for Lakehouse Orchestration and
+ Workflows) in forms, and checks it with handu-flow's own validation. It runs no loads.
+""",
+        encoding="utf-8",
+    )
+    label = {"amd64": "x64"}.get(machine, machine)
+    target = out / f"{NAME}-{version}-linux-{label}.deb"
+    subprocess.run(
+        ["dpkg-deb", "--root-owner-group", "-Zxz", "--build", str(stage), str(target)],
+        check=True, timeout=900,
+    )  # fmt: skip
     return target
 
 
