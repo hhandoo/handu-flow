@@ -1,3 +1,8 @@
+---
+title: "Development: set up, conventions and pull requests"
+description: "How to set up handu-flow for development, the everyday commands, the code conventions, and the way from a pull request to a release."
+---
+
 # Development
 
 ## Set up
@@ -21,7 +26,7 @@ You also need Java 17 or 21 for the Spark tests.
 | Lint | `ruff check src tests examples scripts` |
 | Type check | `mypy` |
 | Fast tests | `pytest tests/unit` |
-| All tests | `pytest tests` (about 20 minutes; Spark and Delta on small tables) |
+| All tests | `pytest tests` (takes longer than `tests/integration` alone, since it includes `tests/qa`; Spark and Delta on small tables) |
 | Security lint | `bandit -c pyproject.toml -r src` |
 | Dependency audit | `pip-audit` |
 | Build | `python -m build` |
@@ -44,7 +49,7 @@ feature/x ──PR──▶ dev ──PR (release readiness)──▶ main ─�
 
 ## Code conventions
 
-- Python 3.13, type hints everywhere, `mypy` clean.
+- Python 3.12 and newer, type hints everywhere, `mypy` clean.
 - Ruff for formatting and linting (line length 100).
 - Errors: raise a `HanduflowError` subclass with an `ErrorDefinition` from the catalogs
   in `src/handuflow/platform/exceptions/errors/`. Add new codes at the end of a catalog;

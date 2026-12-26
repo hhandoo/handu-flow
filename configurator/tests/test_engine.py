@@ -100,12 +100,13 @@ def test_agrees_with_the_real_library(tmp_path: Path) -> None:
         assert not os.environ.get("HF_TEST_NEEDS_PYSPARK"), "PySpark is not installed"
         pytest.skip("needs PySpark, to compare with the library imported normally")
     folders = {}
+    own_runs = shutil.ignore_patterns("logs", "outbound")  # left by runs in these folders
     for number, (name, change) in enumerate(BROKEN.items()):
         folder = tmp_path / f"p{number}"
-        shutil.copytree(REPOSITORY / "examples" / "handuflow_dir", folder)
+        shutil.copytree(REPOSITORY / "examples" / "handuflow_dir", folder, ignore=own_runs)
         _break(folder, change)
         folders[name] = folder
-    folders["fixture"] = Path(shutil.copytree(FIXTURE, tmp_path / "fixture"))
+    folders["fixture"] = Path(shutil.copytree(FIXTURE, tmp_path / "fixture", ignore=own_runs))
 
     # Another process: here the library must stay without PySpark. Imports only, no Spark.
     result = subprocess.run(

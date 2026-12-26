@@ -11,6 +11,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 from pyspark.sql import SparkSession
@@ -449,3 +450,38 @@ def test_sandwich_ignores_unpinned_tables_and_propagates_errors(db: Db) -> None:
 
     with pytest.raises(ZeroDivisionError):
         guard_custom_check(db.spark, [view_pin], failing, feed_id="v", check="c")
+
+
+@pytest.mark.parametrize("table_format", ["csv", "delta"], ids=["declared", "declared_as_delta"])
+@pytest.mark.parametrize("view", [False, True], ids=["table", "view"])
+def test_files_added_during_the_session_are_seen(
+    db: Db, tmp_path: Path, table_format: str, view: bool
+) -> None:
+    """Spark keeps the file list of such a table: a second run loaded the old rows."""
+
+    folder = tmp_path / "landing"
+    folder.mkdir()
+    (folder / "one.csv").write_text("1,a\n", encoding="utf-8")
+    db.spark.sql(f"CREATE TABLE {db.fq('files')} (id INT, v STRING) USING csv LOCATION '{folder}'")
+    name = "files"
+    if view:
+        db.spark.sql(f"CREATE VIEW {db.fq('seen')} AS SELECT * FROM {db.fq('files')}")
+        name = "seen"
+    manifests = [db.manifest("a", db.address(name, table_format), "t")]
+
+    def resolve() -> None:
+        resolve_snapshot(db.spark, manifests, run_id="r", logger=db.logger)
+
+    resolve()
+    assert db.spark.table(db.fq(name)).count() == 1
+    (folder / "two.csv").write_text("2,b\n", encoding="utf-8")
+    resolve()
+    assert db.spark.table(db.fq(name)).count() == 2
+
+
+def test_a_missing_source_that_is_not_delta_is_left_to_its_load(
+    db: Db, caplog: pytest.LogCaptureFixture
+) -> None:
+    manifests = [db.manifest("a", db.address("nowhere", "csv"), "t")]
+    resolve_snapshot(db.spark, manifests, run_id="r", logger=db.logger)
+    assert "could not refresh" not in caplog.text

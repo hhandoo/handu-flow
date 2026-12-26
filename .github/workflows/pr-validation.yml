@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.13"]
+        python-version: ["3.12", "3.13"]
         include:
           # Not yet a supported version: reported, but does not block the merge.
           - python-version: "3.14"

@@ -1,3 +1,8 @@
+---
+title: "Python API reference"
+description: "The public Python API of handu-flow: Orchestrator, RunResult, validation, data quality checks, target leases, storage and errors."
+---
+
 # API reference
 
 The import package is `handuflow`. Everything listed under **Public API** is exported
@@ -23,7 +28,8 @@ Orchestrator.restore_history() -> list[RestoreEvent]                      # olde
 ```
 
 Runs the full lifecycle on a project directory ([ARCHITECTURE.md](ARCHITECTURE.md)).
-Validation and data quality failures are returned as `RunResult(success=False, …)`. A
+A failed validation, a failed data quality check, a target lease held by another run and a restore
+hold are returned as `RunResult(success=False, …)`. A
 load failure is logged and raised as `DataFlowError` (`HF-DISPATCH-002`) with the
 failing feed's exception as `__cause__`; a strategy that does not return a `LoadResult`
 is a failed feed (cause: `TypeError`). A data quality check that cannot run is not a
@@ -32,7 +38,7 @@ Spark task failure) is raised as `DataQualityError` (`HF-DATA-QUALITY-013`) with
 error as `__cause__`. Loads committed before a post-load check are not undone.
 
 `Orchestrator.report_path` is where the last run wrote its [load report](RUN_REPORT.md). Use it
-when `run()` raised and there is no `RunResult`.
+when `run()` raised and there is no `RunResult`. `Orchestrator.run_id` is the id of the last run.
 
 ### RunResult, RunStage
 
@@ -43,7 +49,8 @@ class RunResult:
     success: bool
     stage: RunStage         # where the run stopped
     reason: str | None = None
-    error_code: str | None = None  # of a held lease (HF-LOAD-023) or the first failed rule
+    error_code: str | None = None  # first failed rule, HF-LOAD-023 (held lease) or
+                                   # HF-RESTORE-001 (hold); None for failed checks
     report_path: str | None = None  # the run's load report (HTML); None when off or not written
     restore_point_id: str | None = None  # None when the run recorded no restore point
 
@@ -123,7 +130,8 @@ DataQualityManager(context).run(run_type: str = "PRE_LOAD") -> list[CheckResult]
 ```
 
 Runs every check group of the given `run_type` (`PRE_LOAD` or `POST_LOAD`) and returns
-one result per check, with the counts, the feed (`feed_identifier`) and whether it passed. `run_type` is matched
+one result per check, with the counts, the feed (`feed_identifier`) and whether it passed. The class
+`CheckResult` is not exported from `handuflow`. `run_type` is matched
 case-insensitively, ignoring surrounding whitespace; any other value raises
 `DataQualityError` `HF-DATA-QUALITY-016`. Feed files are read through the configured
 `StorageProvider`.

@@ -29,7 +29,9 @@ def example(tmp_path: Path) -> Path:
     Git on Windows may check the files out with CRLF; tests that need CRLF write it.
     """
 
-    folder = Path(shutil.copytree(REPOSITORY / "examples" / "handuflow_dir", tmp_path / "project"))
+    own_runs = shutil.ignore_patterns("logs", "outbound")  # left by running the example here
+    source = REPOSITORY / "examples" / "handuflow_dir"
+    folder = Path(shutil.copytree(source, tmp_path / "project", ignore=own_runs))
     for file in folder.rglob("*"):
         if file.suffix in {".ini", ".yml", ".yaml", ".sql"}:
             file.write_bytes(file.read_bytes().replace(b"\r\n", b"\n"))

@@ -68,6 +68,15 @@ def _remove_if_empty(directory: Path) -> None:
         directory.rmdir()
 
 
+def _ignore_missing(_function: object, _path: str, error: BaseException) -> None:
+    """For ``shutil.rmtree``: go on when another process deleted an entry first.
+
+    Python 3.13 does this by itself; Python 3.12 stops and leaves the rest of the folder.
+    """
+    if not isinstance(error, FileNotFoundError):
+        raise error
+
+
 def _private_temp_directory() -> Path:
     """Return this process's private temporary directory, creating it on first use.
 
@@ -176,7 +185,7 @@ class LocalStorageProvider(StorageProvider):
                 # Remove the link itself, never the tree it points to.
                 p.unlink()
             elif p.is_dir():
-                shutil.rmtree(p)
+                shutil.rmtree(p, onexc=_ignore_missing)
             elif p.exists():
                 p.unlink()
         except FileNotFoundError:

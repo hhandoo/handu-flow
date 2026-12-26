@@ -12,6 +12,7 @@ from delta.tables import DeltaTable
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
+from ..data_flow_manager.driver_commit import DriverCommitUnavailable, table_id_in_log
 from ..data_flow_manager.housekeeping import quiet_seconds, versions_with_same_rows
 from ..data_flow_manager.lease import (
     USER_METADATA_CONF,
@@ -191,8 +192,16 @@ def restore_problem(spark: SparkSession, target: str, wanted: TableState) -> str
     commit = _history(spark, target, newest - wanted.version + 1).get(wanted.version)
     if commit is None:
         return f"version {wanted.version} is no longer in its Delta log (log retention)"
-    # A table created again also has another id, which restore_table compares.
-    if int(commit["committed_at"]) != wanted.committed_at and _digest(commit) != wanted.commit:
+    # Two maintenance commits can look the same, so the id is compared as well. It is that of the
+    # version, not of the table now: a RESTORE also takes back a CREATE OR REPLACE. When the id
+    # cannot be told, restore_table still compares it, and what it did is rolled back.
+    try:
+        created_again = table_id_in_log(spark, target, wanted.version) != wanted.table_id
+    except DriverCommitUnavailable:
+        created_again = False
+    if created_again or (
+        int(commit["committed_at"]) != wanted.committed_at and _digest(commit) != wanted.commit
+    ):
         return (
             f"version {wanted.version} is another commit than the recorded one: the table was "
             "dropped and created again"

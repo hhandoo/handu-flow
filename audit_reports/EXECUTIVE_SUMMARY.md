@@ -13,6 +13,10 @@ of feeds or cloud platforms: those were not tested.
 | Fixed | 4 | 3 | 12 | 14 | 33 |
 | Open | 0 | 0 | 0 | 0 | 0 |
 
+The table counts the audit itself. The work on release 1.1.0 after it (26 December) found 10 more
+defects, 7 of them silent: wrong, missing, repeated or old rows, or a wrong check result. All are
+fixed; `CODE_AUDIT.md` lists them under "Found while preparing 1.1.0".
+
 Independent reviews of the fixes and of the restore found more defects, in code that was never
 released. All confirmed ones are fixed too; `CODE_AUDIT.md` lists them.
 
@@ -35,6 +39,8 @@ default settings it reaches back about 7 days. Contract and limits: `docs/restor
 1 was skipped because it needs root. One defect was fixed after it, and the 1,063
 tests of the affected areas ran again: 1,062 passed, and one ran out of time on the overloaded
 machine and passed when repeated alone. 543 unit tests and 8 tests with 2,000,000 rows passed.
+After the changes for 1.1.0, all 2,305 integration
+and QA tests ran again: 2,303 passed, none failed, 2 were skipped. 554 unit tests passed.
 `TEST_RESULTS.md` has the details, including the failures of the runs before.
 
 **Decisions of the owner, carried out:** `nullable: false` in `enforce_schema` is enforced, and the

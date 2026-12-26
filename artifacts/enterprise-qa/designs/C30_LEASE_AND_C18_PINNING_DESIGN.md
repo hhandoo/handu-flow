@@ -6,7 +6,7 @@ Correction after phase A: lease commits (acquire, renew, release, break) are cha
 
 Date: 2026-12-24. Targets: Python 3.13, `pyspark>=4.1,<5`, `delta-spark>=4.5,<5` (pyproject.toml). Experiments ran on pyspark 4.3.0 and delta 4.5.0, `local[2]`, on a heavily loaded shared 4-CPU machine with a local file system.
 
-Abbreviations: **V** = the source Delta version a run loads. **L** = the progress already recorded on the target (`handuflow.sourceVersion`). **Epoch** = lease generation number. **Scratch** = `/tmp/claude-0/s/646022601528/scratchpad/design/`.
+Abbreviations: **V** = the source Delta version a run loads. **L** = the progress already recorded on the target (`handuflow.sourceVersion`). **Epoch** = lease generation number. **Scratch** = a temporary folder, not kept.
 
 ---
 

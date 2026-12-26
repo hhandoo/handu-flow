@@ -162,7 +162,7 @@ Details: [docs/ARCHITECTURE.md](https://github.com/hhandoo/handu-flow/blob/main/
 
 | | Tested in CI | Accepted by the package |
 |---|---|---|
-| Python | 3.13 | 3.13 or newer |
+| Python | 3.13 | 3.12 or newer |
 | Spark (PySpark) | 4.3.0 | 4.1 or newer, below 5 |
 | Delta Lake (delta-spark) | 4.5.0 | 4.5 or newer, below 5 |
 | Java | 21 | 17 or 21 (needed by Spark) |
@@ -175,6 +175,10 @@ Delta Lake decides which Spark versions it works with: delta-spark 4.5.0 needs P
 The title of each new [GitHub Release](https://github.com/hhandoo/handu-flow/releases)
 names the versions it was tested with, and a constraints file with all exact versions is
 attached.
+
+**Cloud platforms:** not supported yet. handu-flow has not been run on Databricks or Microsoft Fabric,
+and they ship an older Delta Lake (4.2). Azure Synapse cannot run it: its Spark is too old. What
+is known, and notebooks to try: [cloud platforms](https://github.com/hhandoo/handu-flow/blob/main/docs/guides/cloud-platforms.md).
 
 ## Performance
 
@@ -328,7 +332,7 @@ The full contract, including keys, re-runs, schema changes and source restores:
 |---|---|---|
 | `null_check` | the column is NULL | `threshold` (optional) |
 | `not_blank_check` | the column is empty or only whitespace (NULLs are left to `null_check`) | `threshold` (optional) |
-| `duplicate_check` | the column's value occurs more than once | `threshold` (optional) |
+| `duplicate_check` | the column's value occurs more than once (every such row counts; NULLs do not) | `threshold` (optional) |
 | `range_check` | the value is outside `[from_inc, to_exc)` | `range`, `threshold` (optional) |
 | `custom_check` | your SQL returns it | `sql_query_full_dataset`, `sql_query_fail_dataset`, `threshold` (optional) |
 
@@ -361,9 +365,14 @@ built separately and is not part of the Python package.
 
 | Read | For |
 |---|---|
+| [Examples](https://github.com/hhandoo/handu-flow/blob/main/examples/README.md) | Small programs to run on your computer, and cloud notebooks |
+| [Tutorial](https://github.com/hhandoo/handu-flow/blob/main/docs/guides/tutorial.md) | A first project, step by step |
+| Guides | [SCD Type 2](https://github.com/hhandoo/handu-flow/blob/main/docs/guides/scd-type-2-delta-lake.md), [incremental loads](https://github.com/hhandoo/handu-flow/blob/main/docs/guides/incremental-load-change-data-feed.md), [append-only loads](https://github.com/hhandoo/handu-flow/blob/main/docs/guides/append-only-load.md), [data quality checks](https://github.com/hhandoo/handu-flow/blob/main/docs/guides/data-quality-checks.md), [scheduling and CI](https://github.com/hhandoo/handu-flow/blob/main/docs/guides/scheduling-and-ci.md), [operations](https://github.com/hhandoo/handu-flow/blob/main/docs/guides/operations.md), [feed recipes](https://github.com/hhandoo/handu-flow/blob/main/docs/guides/feed-recipes.md) |
+| [FAQ](https://github.com/hhandoo/handu-flow/blob/main/docs/FAQ.md), [Glossary](https://github.com/hhandoo/handu-flow/blob/main/docs/GLOSSARY.md) | Short answers and terms |
 | [User guide](https://github.com/hhandoo/handu-flow/blob/main/docs/USER_GUIDE.md) | The whole way from installing to production |
 | [Configuration](https://github.com/hhandoo/handu-flow/blob/main/docs/CONFIGURATION.md) | Every key of `config.ini` and the feed files |
 | [Load types](https://github.com/hhandoo/handu-flow/blob/main/docs/load-types.md) | What each load type guarantees, and recovery |
+| [System restore](https://github.com/hhandoo/handu-flow/blob/main/docs/restore.md) | Putting all targets back to an earlier run, and undoing it |
 | [Load report](https://github.com/hhandoo/handu-flow/blob/main/docs/RUN_REPORT.md) | The page and the JSON file each run writes |
 | [Error codes](https://github.com/hhandoo/handu-flow/blob/main/docs/ERROR_CODES.md) | Every `HF-*` code |
 | [API reference](https://github.com/hhandoo/handu-flow/blob/main/docs/API_REFERENCE.md) | Public classes and functions |
@@ -387,7 +396,7 @@ Full reference: [docs/API_REFERENCE.md](https://github.com/hhandoo/handu-flow/bl
 ## Errors and logging
 
 - `run()` returns `success=False` with the stage and reason when validation or a data
-  quality check fails. A load failure is logged and raised (`DataFlowError`, code
+  quality check fails, when another run holds a target, or when a restore put runs on hold. A load failure is logged and raised (`DataFlowError`, code
   `HF-DISPATCH-002`, with the original error chained).
 - All handu-flow errors are `HanduflowError` subclasses with a stable `code`
   ([docs/ERROR_CODES.md](https://github.com/hhandoo/handu-flow/blob/main/docs/ERROR_CODES.md)).

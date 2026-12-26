@@ -159,6 +159,9 @@ def test_the_version_table_equals_pyproject_and_readme() -> None:
         ("spark", None, "unknown"),
         ("python", "3.13.9", "tested"),
         ("python", "3.14.0", "accepted"),
+        ("python", "3.12.3", "accepted"),
+        ("python", "3.11.9", "outside"),
+        ("delta", "4.2.0", "outside"),
         ("java", "17.0.12", "accepted"),
         ("java", "21.0.4", "tested"),
         ("java", "18", "outside"),
@@ -635,3 +638,20 @@ def test_a_report_that_cannot_be_written_is_a_warning(project: Project) -> None:
     log = "".join(p.read_text(encoding="utf-8") for p in root.glob("logs/**/*.log"))
     assert "The load report could not be written" in log
     assert (root / "outbound").read_text(encoding="utf-8") == "a file is in the way"
+
+
+def test_the_keys_are_those_the_load_uses(project: Project) -> None:
+    composite = _feed("b", "raw")
+    composite["feed_specs"]["composite_key"] = ["id", "line"]
+    recorder = project({"a.yml": _feed("a", "raw"), "b.yml": composite})
+    feeds = _by_id(recorder.build(None, None))
+    assert (feeds["a"]["keys"], feeds["b"]["keys"]) == (["id"], ["id", "line"])
+
+
+@pytest.mark.parametrize(("mode", "written"), [("INITIAL", True), ("UNCHANGED", False)])
+def test_data_written_of_a_good_load(project: Project, mode: str, written: bool) -> None:
+    recorder = project({"a.yml": _feed("a", "raw")})
+    recorder.record_loads(_dispatched(_loaded("a", mode=mode)))
+    feed = recorder.build(None, None)["feeds"][0]
+    assert feed["load"]["data_written"] is written
+    assert feed["status_text"] == ("Loaded" if written else "Nothing new")

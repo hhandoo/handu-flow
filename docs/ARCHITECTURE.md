@@ -1,3 +1,8 @@
+---
+title: "Architecture: how a handu-flow run works"
+description: "How handu-flow runs inside the Spark driver: validation, checks, waves of parallel feeds, staging tables, leases and restore points."
+---
+
 # Architecture
 
 handu-flow is a library: it runs inside your Spark driver process and uses the
@@ -17,6 +22,7 @@ reports).
 | `platform/exceptions/` | `HanduflowError`, domain subclasses and the error-code catalogs |
 | `data_quality/` | `DataQualityManager` and the five check implementations |
 | `data_flow_manager/` | Load manifests, planning, dispatch and the load strategies |
+| `restore/` | Restore points, `restore()`, `undo_restore()` and the hold on runs ([restore.md](restore.md)) |
 | `reporting/` | `RunRecorder` and `write_report`: the load report each run writes ([RUN_REPORT.md](RUN_REPORT.md)) |
 | `dataclasses/` | Shared value types: `Address` (catalog, namespace, name, format) and the staging-layer configuration |
 
@@ -46,8 +52,12 @@ Orchestrator(spark, directory).run()
 │                    The heartbeat runs from the first acquire on (renews every
 │                    duration / 3, up to 8 leases at once, on the
 │                    driver alone: driver_commit.py).
+│                    A restore hold is checked next: RunResult(success=False,
+│                    stage=RESTORE_HOLD, HF-RESTORE-001), nothing is loaded.
 ├─ 4. Snapshot       resolve_run_snapshot pins one version V per source
-│                    (ConfigurationContext.run_snapshot, run_leases).
+│                    (ConfigurationContext.run_snapshot, run_leases). Sources that
+│                    are not Delta, and such tables in custom SQL, are refreshed,
+│                    so that new files are seen (custom checks: in step 5).
 │
 ├─ 5. Pre-load DQ    DataQualityManager.run("PRE_LOAD") on the sources at V
 │                    (custom_check: version sandwich, re-pin and retry ≤ 3, then

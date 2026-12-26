@@ -104,7 +104,8 @@ def _describe(document: dict[str, Any], file: str, current_catalog: str) -> dict
         "load_type": _text(_mapping(document.get("load_details")).get("type")),
         "source": _address(document.get("source"), current_catalog),
         "target": _address(document.get("target"), current_catalog),
-        "keys": [primary] if primary else _texts(specs.get("composite_key")),
+        # As the loads do: composite_key replaces the required primary_key.
+        "keys": _texts(specs.get("composite_key")) or ([primary] if primary else []),
         "partition_columns": _texts(specs.get("partition_columns")),
         "vacuum_hours": _text(meta.get("vacuum_hours")),
         "lease_wait_seconds": _text(meta.get("lease_wait_seconds")),

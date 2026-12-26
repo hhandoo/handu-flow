@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import re
 from abc import abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import reduce
@@ -37,9 +37,10 @@ from pyspark.sql.types import ArrayType, DataType, MapType, StringType, StructFi
 
 from ...platform.exceptions import DataFlowError, HanduflowError, LoadErrors
 from ..dataclass.load_result import LoadResult
-from ..driver_commit import DriverCommitUnavailable, schema_in_log
+from ..driver_commit import DriverCommitUnavailable, partitioning_in_log, schema_in_log
 from ..housekeeping import RECORD_AFTER_SECONDS
 from ..lease import FencedWrite, skips_files
+from ..plan_inspection import partition_columns
 from ..run_snapshot import ProgressAhead, classify_progress_ahead, superseded_error
 from .base import (
     CHANGE_COLUMN,
@@ -244,6 +245,7 @@ class IncrementalLoadStrategy(LoadStrategy):
 
     #: The source's history rows for the change range (see _restore_commits).
     _history: list[Row]
+    _relayout_versions: list[int]
 
     #: The pinned source version V and (read on first use) the source's schema at V.
     _pinned_version: int | None = None
@@ -313,6 +315,7 @@ class IncrementalLoadStrategy(LoadStrategy):
     def _run_sequence(self, started_at: datetime) -> LoadResult:
         self._cached_frames = []
         self._history = []
+        self._relayout_versions = []
         logger = self.configuration_context.logging.logger
         self.staged_commit = None
         # Asked before _strict_file_reads switches the settings off.
@@ -1198,6 +1201,58 @@ class IncrementalLoadStrategy(LoadStrategy):
         union = reduce(lambda left, right: left.unionByName(right), aligned)
         return self._business_changes(union)
 
+    def _relayouts(self, source_version: int) -> dict[int, set[str]]:
+        """Commits of the range that changed the source's partitioning, each with the
+        partition columns (lower case) before and after it.
+
+        Delta before 4.5 reads the commits before such a one with the partitioning after it,
+        and returns NULL for the partition columns without an error. So the range is split
+        there, and the parts before it are read as of their own last version. Only an
+        overwrite, a replaced or a cloned table can change the partitioning. One whose
+        partitioning cannot be told counts as a change: a split is always correct.
+        """
+
+        found: dict[int, set[str]] = {}
+        for row in self._history:
+            version, operation = int(row["version"]), str(row["operation"] or "").upper()
+            mode = str((row["operationParameters"] or {}).get("mode") or "").upper()
+            if mode != "OVERWRITE" and "REPLACE" not in operation and "CLONE" not in operation:
+                continue
+            before = self._partitioning_at(version - 1)
+            after = self._partitioning_at(version)
+            if before is None or after is None or before != after:
+                found[version] = {name.lower() for name in [*(before or []), *(after or [])]}
+        self._relayout_versions = sorted(found)
+        newest = self._version_with_another_partitioning(source_version)
+        if newest is not None:
+            self._relayout_versions.append(newest)
+        return found
+
+    def _version_with_another_partitioning(self, source_version: int) -> int | None:
+        """The source's latest version if its partitioning is not that of ``source_version``.
+
+        Another writer can change it while this load runs; Delta before 4.5 then reads the
+        whole range with the new one, as described in ``_relayouts``.
+        """
+
+        latest = self._read_delta_version(self.load_manifest.source_address)
+        if latest <= source_version:
+            return None
+        pinned, now = self._partitioning_at(source_version), self._partitioning_at(latest)
+        return latest if pinned is None or now is None or pinned != now else None
+
+    def _partitioning_at(self, version: int) -> list[str] | None:
+        """The source's partition columns at ``version``, whatever its age; None if unknown."""
+
+        try:
+            return partition_columns(self._read_source_table(version))
+        except DataFlowError:
+            source = self.load_manifest.source_address.table_identifier
+            try:
+                return partitioning_in_log(self.spark_session, source, version)
+            except DriverCommitUnavailable:
+                return None
+
     def _check_layout(self) -> None:
         """Refuse commits of the range whose rows cannot be told from new ones (APPEND_LOAD)."""
 
@@ -1240,7 +1295,9 @@ class IncrementalLoadStrategy(LoadStrategy):
         """
 
         source = self.load_manifest.source_address.table_identifier
-        for time_travel in (False, True):
+        # Before a new partitioning only the read as of ``last`` is right (see _relayouts).
+        pinned_first = any(version > last for version in self._relayout_versions)
+        for time_travel in (pinned_first, not pinned_first):
             reader = (
                 self.spark_session.read.format("delta")
                 .option("readChangeFeed", "true")
@@ -1459,7 +1516,23 @@ class IncrementalLoadStrategy(LoadStrategy):
             self._check_column_identity(start, context.source_version)
             self._check_padded_columns(start, context.source_version)
         self._check_layout()
-        if len(ranges) > 1:
+        relayouts = self._relayouts(context.source_version)
+        keys = {name.lower() for name in self.business_key_columns}
+        if any(keys & columns for columns in relayouts.values()):
+            self.configuration_context.logging.logger.warning(
+                "Feed %s: source commits %s changed the partitioning by a key column, so the "
+                "change feed can miss the keys they deleted; the changes are worked out by "
+                "comparing the source snapshots at versions %d and %d instead.",
+                self.feed_id,
+                sorted(relayouts),
+                start,
+                context.source_version,
+            )
+            old = self._read_old_snapshot(start)
+            return self._snapshot_change_set(snapshot, old, context)
+        if self._relayout_versions:
+            ranges = _split_before(ranges or [(start + 1, context.source_version)], relayouts)
+        if ranges:  # also a single one: a RESTORE at its end took back the commits after it
             changes, probe = self._probe_change_feed_ranges(ranges)
         else:
             changes, probe = self._probe_change_feed(start + 1, context.source_version)
@@ -2108,6 +2181,17 @@ def _contiguous(versions: set[int]) -> list[tuple[int, int]]:
         else:
             runs.append((version, version))
     return runs
+
+
+def _split_before(ranges: list[tuple[int, int]], versions: Iterable[int]) -> list[tuple[int, int]]:
+    """The ranges, with a new one started at each of ``versions`` inside them."""
+
+    parts: list[tuple[int, int]] = []
+    for first, last in ranges:
+        starts = [first, *sorted(version for version in versions if first < version <= last)]
+        ends = [*[version - 1 for version in starts[1:]], last]
+        parts += zip(starts, ends, strict=True)
+    return parts
 
 
 def is_schema_incompatible(error: BaseException) -> bool:

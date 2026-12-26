@@ -228,6 +228,35 @@ def schema_in_log(session: SparkSession, table_identifier: str, version: int) ->
         raise DriverCommitUnavailable(f"{type(error).__name__}: {error}") from error
 
 
+def partitioning_in_log(session: SparkSession, table_identifier: str, version: int) -> list[str]:
+    """The table's partition columns at ``version``, read and refused like ``schema_in_log``."""
+
+    try:
+        nothing = session._jvm.scala.Option.apply(None)  # type: ignore[union-attr]  # pyright: ignore
+        log = _delta_table(session, table_identifier).deltaLog()
+        snapshot = log.getSnapshotAt(version, nothing, nothing, False)
+        if int(snapshot.version()) != version:
+            raise ValueError(f"the log gave version {snapshot.version()}, not {version}")
+        names = snapshot.metadata().partitionColumns()
+        return [str(names.apply(index)) for index in range(names.length())]
+    except Exception as error:
+        raise DriverCommitUnavailable(f"{type(error).__name__}: {error}") from error
+
+
+def table_id_in_log(session: SparkSession, table_identifier: str, version: int) -> str:
+    """The table's Delta id at ``version``, read and refused like ``schema_in_log``."""
+
+    try:
+        nothing = session._jvm.scala.Option.apply(None)  # type: ignore[union-attr]  # pyright: ignore
+        log = _delta_table(session, table_identifier).deltaLog()
+        snapshot = log.getSnapshotAt(version, nothing, nothing, False)
+        if int(snapshot.version()) != version:
+            raise ValueError(f"the log gave version {snapshot.version()}, not {version}")
+        return str(snapshot.metadata().id())
+    except Exception as error:
+        raise DriverCommitUnavailable(f"{type(error).__name__}: {error}") from error
+
+
 def _delta_table(session: SparkSession, table_identifier: str) -> Any:
     """Delta's own handle on the table, as its commands resolve it (any catalog)."""
 

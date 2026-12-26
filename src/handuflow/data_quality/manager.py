@@ -7,6 +7,7 @@ from ..data_flow_manager.run_snapshot import (
     address_identity,
     observe_table,
     pin_table,
+    refresh_query_files,
     session_catalogs,
 )
 from ..dataclasses.address import Address, TableIdentity, normalize_catalog, normalize_namespace
@@ -612,6 +613,30 @@ class DataQualityManager:
         self.stopped_at = None
         return results
 
+    def __refresh_files(self, groups: list[CheckObj]) -> None:
+        """List the files of the tables that are not Delta and that custom checks read again.
+
+        Once per run and for the POST_LOAD checks too: listing them again after the loads would
+        show those checks files the loads did not see.
+        """
+
+        queries: list[tuple[str, str]] = []
+        tables: list[tuple[str, str]] = []
+        for group in groups:
+            reader = f"Check group {group.check_group_identifier}"
+            tables += [(reader, name) for name in group.dependency_datasets]
+            for check in group.checks:
+                for text in (check.sql_query_full_dataset, check.sql_query_fail_dataset):
+                    if isinstance(text, str) and text.strip():
+                        queries.append((reader, text))
+        if queries or tables:
+            refresh_query_files(
+                self.config_context.spark_config.spark,
+                queries,
+                self.config_context.logging.logger,
+                tables,
+            )
+
     def run(self, run_type: str = "PRE_LOAD") -> list[CheckResult]:
         """Run every check group of ``run_type`` (PRE_LOAD or POST_LOAD).
 
@@ -643,6 +668,8 @@ class DataQualityManager:
 
         results: list[CheckResult] = []
 
+        if run_type == "PRE_LOAD":
+            self.__refresh_files(data_quality_manifest)
         groups = self.__groups_of(data_quality_manifest, run_type)
         self.__shared_counts = SharedCounts(groups, self.__make_check, logger)
         if run_type == "PRE_LOAD" and self.run_snapshot is not None:

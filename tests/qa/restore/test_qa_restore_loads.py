@@ -389,3 +389,24 @@ def test_a_restore_is_refused_while_a_feed_file_cannot_be_read(world: World, pro
     assert p.tables() == after
     broken.unlink()
     assert flow.restore(point).status == "COMPLETED"
+
+
+def test_a_target_created_again_is_found_before_anything_changes(
+    world: World, project: Make
+) -> None:
+    """Its versions can look the same: each load ends with the same maintenance commits."""
+
+    world.create_source("id INT, x STRING", [(1, "a"), (2, "b")])
+    p = project()
+    p.feed("f", "FULL_LOAD")
+    p.feed("c", "INCREMENTAL_CDC")
+    point = p.loaded()
+    world.sql(f"DROP TABLE {world.tgt('c')}")
+    p.loaded()
+    before = p.tables()
+    check = p.flow.validate_restore_point(point)
+    assert not check.restorable
+    assert len(check.problems) == 1 and "dropped and created again" in check.problems[0]
+    with pytest.raises(RestoreError):
+        p.flow.restore(point)
+    assert p.tables() == before

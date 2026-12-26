@@ -37,7 +37,7 @@ class Component:
 
 
 COMPONENTS = (
-    Component("python", "Python", "Runs handu-flow", "3.13", None, "3.13 or newer", "3.13"),
+    Component("python", "Python", "Runs handu-flow", "3.12", None, "3.12 or newer", "3.13"),
     Component(
         "spark", "Apache Spark (PySpark)", "Runs the loads", "4.1", "5",
         "4.1 or newer, below 5", "4.3.0",

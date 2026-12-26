@@ -58,9 +58,9 @@ def test_delete_of_a_folder_another_process_deletes_first(
     (directory / "nested.txt").write_text("Handuflow")
     real = shutil.rmtree
 
-    def other_process_first(path: Path) -> None:
-        real(path)
-        real(path)
+    def other_process_first(path: Path, **options: object) -> None:
+        real(path, **options)
+        real(path, **options)
 
     monkeypatch.setattr(shutil, "rmtree", other_process_first)
 
@@ -97,7 +97,7 @@ def test_delete_still_reports_a_folder_it_could_not_delete(
 ) -> None:
     """Only a path that is gone counts as deleted."""
 
-    def fail(path: Path) -> None:
+    def fail(path: Path, **_options: object) -> None:
         raise FileNotFoundError(path)
 
     monkeypatch.setattr(shutil, "rmtree", fail)

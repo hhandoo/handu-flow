@@ -1,3 +1,8 @@
+---
+title: "User guide: Delta Lake loads from YAML, step by step"
+description: "From an empty folder to a scheduled Delta Lake load with handu-flow: install, prepare sources, write feeds, validate, run, recover."
+---
+
 # User guide
 
 From an empty folder to a scheduled load, in the order you will need it. Each step links to
@@ -20,7 +25,7 @@ the page with the full rules.
 
 ## 1. Install
 
-You need Python 3.13 and Java 17 or 21.
+You need Python 3.12 or newer and Java 17 or 21.
 
 ```bash
 python3.13 -m venv .venv
@@ -49,7 +54,8 @@ Delta refuses to read table versions older than the source's
 that, raise it before the pause. The command is in
 [Source versions older than the retention](load-types.md#source-versions-older-than-the-retention).
 
-Also create the namespaces (databases) of your targets and of the staging tables.
+The namespaces (databases) of your targets and of the staging tables are created when they are
+missing. Create them yourself only when the account of the run may not do so.
 
 ## 3. Create the project
 
@@ -173,7 +179,7 @@ print(result.success, result.stage, result.reason, result.report_path)
 ```
 
 The first run of a feed loads the whole source. Later runs load what changed, and a feed whose
-Delta source did not change finishes without writing.
+Delta source did not change finishes without writing a row.
 
 ## 8. Read the report
 
@@ -209,12 +215,14 @@ in [`[LOAD_LEASE]`](CONFIGURATION.md#load_lease) to make it wait instead.
 
 ## 10. When a run stops
 
-Look at the top of the report, or at `result.stage`.
+Look at the top of the report, or at `result.stage`. The report and the log name the file, the key or
+the check; `result.reason` is only a summary.
 
 | Stopped at | What was loaded | What to do |
 |---|---|---|
-| Validate (`VALIDATION`) | nothing | Correct the file the message names. |
+| Validate (`VALIDATION`) | nothing | Correct the file the report or the log names. |
 | Reserve targets (`LOAD_LEASE`) | nothing | Another run holds a target. Wait for it, then run again. |
+| Restore hold (`RESTORE_HOLD`) | nothing | The tables were restored. Check them, correct the source, then call `release_restore_hold()` ([restore.md](restore.md#after-a-restore-the-hold)). |
 | Pre-load checks (`PRE_LOAD_CHECKS`) | nothing | Correct the source data, or the check. |
 | Load (raises `HF-DISPATCH-002`) | the feeds shown as loaded, and those shown as "Loaded, maintenance failed" or "Loaded, lease lost" | Correct the cause and run again. Feeds that are up to date are not loaded twice. |
 | Post-load checks (`POST_LOAD_CHECKS`) | every feed | Look at the target. The data is already there. |
@@ -227,13 +235,14 @@ Errors you may meet, and where to read on:
 | Code | In short |
 |---|---|
 | `HF-LOAD-012` | The changes since the last load cannot be read, for example because the source's retention is too short. **Do not drop the target**; follow [this section](load-types.md#source-versions-older-than-the-retention). |
-| `HF-LOAD-017`, `HF-LOAD-018` | The key has a NULL or a duplicate. Correct the source. When the target was loaded before, also follow [these steps](load-types.md#after-a-bad-key); the bad change stays in the change feed, so running again is not enough. **Do not drop the target.** |
+| `HF-LOAD-017`, `HF-LOAD-018` | The key has a NULL or a duplicate. Correct the source. When the target was loaded before, also follow [these steps](load-types.md#after-a-bad-key); the bad change can stay in the change feed, so running again may not be enough. **Do not drop the target.** |
 | `HF-LOAD-019` | The source's schema changed in a way the target cannot follow ([rules](load-types.md#schema-changes-in-the-source)). |
 | `HF-LOAD-021` | Reading failed for another reason, such as the network. Run again. |
 | `HF-LOAD-023` | Another run holds the target. |
+| `HF-RESTORE-001` | The tables were restored and runs are on hold until `release_restore_hold()`. |
 
-If a run was killed and its lease still blocks the target, the lease expires by itself. When you
-are sure that run is dead, an operator can end it sooner:
+A killed run leaves a lease on every target of the project. They expire by themselves. When you are
+sure that run is dead, an operator can end them sooner, one target at a time:
 
 ```python
 from handuflow import break_target_lease, lease_status

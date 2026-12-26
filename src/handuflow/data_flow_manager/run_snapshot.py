@@ -72,6 +72,8 @@ from ..platform.exceptions import (
 )
 from .dataclass.load_manifest import LoadManifest
 from .housekeeping import quiet_seconds
+from .plan_inspection import file_folders, named_relations, plan_reads, substituted
+from .sql_files import read_sql_file, sql_file_path
 
 # Spark's built-in session catalog, and the prefix of catalog configurations.
 _SESSION_CATALOG = "spark_catalog"
@@ -416,6 +418,9 @@ def resolve_snapshot(
         feed_ids = [manifest.feed_meta.unique_identifier for manifest in reading]
         pin = pin_table(spark, reading[0].source_address, identity, feed_ids=feed_ids)
         tables[identity] = pin
+        if not pin.is_pinned and pin.unpinned_reason is not UnpinnedReason.MISSING:
+            # Once, before the checks: the load must not read files the checks did not see.
+            refresh_files(spark, pin.table_identifier, f"Feeds {', '.join(feed_ids)}", logger)
         _log_pin(logger, run_id, pin, feed_ids, [epochs.get(targets[f]) for f in feed_ids])
 
     feeds: dict[str, FeedSource] = {}
@@ -477,6 +482,82 @@ def resolve_snapshot(
     return RunSnapshot(run_id=run_id, tables=tables, feeds=feeds, pre_load_feeds=pre_load)
 
 
+def refresh_files(
+    spark: SparkSession, table_identifier: str, readers: str, logger: logging.Logger
+) -> None:
+    """Make Spark list the files of a table that is not Delta, or of a view of one, again.
+
+    Spark remembers the files of such a table (CSV, Parquet, ...) for the whole session, so a
+    later run in it would read the old rows and report success. ``readers`` says who reads the
+    table, for the log. A missing table is left to them to report.
+    """
+
+    try:
+        spark.catalog.refreshTable(table_identifier)
+        # For a table the user cached, refreshTable works only once in a session: the cache
+        # goes on with the file list it was built with. Refreshing its folder builds it again.
+        for folder in file_folders(spark.table(table_identifier)):
+            spark.catalog.refreshByPath(folder)
+    except Exception as error:  # noqa: BLE001 - a broken table is reported by its reader
+        if not _is_missing(spark, table_identifier, error):
+            logger.warning(
+                "%s: Spark could not refresh %s (%s). If its files changed during this Spark "
+                "session, old rows may be read.",
+                readers,
+                table_identifier,
+                error,
+            )
+
+
+def refresh_query_files(
+    spark: SparkSession,
+    queries: Iterable[tuple[str, str]],
+    logger: logging.Logger,
+    tables: Iterable[tuple[str, str]] = (),
+) -> None:
+    """``refresh_files`` for every table that is not Delta and that user SQL reads.
+
+    ``queries`` are (who runs it, SQL text), ``tables`` (who reads it, table name). A query
+    that cannot be parsed is left to its reader to report.
+    """
+
+    readers: dict[str, list[str]] = {}
+    for reader, text in queries:
+        query = substituted(spark, text) or text
+        for relation in named_relations(spark, query) or ():
+            readers.setdefault(query[relation.start : relation.end], []).append(reader)
+    for reader, name in tables:
+        readers.setdefault(name, []).append(reader)
+    for name, reading in readers.items():
+        try:
+            reads = plan_reads(spark.table(name))
+        except Exception as error:  # noqa: BLE001 - missing or broken: its reader reports it
+            logger.debug("%s, read by %s, cannot be refreshed: %s", name, reading, error)
+            continue
+        if reads is None or reads.other:
+            refresh_files(spark, name, ", ".join(dict.fromkeys(reading)), logger)
+
+
+def _selection_queries(
+    context: ConfigurationContext, manifests: Iterable[LoadManifest]
+) -> list[tuple[str, str]]:
+    """(feed, SQL text) of every custom_selection. The load reports a file it cannot read."""
+
+    queries: list[tuple[str, str]] = []
+    for manifest in manifests:
+        selection = manifest.feed_specs.custom_selection
+        if selection is None or not selection.enabled or not (selection.sql_file or "").strip():
+            continue
+        path = sql_file_path(context, str(selection.sql_file).strip())
+        try:
+            text = read_sql_file(context, path)
+        except Exception as error:  # noqa: BLE001 - see above
+            context.logging.logger.debug("The SQL file %s cannot be read: %s", path, error)
+            continue
+        queries.append((f"Feed {manifest.feed_meta.unique_identifier}", text))
+    return queries
+
+
 def resolve_run_snapshot(
     context: ConfigurationContext,
     manifests: Sequence[LoadManifest],
@@ -484,8 +565,14 @@ def resolve_run_snapshot(
     pre_load_feeds: Collection[str] = (),
     lease_epochs: Mapping[TableIdentity, int] | None = None,
 ) -> RunSnapshot:
-    """``resolve_snapshot`` with the run id, Spark session and logger of a context."""
+    """``resolve_snapshot`` with the run id, Spark session and logger of a context.
 
+    Also lists the files of the other tables a custom_selection reads again.
+    """
+
+    refresh_query_files(
+        context.spark_config.spark, _selection_queries(context, manifests), context.logging.logger
+    )
     return resolve_snapshot(
         context.spark_config.spark,
         manifests,

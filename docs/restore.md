@@ -1,3 +1,8 @@
+---
+title: "Restore several Delta tables together to a past run"
+description: "Put all target tables of a pipeline back to the state after an earlier run, together or not at all, and undo it if it was the wrong one."
+---
+
 # System restore points
 
 After a run that loaded every feed, handu-flow records the state of all target tables

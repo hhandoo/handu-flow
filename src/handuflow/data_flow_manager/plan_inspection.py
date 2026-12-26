@@ -220,3 +220,23 @@ def partition_columns(frame: DataFrame) -> list[str] | None:
         return [str(name) for name in leaves[0].relation().partitionSchema().fieldNames()]
     except Exception:  # noqa: BLE001 - None: the caller takes its safe path
         return None
+
+
+def file_folders(frame: DataFrame) -> list[str]:
+    """The folders of the files ``frame`` reads outside Delta tables, through views as well."""
+
+    found: list[str] = []
+    try:
+        java_frame: Any = frame._jdf  # pyright: ignore[reportPrivateUsage]
+        analyzed = java_frame.queryExecution().analyzed()
+        for root in [analyzed, *_items(analyzed.subqueriesAll().toSeq())]:
+            for node in _walk(root):
+                if _class_name(node) != "LogicalRelation":
+                    continue
+                location = _location(node.relation())
+                if location is None or _class_name(location) == "TahoeLogFileIndex":
+                    continue
+                found += [str(path.toString()) for path in _items(location.rootPaths())]
+    except Exception:  # noqa: BLE001 - unknown: only tables a user cached need the folders
+        return []
+    return list(dict.fromkeys(found))

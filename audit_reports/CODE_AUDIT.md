@@ -120,6 +120,28 @@ renewals; the number of parallel restores was lowered from 8 to 6 anyway):
 The browser check of the load report found one more: the new stage "Restore hold" broke the row of
 stages into two lines, and a printed diagram did not fit its page. Fixed (P3).
 
+## Found while preparing 1.1.0
+
+Found by trying the examples and guides, by running the tests with Delta Lake 4.2, and by a last
+independent review, whose serious findings a second agent repeated. "Released" says whether 1.0.1 has
+the defect too, judged from the code; 1.0.1 itself was not run.
+
+| | Finding | Released | Now |
+|---|---|---|---|
+| P0 | `APPEND_LOAD` repeated rows when it ran between the `RESTORE` commit of a system restore and the end of that restore: the commits taken back were read all the same. | no | only the commits in force are read, also when the `RESTORE` is the newest one |
+| P1 | A source that is not Delta (CSV, Parquet, a view of one) was loaded with its old rows by every later run of one Spark session, with success. | yes | refreshed once per run, before the checks |
+| P1 | The same for such tables in the SQL of a `custom_selection`. | yes | the same |
+| P1 | The same in a `custom_check` or `dependency_datasets`: bad rows passed, or good runs stopped. | yes | the same |
+| P1 | The same, in spite of the refresh, when the session had cached the table. | yes | its folder is refreshed too, which rebuilds the cache |
+| P2 | Delta Lake 4.2 (not supported): `NULL` in the partition column after the source was partitioned anew between two loads. | yes | the change feed is read in parts, each with its own partitioning |
+| P2 | Delta Lake 4.2: the same when another writer did it while the load ran. | yes | the same |
+| P2 | `INCREMENTAL_CDC`, `SCD_TYPE_2` stopped with `HF-LOAD-017` when the source was newly partitioned by a key column. | yes | the snapshots are compared |
+| P2 | `validate_restore_point()` could call a target that was dropped and created again restorable. | no | the table id is compared |
+| P3 | The load report showed the wrong key and `data_written`, and "Loaded" where nothing was new. | no | fixed |
+
+For the Delta 4.2 cases a move of the partitioning in the moment between the check and the read stays
+possible there. Delta 4.5 is not affected.
+
 ## Architecture notes
 
 - The exception hierarchy and all existing error codes are unchanged. Codes were added: `HF-CONFIGURATION-008`, `-009` and

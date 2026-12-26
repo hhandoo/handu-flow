@@ -27,7 +27,35 @@ They must fail there, or they prove nothing.
 The five far-from-today date cases in `test_dq_one_pass.py` were added later and ran only on the
 final code. The defect itself was seen by a specialist on the original code.
 
-## Final code
+## Release 1.1.0
+
+26 December 2026, on the code that is released. The checksum of all source files was the same before and
+after the tests.
+
+| What | Passed | Failed | Skipped | Time |
+|---|---|---|---|---|
+| `tests/qa/{full,dq,restore,append,adversarial,failure,concurrency,spark_delta,cdc,scd2}` and `tests/integration/{data_flow_manager,data_quality,orchestrator,load_dispatcher,examples}`, in 214 groups | 1450 | 0 | 0 | 4371 s |
+| `tests/integration/platform`, `tests/qa/validation` | 758 | 0 | 0 | 128 s |
+| `tests/qa/security`, `tests/qa/test_qa_harness_smoke.py` | 72 | 0 | 1, needs root | 129 s |
+| `tests/unit` | 554 | 0 | 0 | 3 s |
+| configurator tests | 146 | 0 | 2, need Windows | 13 s |
+| `tests/packaging`, `tests/qa/packaging` in a clean copy | 27 | 0 | 1, `actionlint`; run by hand: pass | 6 s |
+| ruff, format, mypy, bandit, `mkdocs build --strict`, `twine check`, the browser check of the report | pass | | | |
+
+Together these are all 2,305 tests of `tests/integration` and `tests/qa`: 2,303 passed, 2 skipped. Not
+repeated after the audit: `tests/scale` (2,000,000 rows).
+
+The configurator tests first had 2 failures on this machine: they copied the logs that running the
+example had left in its folder. They now leave those out.
+
+The new tests were run on the code before the fixes too. The 7 of `test_qa_full_session_files.py` and the 2 for
+an append load right after a restore failed there, as they must.
+
+With Delta Lake 4.2, Spark 4.1 and Python 3.12, which is not a supported combination, the integration
+and restore tests were run once, before the last fixes. What differed is in
+`docs/guides/cloud-platforms.md`.
+
+## Code of the audit (`43fcc6c`)
 
 | Command | Passed | Failed | Skipped | Time |
 |---|---|---|---|---|

@@ -84,11 +84,11 @@ def test_wheel_contains_every_tracked_source_module() -> None:
 
 
 def test_wheel_metadata_requirements_and_extras() -> None:
-    """pyproject.toml / docs/INSTALLATION.md "Extras": Requires-Python >=3.13, PyYAML is the
+    """pyproject.toml / docs/INSTALLATION.md "Extras": Requires-Python >=3.12, PyYAML is the
     only hard dependency, the ``spark`` extra installs pyspark and delta-spark, and the
     test/dev/docs extras exist."""
     metadata = wheel_metadata()
-    assert "\nRequires-Python: >=3.13\n" in metadata
+    assert "\nRequires-Python: >=3.12\n" in metadata
     requires = [
         Requirement(line.split(": ", 1)[1])
         for line in metadata.splitlines()

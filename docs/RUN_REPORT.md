@@ -1,3 +1,8 @@
+---
+title: "Load report: an HTML page and JSON for every run"
+description: "The report handu-flow writes after each Spark run: a diagram of all feeds with changed rows, data quality checks, timing and errors."
+---
+
 # Load report
 
 After every run, handu-flow writes a report to the project folder:
@@ -124,8 +129,13 @@ changes its meaning. New fields may appear at any time.
 | `feeds` | for each feed: configuration, wave, `status` (`loaded`, `unchanged`, `failed`, `not_run`), `load` (counts, versions, error) and `checks` |
 | `settings`, `system` | what the **System** tab shows |
 
-`stopped` means that a validation, a check or a held lease ended the run and `run()` returned
-`success=False`. `failed` means that `run()` raised an error.
+`stopped` means that a validation, a check, a held lease or a restore hold ended the run and `run()`
+returned `success=False`. `failed` means that `run()` raised an error. `interrupted` means that
+something other than an error ended it, such as Ctrl+C.
+
+`load.data_written` is `true` when the load had something to do and committed it, also if no row was
+new (`rows_written` is 0 then, for example when the source only deleted rows). It can be `true` for a
+failed load: when the maintenance after the commit failed, or the lease was lost after it.
 
 ```python
 import json

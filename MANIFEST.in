@@ -12,5 +12,7 @@ prune audit_reports
 # checks read .github/workflows and the repository's dist/.
 exclude tests/integration/platform/validation/rules/test_validation_examples_sandbox.py
 prune tests/qa/packaging
+prune tests/integration/examples
+exclude tests/unit/test_example_files.py
 global-exclude *.py[cod] __pycache__ *.log derby.log
 recursive-exclude * metastore_db spark-warehouse logs

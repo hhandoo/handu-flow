@@ -43,7 +43,7 @@ def test_wheel_metadata_names_handu_flow() -> None:
     metadata = wheel.read(metadata_name).decode()
     assert "\nName: handu-flow\n" in metadata
     assert "\nLicense-Expression: MIT\n" in metadata
-    assert "\nRequires-Python: >=3.13\n" in metadata
+    assert "\nRequires-Python: >=3.12\n" in metadata
     assert "Provides-Extra: spark" in metadata
 
 

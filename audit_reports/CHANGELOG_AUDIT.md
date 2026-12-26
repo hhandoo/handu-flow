@@ -1,6 +1,7 @@
 # Changes made by this audit
 
-Base: `b66cac0` on `dev`. All changes are in the commit that adds this file; nothing was pushed.
+Base: `b66cac0` on `dev`. The audit is commit `43fcc6c`. "Release 1.1.0" at the end lists what
+came after it.
 
 ## Behaviour changes, with migration
 
@@ -97,3 +98,21 @@ Changed:
 - Tests that wrote into `artifacts/` write to `tests/reports/`.
 
 No test was removed, skipped or weakened.
+
+## Release 1.1.0
+
+After the audit. Reasons: `CODE_AUDIT.md`, "Found while preparing 1.1.0".
+
+| File | Change |
+|---|---|
+| `data_flow_manager/load_strategy/incremental.py`, `driver_commit.py` | a source partitioned anew; a `RESTORE` as the newest commit |
+| `data_flow_manager/run_snapshot.py`, `plan_inspection.py`, `data_quality/manager.py` | tables that are not Delta are refreshed |
+| `data_flow_manager/sql_files.py` | **new**: reads SQL files; moved out of `load_strategy/base.py` |
+| `restore/table_state.py` | compares the table id |
+| `reporting/{feeds,recorder,compatibility}.py` | the report shows the right key and state |
+| `platform/storage/providers/local.py` | deletes a folder also when another process deletes in it (Python 3.12) |
+| `pyproject.toml`, `pr-validation.yml` | **Python 3.12 is supported** (was: 3.13) |
+| `examples/`, `docs/guides/`, `docs/FAQ.md`, `docs/GLOSSARY.md`, `mkdocs.yml`, `docs.yml` | examples, guides and the documentation site |
+
+The stand-ins for `shutil.rmtree` in `tests/integration/platform/storage/test_delete.py` take its
+new argument. No test was removed, skipped or weakened. No dependency, public name or error code changed.

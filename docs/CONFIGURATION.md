@@ -1,3 +1,8 @@
+---
+title: "Configuration reference: config.ini and feed YAML"
+description: "Every key of config.ini and of the YAML feed files of handu-flow, with its type, its default and the rule that validates it."
+---
+
 # Configuration reference
 
 A handu-flow project is a directory with one `config.ini` and a `feed_configuration/`
@@ -37,7 +42,7 @@ code of the first rule that failed, and the log has all of them.
 Validation runs on the context that `SystemConfigurator.configure()` builds, so a
 `config.ini` the configurator itself cannot use stops the run earlier:
 `Orchestrator.run()` raises `ConfigurationError` (`HF-CONFIGURATION-002`, `-003`, `-005`, `-006`,
-`-007` or `-008`, [API_REFERENCE.md](API_REFERENCE.md)) and returns no `RunResult`. That is the case for a
+`-007`, `-008` or `-009`, [API_REFERENCE.md](API_REFERENCE.md)) and returns no `RunResult`. That is the case for a
 missing or unreadable file, invalid INI syntax (no section header, a section or key
 written twice), a missing section or key that the configurator reads (every key marked
 required below), a non-integer `default_log_level`, `max_bytes`, `backup_count` or
@@ -109,7 +114,8 @@ above).
 With `type = standard` each run writes
 `<project>/<log_directory_name>/YYYY/MM/DD/<log_file_name>_<run_id>.log`. With `rotating` all
 runs share `<project>/<log_directory_name>/<log_file_name>.log`, and older parts are named `.1`,
-`.2` and so on; overlapping runs mix their lines in it.
+`.2` and so on; overlapping runs mix their lines in it. Every record is also printed to standard
+output, so a scheduler or a notebook shows it too; `default_log_level` applies to both.
 `log_directory_name` and `log_file_name` are checked by `SystemConfigurator.configure()`
 before anything is written or purged; an invalid value raises `ConfigurationError`
 `HF-CONFIGURATION-005`.
@@ -256,6 +262,9 @@ feed_specs:
     type: struct
     fields:
       - { name: order_id, type: long, nullable: false, metadata: {} }
+      - { name: line, type: integer, nullable: false, metadata: {} }
+      - { name: order_date, type: date, nullable: true, metadata: {} }
+      - { name: customer_id, type: integer, nullable: true, metadata: {} }
       - { name: amount, type: "decimal(18,2)", nullable: true, metadata: {} }
 
 data_quality_checks:                   # required: at least one check group
@@ -315,10 +324,10 @@ follow that catalog's own rules and are not checked here.
 |---|---|
 | `primary_key` | Required column name. |
 | `composite_key` | Optional list of columns. When given it is the business key instead of `primary_key`. |
-| `partition_columns` | Optional list; the target is partitioned by these columns. Write a name as it is in the table; one pair of backticks around it is ignored. A row with an empty value (or the text `__HIVE_DEFAULT_PARTITION__`) in a partition column is refused (`HF-LOAD-030`), since Delta would store it as `NULL`. Changing the list on an existing target rewrites the whole table (docs/load-types.md, step 8). |
-| `optimize_command` | Optional: `enabled` (bool), `where` (map of column → value), `zorder_by` (list). Runs `OPTIMIZE` after the load. Each `where` value is one text, number, boolean or date of at most 1024 characters (a list, mapping or null is rejected, `HF-VALIDATION-045`). Columns are quoted as identifiers and values as string literals, so a quote, backslash or comment in them is compared literally; a column the target does not have fails the load with `OPTIMIZE_FAILED`. |
-| `custom_selection` | Optional: `enabled` (bool) and `sql_file`. The SQL file's query replaces reading the source table. The file must hold exactly one read-only query (`SELECT`, `WITH`, `VALUES`, `TABLE` or `FROM ... SELECT`; a trailing `;` is allowed). A statement (`INSERT`, `DELETE`, `DROP`, `CREATE`, `SET`, ...) is refused before it runs with `CUSTOM_SELECTION_NOT_A_QUERY`; text that does not parse as one query (for example a second statement after a `;`) fails with `CUSTOM_SELECTION_QUERY_FAILED`, and nothing runs either. Every Delta table the query names is read at one version, the source at the pinned one, and a change of any table it reads loads the target again (docs/load-types.md, "FULL_LOAD", with the limits). A relative path is relative to the project directory. `FULL_LOAD` only. |
-| `enforce_schema` | Optional Spark struct: `type: struct` and `fields` with `name`, `type`, `nullable`, `metadata`. Types: `string`, `binary`, `boolean`, `byte`, `short`, `integer`, `long`, `float`, `double`, `date`, `timestamp`, `timestamp_ntz`, `interval` and `decimal(p,s)` with `1 <= p <= 38` and `0 <= s <= p` (otherwise `HF-VALIDATION-055`). Field names must be unique, compared case-insensitively as Spark resolves columns (`HF-VALIDATION-114`). `nullable: false` refuses `NULL`: a load that would write one fails with `HF-LOAD-005` before the target is written (default `true`). Values are cast to `type`, which rounds a decimal and cuts a fraction off for a whole number. |
+| `partition_columns` | Optional list; the target is partitioned by these columns. Write a name as it is in the table; one pair of backticks around it is ignored. A row with an empty value (or the text `__HIVE_DEFAULT_PARTITION__`) in a partition column is refused (`HF-LOAD-030`), since Delta would store it as `NULL`. Changing the list on an existing target rewrites the whole table ([load-types.md](load-types.md#the-standard-load-sequence), step 8). |
+| `optimize_command` | Optional: `enabled` (required here, `true` or `false`, `HF-VALIDATION-044`), `where` (map of column → value, partition columns only) and `zorder_by` (list, no partition column). Runs `OPTIMIZE` after the load. Delta refuses other columns, and the run then fails with `HF-LOAD-007` after the data is committed. Each `where` value is one text, number, boolean or date of at most 1024 characters (a list, mapping or null is rejected, `HF-VALIDATION-045`). Columns are quoted as identifiers and values as string literals, so a quote, backslash or comment in them is compared literally; a column the target does not have fails the load with `OPTIMIZE_FAILED`. |
+| `custom_selection` | Optional: `enabled` (required here, `true` or `false`, `HF-VALIDATION-048`) and `sql_file` (required when enabled, `HF-VALIDATION-049`). The SQL file's query replaces reading the source table. The file must hold exactly one read-only query (`SELECT`, `WITH`, `VALUES`, `TABLE` or `FROM ... SELECT`; a trailing `;` is allowed). A statement (`INSERT`, `DELETE`, `DROP`, `CREATE`, `SET`, ...) is refused before it runs with `CUSTOM_SELECTION_NOT_A_QUERY`; text that does not parse as one query (for example a second statement after a `;`) fails with `CUSTOM_SELECTION_QUERY_FAILED`, and nothing runs either. Every Delta table the query names is read at one version, the source at the pinned one, and a change of any table it reads loads the target again ([load-types.md](load-types.md#full_load), with the limits). A relative path is relative to the project directory. `FULL_LOAD` only. |
+| `enforce_schema` | Optional Spark struct: `type: struct` and `fields`. Each field needs all of `name`, `type`, `nullable` (`true` or `false`, `HF-VALIDATION-056`) and `metadata` (a mapping, `{}` for none, `HF-VALIDATION-057`). The target gets only these fields, so list every key, partition and Z-order column too. Types: `string`, `binary`, `boolean`, `byte`, `short`, `integer`, `long`, `float`, `double`, `date`, `timestamp`, `timestamp_ntz` and `decimal(p,s)`, written without a blank, with `1 <= p <= 38` and `0 <= s <= p` (otherwise `HF-VALIDATION-055`). `array`, `map` and `struct` are not accepted. Field names must be unique, compared case-insensitively as Spark resolves columns (`HF-VALIDATION-114`). `nullable: false` refuses `NULL`: a load that would write one fails with `HF-LOAD-005` before the target is written. Values are cast to `type`, which rounds a decimal and cuts a fraction off for a whole number. |
 
 ### data_quality_checks
 
@@ -331,11 +340,11 @@ exist before the run, so use `POST_LOAD` for such feeds.
 
 | Key | Required | Rule |
 |---|---|---|
-| `check_group_identifier` | yes | Unique id of the group. |
+| `check_group_identifier` | yes | Id of the group, unique in its feed file. |
 | `description` | yes | Free text. |
 | `run_type` | yes | `PRE_LOAD` or `POST_LOAD`. |
-| `column` | yes | Column the checks apply to. Its letter case does not matter, unless `spark.sql.caseSensitive` is on. |
-| `dependency_datasets` | no | List of datasets the group depends on; empty or null means none. |
+| `column` | yes | Column the checks apply to (for `custom_check` only a label). Its letter case does not matter, unless `spark.sql.caseSensitive` is on. |
+| `dependency_datasets` | no | Tables, as `schema.table`, that must exist before the checks of the group run; a missing one makes `run()` raise `HF-DATA-QUALITY-009`. It does not change the order of loads (use `depends_on`). Empty or null means none. |
 | `checks` | yes | List of checks below. |
 
 | Check | Parameters |
@@ -343,11 +352,15 @@ exist before the run, so use `POST_LOAD` for such feeds.
 | `null_check` | `threshold` (optional) |
 | `not_blank_check` | `threshold` (optional) |
 | `duplicate_check` | `threshold` (optional) |
-| `range_check` | `range` with `from_inc`, `to_exc` and, for timestamps, `spark_timestamp_format`; `threshold` (optional) |
+| `range_check` | `range` with `from_inc`, `to_exc` and, for dates and timestamps, `spark_timestamp_format`; `threshold` (optional) |
 | `custom_check` | `sql_query_full_dataset`, `sql_query_fail_dataset`, `threshold` (optional) |
 
-`threshold` is the tolerated fraction of failing rows (`0.1` = 10%). Without it, one
-failing row fails the check. Unknown parameters are rejected.
+`threshold` is the tolerated fraction of failing rows (`0.1` = 10%), at least 0 and below 1
+(`HF-VALIDATION-094`). Without it, one failing row fails the check. Unknown parameters are rejected.
+
+Both bounds of a `range` must have the same type: two whole numbers, two decimals (`0.0` and `10.5`,
+not `0` and `10.5`) or two texts (`HF-VALIDATION-102`). Write dates in quotes (`HF-VALIDATION-088`)
+and give `spark_timestamp_format` with them (`HF-VALIDATION-091`).
 
 How each check reads its data and counts rows:
 
@@ -359,6 +372,8 @@ How each check reads its data and counts rows:
 - The `null_check`, `not_blank_check` and `range_check` of all groups on one table share one
   scan of it, when the run pinned its version. `duplicate_check` and `custom_check` run
   their own queries.
+- `duplicate_check`: every row whose value occurs more than once fails, the first one included.
+  NULL is not a duplicate (use `null_check`).
 - `not_blank_check`: a value is blank when it is empty or made only of Unicode
   `White_Space` characters: tab, line feed, vertical tab, form feed, carriage return,
   space, U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F and

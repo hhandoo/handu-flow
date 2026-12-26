@@ -74,8 +74,8 @@ skipped() {
 }
 
 command -v java >/dev/null || { echo "java not found: install OpenJDK 17 or 21" >&2; exit 2; }
-python -c "import sys; assert sys.version_info >= (3, 13), sys.version" ||
-    { echo "Python 3.13+ is required (activate the venv)" >&2; exit 2; }
+python -c "import sys; assert sys.version_info >= (3, 12), sys.version" ||
+    { echo "Python 3.12+ is required (activate the venv)" >&2; exit 2; }
 python -c "import pyspark, delta, pytest" ||
     { echo "install the dev extras: pip install -e '.[dev]' pytest-cov pytest-xdist" >&2; exit 2; }
 

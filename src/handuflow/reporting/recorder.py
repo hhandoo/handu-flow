@@ -176,7 +176,7 @@ class RunRecorder:
         bad = {"failed", "error"}
         if feed["cut_off"]:
             feed["status"], feed["status_text"] = "failed", "Interrupted, result unknown"
-        elif load is not None and load["data_written"]:
+        elif load is not None and load["data_written"] and not load["success"]:
             after = (
                 "maintenance failed" if load["error_code"] in _AFTER_THE_COMMIT else "lease lost"
             )
@@ -184,7 +184,9 @@ class RunRecorder:
         elif loaded is not None and not loaded.success:
             feed["status"], feed["status_text"] = "failed", "Load failed"
         elif loaded is not None and statuses["POST_LOAD"] & bad:
-            feed["status"], feed["status_text"] = "failed", "Loaded, check failed"
+            nothing_new = loaded.result.load_mode == "UNCHANGED"
+            what = "Nothing new" if nothing_new else "Loaded"
+            feed["status"], feed["status_text"] = "failed", f"{what}, check failed"
         elif loaded is not None and loaded.result.load_mode == "UNCHANGED":
             feed["status"], feed["status_text"] = "unchanged", "Nothing new"
         elif loaded is not None:
@@ -273,9 +275,11 @@ def _load(loaded: FeedLoadResult) -> dict[str, Any]:
     code = error.code if isinstance(error, HanduflowError) else None
     return {
         "success": result.success,
-        # The load failed after its data commit: in the maintenance, or by losing its lease.
-        "data_written": not result.success
-        and (code in _AFTER_THE_COMMIT or _context(error).get("data_committed") is True),
+        # A failed load can have committed its data: when the maintenance after it fails, or
+        # when it lost its lease.
+        "data_written": result.load_mode != "UNCHANGED"
+        if result.success
+        else code in _AFTER_THE_COMMIT or _context(error).get("data_committed") is True,
         "mode": result.load_mode,
         "started_at": _iso(result.started_at),
         "finished_at": _iso(result.completed_at),

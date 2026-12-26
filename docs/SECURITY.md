@@ -1,3 +1,8 @@
+---
+title: "Security policy"
+description: "How to report a vulnerability in handu-flow privately, and which project files are trusted input that must be protected like code."
+---
+
 # Security
 
 The security policy, including how to report a vulnerability, is in

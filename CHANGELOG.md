@@ -10,8 +10,13 @@ starting a release, rename `Unreleased` to the version and date.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-26
+
 ### Added
 
+- Python 3.12 is supported (it was 3.13 or newer).
+- `examples/`: five small programs that run on your computer, and notebooks for Databricks (Azure,
+  Google Cloud, AWS) and Microsoft Fabric, which have not been run on those platforms yet.
 - **System restore.** Each run that loaded every feed records a restore point
   (`RunResult.restore_point_id`). `Orchestrator.restore()` puts all targets back to it
   together, or none: every table is checked first, and a failure is rolled back. Afterwards
@@ -126,6 +131,26 @@ starting a release, rename `Unreleased` to the version and date.
 
 ### Fixed
 
+- **A source whose partitioning changed between two loads.** `APPEND_LOAD` with Delta Lake 4.1 or 4.2
+  (older than the supported 4.5) appended rows with NULL in the partition column, without an error,
+  when handu-flow had partitioned the source anew since the last load, and so did every incremental load
+  type when another writer did it during the load. The change feed is now read in
+  parts, each with its own partitioning. With every Delta version, `INCREMENTAL_CDC` and `SCD_TYPE_2`
+  stopped with `HF-LOAD-017` (null key) when a source was newly partitioned by a key column; they now
+  compare the source snapshots.
+- **A source that is not a Delta table, loaded several times in one Spark session.** Spark remembers
+  the list of its files, so a later `FULL_LOAD` loaded the old rows and reported success. The same
+  held for such tables in the SQL of a `custom_selection`, a `custom_check` (bad rows passed, or good
+  runs stopped) and `dependency_datasets`. Each run now refreshes them, and views of them, once before
+  its checks, also when the session cached them.
+- `validate_restore_point()` reported a target that was dropped and created again as restorable when
+  the commits of the two tables looked the same. `restore()` found it only after its first change, and
+  rolled back.
+- The load report showed `primary_key` for a feed that uses `composite_key`; `load.data_written` was
+  `false` for every successful load; and a failed `POST_LOAD` check of a target without new rows was
+  shown as "Loaded, check failed" (now "Nothing new, check failed").
+- Deleting a folder that another process deletes at the same time no longer stops halfway with
+  Python 3.12.
 - **Rows the caller wrote after a run could be lost.** After a run with a `delta.appendOnly`
   target, the Spark session of the lease stayed the active one. Later Delta appends through
   `SparkSession.getActiveSession()` carried its transaction id, and Delta skipped them
