@@ -21,9 +21,9 @@ handuFLOW is the Framework for Lakehouse Orchestration and Workflows, developed 
 
 ## Use it
 
-Download it from the [GitHub Releases](https://github.com/hhandoo/handu-flow/releases) that
-carry it, and compare the file with `SHA256SUMS.txt`. The release of handu-flow 1.1.0 has the
-Windows app only.
+Download it from the [GitHub Releases](https://github.com/hhandoo/handu-flow/releases) and compare
+the file with `SHA256SUMS.txt`. Take handu-flow 1.2.0 or newer: the app in 1.1.0 is for Windows
+only and does not open its window.
 
 | System | File | How to start it |
 |---|---|---|

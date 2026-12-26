@@ -363,8 +363,8 @@ loads and can never fail or change a run. Settings and details:
 macOS and Linux that guides you through `config.ini` and the feed files and checks them with
 handu-flow's own rules, without Spark or Java. It exports the configuration as a zip, and Claude
 Code or another AI application can connect to it (MCP) to read, check and change the
-configuration. The app is built separately and is not part of the Python package. The macOS and
-Linux builds, the export and the AI connection are newer than release 1.1.0.
+configuration. The app is built separately and is not part of the Python package. Download it from
+the [releases](https://github.com/hhandoo/handu-flow/releases), 1.2.0 or newer.
 
 ## Documentation
 

@@ -10,6 +10,10 @@ starting a release, rename `Unreleased` to the version and date.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-26
+
+This release is about the desktop app. How the library loads data has not changed since 1.1.0.
+
 ### Added
 
 - The desktop app (configurator 0.2.0) is built for macOS and Linux as well as Windows.
