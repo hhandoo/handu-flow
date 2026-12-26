@@ -1,8 +1,12 @@
 site_name: handu-flow
 site_description: >-
-  Open-source Python library that loads Delta Lake tables with PySpark from YAML: full, append,
+  Framework for Lakehouse Orchestration and Workflows. Open-source Python library that loads Delta
+  Lake tables with PySpark from YAML: full, append,
   incremental CDC and SCD Type 2 loads, data quality checks and restore points.
+site_author: Harsh Handoo
 site_url: https://hhandoo.github.io/handu-flow/
+
+copyright: Copyright © Harsh Handoo, MIT licence
 
 repo_url: https://github.com/hhandoo/handu-flow
 repo_name: hhandoo/handu-flow
@@ -77,6 +81,7 @@ nav:
       - Questions and troubleshooting: FAQ.md
       - Security: SECURITY.md
       - Changelog: CHANGELOG.md
+  - About: about.md
   - Contributing:
       - Development: DEVELOPMENT.md
       - Testing: TESTING.md

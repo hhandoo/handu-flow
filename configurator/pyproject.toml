@@ -13,7 +13,8 @@ license = "MIT"
 dependencies = [
     "handu-flow",
     "PyYAML>=6,<7",
-    "pywebview>=6.2,<7",
+    "pywebview>=6.2,<7; sys_platform != 'linux'",
+    "pywebview[pyside6]>=6.2,<7; sys_platform == 'linux'",
 ]
 
 [tool.setuptools]
@@ -23,7 +24,7 @@ packages = ["handuflow_configurator"]
 version = { attr = "handuflow_configurator.__version__" }
 
 [tool.setuptools.package-data]
-handuflow_configurator = ["ui/*"]
+handuflow_configurator = ["ui/*", "ui/fonts/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

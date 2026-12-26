@@ -1,19 +1,35 @@
-# The exact versions the app is built from (Windows, Python 3.14, 64-bit).
-# handu-flow itself is installed from this checkout.
+# The exact versions the app is built from (Python 3.14, 64-bit). handu-flow itself is
+# installed from this checkout.
 PyYAML==6.0.5
 pywebview==6.2.1
-pythonnet==3.2.1
-clr_loader==0.3.1
-cffi==2.1.1
-pycparser==3.12
 bottle==0.13.5
 proxy_tools==0.1.0
 typing_extensions==4.16.0
+# Windows
+pythonnet==3.2.1; sys_platform == "win32"
+clr_loader==0.3.1; sys_platform == "win32"
+cffi==2.1.1; sys_platform == "win32"
+pycparser==3.12; sys_platform == "win32"
+# macOS
+pyobjc-core==13.1; sys_platform == "darwin"
+pyobjc-framework-Cocoa==13.1; sys_platform == "darwin"
+pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
+pyobjc-framework-WebKit==13.1; sys_platform == "darwin"
+pyobjc-framework-security==13.1; sys_platform == "darwin"
+pyobjc-framework-UniformTypeIdentifiers==13.1; sys_platform == "darwin"
+# Linux: Qt with its web browser, under the LGPL. PyQt6 would put the app under the GPL.
+QtPy==2.4.3; sys_platform == "linux"
+PySide6_Essentials==6.12.1; sys_platform == "linux"
+PySide6_Addons==6.12.1; sys_platform == "linux"
+PySide6_Pdf==6.12.1.140; sys_platform == "linux"
+PySide6_WebEngine==6.12.1.140; sys_platform == "linux"
+shiboken6==6.12.1; sys_platform == "linux"
 # Build tools; only PyInstaller's start program becomes part of the app.
 pyinstaller==6.22.3
 pyinstaller-hooks-contrib==2026.11
 altgraph==0.17.5
 packaging==26.4
-pefile==2024.8.26
-pywin32-ctypes==0.2.3
+macholib==1.16.4; sys_platform == "darwin"
+pefile==2024.8.26; sys_platform == "win32"
+pywin32-ctypes==0.2.3; sys_platform == "win32"
 setuptools==84.2.1

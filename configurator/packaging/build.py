@@ -1,30 +1,47 @@
-"""Build the Windows app folder and a zip of it. Run on Windows, in a virtual environment
-with ``requirements-build.txt`` and handu-flow installed:
+"""Build the app for the system this runs on, in a virtual environment with
+``requirements-build.txt`` and handu-flow installed:
 
     python packaging/build.py --work <temporary folder> --out <result folder>
+
+Result: a zip on Windows (``installer.iss`` makes the installer from the same folder), a disk
+image on macOS, a tar.xz on Linux. The built app stays in ``<temporary folder>/dist``.
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
+import platform
 import re
 import shutil
+import subprocess
 import sys
+import tarfile
 from importlib.metadata import distribution
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "handu-flow-configurator"
 BUNDLED = (
-    "handu-flow", "PyYAML", "pywebview", "pythonnet", "clr_loader", "cffi", "pycparser",
-    "bottle", "proxy_tools", "typing_extensions", "pyinstaller",
+    "handu-flow", "PyYAML", "pywebview", "bottle", "proxy_tools", "typing_extensions",
+    "pyinstaller",
+    *{
+        "win32": ("pythonnet", "clr_loader", "cffi", "pycparser"),
+        "darwin": (
+            "pyobjc-core", "pyobjc-framework-Cocoa", "pyobjc-framework-Quartz",
+            "pyobjc-framework-WebKit", "pyobjc-framework-security",
+            "pyobjc-framework-UniformTypeIdentifiers",
+        ),
+    }.get(sys.platform, ("QtPy", "packaging")),
 )  # fmt: skip
 # Never needed: Spark (the app must work without it), and parts of Python for other uses.
 EXCLUDED = (
     "pyspark", "delta", "py4j", "tkinter", "unittest", "pydoc", "doctest", "pdb", "sqlite3",
-    "setuptools", "pip", "numpy", "pandas", "PIL", "cefpython3", "qtpy", "gi",
+    "setuptools", "pip", "numpy", "pandas", "PIL", "cefpython3", "gi",
+    "PyQt5", "PyQt6", "PySide2",
+    *(() if sys.platform.startswith("linux") else ("qtpy", "PySide6")),
 )  # fmt: skip
 
 
@@ -66,7 +83,15 @@ def version_file(work: Path, version: str) -> Path:
 def copy_licences(target: Path) -> None:
     target.mkdir()
     shutil.copy(ROOT / "THIRD_PARTY_NOTICES.txt", target)
-    shutil.copy(Path(sys.base_prefix) / "LICENSE.txt", target / "Python-LICENSE.txt")
+    version = f"python{sys.version_info[0]}.{sys.version_info[1]}"
+    places = (Path(sys.base_prefix) / "LICENSE.txt", Path(os.__file__).parent / "LICENSE.txt")
+    found_here = [place for place in places if place.is_file()]
+    if not found_here:
+        raise SystemExit(f"No licence file of {version}")
+    shutil.copy(found_here[0], target / "Python-LICENSE.txt")
+    if sys.platform.startswith("linux"):  # the Qt packages hold no licence texts
+        for file in sorted((ROOT / "packaging" / "licenses").iterdir()):
+            shutil.copy(file, target)
     for name in BUNDLED:
         found = [
             file
@@ -84,8 +109,8 @@ def main() -> None:
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     options = parser.parse_args()
-    if sys.platform != "win32":
-        raise SystemExit("PyInstaller builds for the system it runs on: run this on Windows.")
+    if sys.platform.startswith("linux") and not (shutil.which("dpkg") and shutil.which("xz")):
+        raise SystemExit("Build the Linux app on Debian or Ubuntu, with xz installed.")
     work, out = options.work.resolve(), options.out.resolve()
     work.mkdir(parents=True, exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
@@ -103,26 +128,93 @@ def main() -> None:
 
     from PyInstaller.__main__ import run
 
-    ui = ROOT / "handuflow_configurator" / "ui"
+    settings = {
+        "name": NAME,
+        "version": match[1],
+        "root": str(ROOT),
+        "start": str(start),
+        "version_file": str(version_file(work, match[1])),
+        "hidden": library_modules(),
+        "excluded": list(EXCLUDED),
+    }
+    (work / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    os.environ["HF_BUILD_SETTINGS"] = str(work / "settings.json")
     run(
         [
-            str(start), "--name", NAME, "--onedir", "--windowed", "--noconfirm", "--clean",
-            "--log-level", "WARN", "--noupx",
-            "--icon", str(ROOT / "packaging" / "app.ico"),
-            "--paths", str(ROOT),
-            "--add-data", f"{ui}{os.pathsep}handuflow_configurator/ui",
-            "--version-file", str(version_file(work, match[1])),
+            str(ROOT / "packaging" / "app.spec"), "--noconfirm", "--clean", "--log-level", "WARN",
             "--distpath", str(work / "dist"), "--workpath", str(work / "build"),
-            "--specpath", str(work),
-            *(part for name in library_modules() for part in ("--hidden-import", name)),
-            *(part for name in EXCLUDED for part in ("--exclude-module", name)),
         ]
     )  # fmt: skip
+    print(package(work / "dist", out, match[1]))
 
-    folder = work / "dist" / NAME
+
+def system_libraries(folder: Path, work: Path, target: Path) -> None:
+    """Name the package of every library taken from this system, and copy its licence."""
+
+    copied = json.loads((work / "system-libraries.json").read_text(encoding="utf-8"))
+    lines, copyrights = [], {}
+    for name, source in sorted(copied.items()):
+        package = ""
+        # Since /lib is a link to /usr/lib, dpkg may know the file under either name.
+        for path in (source, source.removeprefix("/usr"), str(Path(source).resolve())):
+            found = subprocess.run(["dpkg", "-S", path], capture_output=True, text=True, timeout=60)
+            if found.returncode == 0:
+                package = found.stdout.splitlines()[0].rsplit(": ", 1)[0].split(",")[0]
+                break
+        else:
+            raise SystemExit(f"No package owns {source}")
+        version = subprocess.run(
+            ["dpkg-query", "-W", "-f", "${Version}", package],
+            capture_output=True, text=True, check=True, timeout=60,
+        ).stdout  # fmt: skip
+        lines.append(f"{name}  {package} {version}")
+        copyrights[package.split(":")[0]] = None
+    for package in copyrights:
+        file = Path("/usr/share/doc") / package / "copyright"
+        if not file.is_file():
+            raise SystemExit(f"No licence of {package}")
+        shutil.copy(file, target / f"{package}-copyright.txt")
+    (target / "system-libraries.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def package(built: Path, out: Path, version: str) -> Path:
+    folder = built / NAME
+    machine = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64"}.get(
+        platform.machine().lower(), platform.machine().lower()
+    )
+    if sys.platform == "win32":
+        copy_licences(folder / "licenses")
+        archive = out / f"{NAME}-{version}-win64"
+        return Path(shutil.make_archive(str(archive), "zip", folder.parent, NAME))
+    if sys.platform == "darwin":
+        image = built / "image"
+        shutil.rmtree(image, ignore_errors=True)  # of an earlier build
+        image.mkdir()
+        shutil.move(built / f"{NAME}.app", image / f"{NAME}.app")
+        copy_licences(image / "licenses")
+        (image / "Applications").symlink_to("/Applications")
+        target = out / f"{NAME}-{version}-macos-{machine}.dmg"
+        subprocess.run(
+            ["hdiutil", "create", "-volname", NAME, "-srcfolder", str(image), "-ov",
+             "-format", "UDZO", str(target)],
+            check=True, timeout=600,
+        )  # fmt: skip
+        return target
     copy_licences(folder / "licenses")
-    archive = out / f"{NAME}-{match[1]}-win64"
-    print(shutil.make_archive(str(archive), "zip", folder.parent, NAME))
+    system_libraries(folder, built.parent, folder / "licenses")
+    shutil.copy(ROOT / "packaging" / "install-linux.sh", folder / "install.sh")
+    (folder / "install.sh").chmod(0o755)
+    target = out / f"{NAME}-{version}-linux-{machine}.tar.xz"
+    # The xz program uses all processors; Python's own xz only one, for minutes.
+    with target.open("wb") as result:
+        packer = subprocess.Popen(["xz", "-6", "-T0"], stdin=subprocess.PIPE, stdout=result)
+        with tarfile.open(fileobj=packer.stdin, mode="w|") as archive_file:
+            archive_file.add(folder, NAME)
+        assert packer.stdin is not None
+        packer.stdin.close()
+    if packer.wait(timeout=600):
+        raise SystemExit("xz failed")
+    return target
 
 
 if __name__ == "__main__":

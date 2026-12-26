@@ -52,6 +52,8 @@ def data_folder() -> Path:
     if sys.platform == "win32":
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
         return base / "handu-flow configurator"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "handu-flow configurator"
     base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
     return base / "handu-flow-configurator"
 
@@ -72,6 +74,16 @@ class Project:
     @property
     def has_config(self) -> bool:
         return (self.root / CONFIG_FILE).is_file()
+
+    def feed_names(self) -> list[str]:
+        """The feed files when config.ini cannot be used (the library then lists none)."""
+
+        found = (self.root / FEED_FOLDER).rglob("*")
+        return sorted(
+            path.relative_to(self.root).as_posix()
+            for path in found
+            if path.name.lower().endswith(".yml") and is_inside(self.root, path)
+        )
 
     def path(self, name: str) -> Path:
         """The real path of config.ini or of a feed file; anything else is refused."""

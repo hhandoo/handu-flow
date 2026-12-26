@@ -167,12 +167,17 @@ jobs:
       # Not into dist/: everything there goes to PyPI.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: handu-flow-configurator-windows
+          pattern: handu-flow-configurator-*
+          merge-multiple: true
           path: app
       - name: Checksums of the files people download
         run: |
           test "$(ls app/*-setup.exe | wc -l)" -eq 1
-          test "$(ls app/*.zip | wc -l)" -eq 1
+          test "$(ls app/*-win64.zip | wc -l)" -eq 1
+          test "$(ls app/*-macos-arm64.dmg | wc -l)" -eq 1
+          test "$(ls app/*-macos-x64.dmg | wc -l)" -eq 1
+          test "$(ls app/*-linux-x64.tar.xz | wc -l)" -eq 1
+          test "$(ls app | wc -l)" -eq 5
           (cd dist && sha256sum *) > SHA256SUMS.txt
           (cd app && sha256sum *) >> SHA256SUMS.txt
           cat SHA256SUMS.txt

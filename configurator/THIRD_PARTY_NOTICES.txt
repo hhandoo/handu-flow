@@ -1,8 +1,8 @@
 Third-party software in the handu-flow configurator
 ===================================================
 
-The configurator and handu-flow are MIT licensed. The Windows app also contains the
-software below. Each licence allows this use and redistribution. The full licence texts
+The configurator and handu-flow are MIT licensed. The app also contains the software
+below; what is not marked is in the app for every system. Each licence allows this use and redistribution. The full licence texts
 are in the "licenses" folder of the app, copied from the packages it was built from, or
 at the end of this file.
 
@@ -13,25 +13,55 @@ Python                  PSF-2.0                 Python Software Foundation. Its 
                                                 ships with, such as OpenSSL and libffi.
 PyYAML (with libyaml)   MIT                     Kirill Simonov, Ingy dot Net
 pywebview               BSD-3-Clause            Roman Sirokov
-pythonnet               MIT                     the Python.NET contributors
-clr_loader              MIT                     Benedikt Reinartz
-cffi                    MIT                     Armin Rigo, Maciej Fijalkowski
-pycparser               BSD-3-Clause            Eli Bendersky
+IBM Plex Sans and Mono  OFL-1.1                 IBM Corp. The licence is beside the fonts,
+                                                in ui/fonts.
+pythonnet (Windows)     MIT                     the Python.NET contributors
+clr_loader (Windows)    MIT                     Benedikt Reinartz
+cffi (Windows)          MIT                     Armin Rigo, Maciej Fijalkowski
+pycparser (Windows)     BSD-3-Clause            Eli Bendersky
 bottle                  MIT                     Marcel Hellkamp
 proxy_tools             MIT                     Jonathan Tushman
 typing_extensions       PSF-2.0                 Python Software Foundation
 PyInstaller start       GPL-2.0-or-later with   the PyInstaller Development Team. The
 program (bootloader)    Bootloader-exception    exception allows programs of any licence
                                                 to be distributed with it.
+PyObjC (macOS)          MIT                     Ronald Oussoren and contributors
+QtPy (Linux)            MIT                     the QtPy contributors
+packaging (Linux)       Apache-2.0 or BSD-2     Donald Stufft and contributors
+Qt, PySide6, Shiboken   LGPL-3.0                The Qt Company Ltd. and contributors; see
+(Linux)                                         "The Linux app" below.
 Microsoft WebView2 SDK  Microsoft's BSD-style   Microsoft Corporation. Shipped inside
-libraries               SDK licence (below)     pywebview.
+libraries (Windows)     SDK licence (below)     pywebview.
 domJSON, polyfills      MIT                     Alex Zaslavsky (2013), Getify Solutions,
                                                 Rousan Ali (2017-2018). Shipped inside
                                                 pywebview.
 Microsoft Visual C++    Microsoft               Microsoft Corporation. Redistributable
-runtime                 redistributable terms   files that come with Python.
+runtime (Windows)       redistributable terms   files that come with Python.
 
 The Microsoft Edge WebView2 Runtime itself is part of Windows and is not included.
+On macOS the app uses the system's own WebKit.
+
+The Linux app
+-------------
+
+It contains Qt 6, PySide6 and Shiboken 6, unchanged, as published on PyPI, under the GNU
+Lesser General Public License version 3 (LGPL-3.0.txt and GPL-3.0.txt in the "licenses"
+folder). They are separate shared libraries in _internal/, so you may replace them with your
+own build of a compatible version, and you may reverse engineer the app to debug such a change.
+Their source code: https://download.qt.io/official_releases/QtForPython/ for PySide6 and
+Shiboken, https://download.qt.io/official_releases/qt/ for Qt, each in the version that
+_internal/PySide6 has.
+
+Qt WebEngine contains parts of Chromium and of other projects, under the LGPL, BSD, MIT, Apache,
+MPL and similar licences. Qt lists them with their texts at
+https://doc.qt.io/qt-6/licenses-used-in-qt.html and
+https://doc.qt.io/qt-6/qtwebengine-licensing.html
+
+It also contains libraries of the Ubuntu system it was built on, such as X11 and XCB (MIT),
+NSS and NSPR (MPL-2.0), GLib (LGPL-2.1-or-later), D-Bus (AFL-2.1 or GPL-2.0-or-later) and
+FontConfig (MIT style). The file system-libraries.txt in the "licenses" folder names each one with
+the Ubuntu package and version it is from; the copyright files of those packages are beside it, and
+Ubuntu publishes their source code at https://packages.ubuntu.com
 
 proxy_tools publishes no licence file; its package metadata names the MIT licence:
 

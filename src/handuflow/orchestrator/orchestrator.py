@@ -75,7 +75,7 @@ class Orchestrator:
         logger = config_context.logging.logger
         logger.info(
             f"Welcome to handu-flow [v{__version__}]: "
-            "Framework for Lakehouse Workflows and Orchestration."
+            "Framework for Lakehouse Orchestration and Workflows."
         )
 
         recorder = RunRecorder(config_context, __version__)
