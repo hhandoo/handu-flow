@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
@@ -231,24 +232,50 @@ def test_release_carries_the_desktop_app_but_pypi_does_not() -> None:
     app = workflow["jobs"]["app"]
     assert app["uses"] == "./.github/workflows/configurator.yml"
     assert app["with"] == {"version": "${{ inputs.version }}"}
-    called = _workflow("configurator.yml")
+    build = _workflow("configurator.yml")["jobs"]["build"]
     uploads = [
-        s["with"]
-        for s in called["jobs"]["build"]["steps"]
+        s["with"]["name"].replace("${{ matrix.system }}", entry["system"])
+        for s in build["steps"]
         if "upload-artifact" in str(s.get("uses", ""))
+        for entry in build["strategy"]["matrix"]["include"]
+    ]
+    assert sorted(uploads) == [
+        f"handu-flow-configurator-{system}"
+        for system in ("linux", "macos-arm64", "macos-x64", "windows")
     ]
     job = workflow["jobs"]["release"]
     folders = {
-        s["with"]["name"]: s["with"].get("path")
+        s["with"].get("name") or s["with"]["pattern"]: s["with"].get("path")
         for s in job["steps"]
         if "download-artifact" in str(s.get("uses", ""))
     }
-    assert [folders.get(u["name"]) for u in uploads] == ["app"]
+    for upload in uploads:  # each one is fetched, and only into app/
+        assert [path for name, path in folders.items() if fnmatch(upload, name)] == ["app"]
     assert [name for name, path in folders.items() if path == "dist"] == ["dist"]
     commands = "\n".join(_runs(job))
     assert "dist/* app/* SHA256SUMS.txt" in commands
+    for ending in (
+        "-setup.exe",
+        "-win64.zip",
+        "-macos-arm64.dmg",
+        "-macos-x64.dmg",
+        "-linux-x64.tar.xz",
+    ):
+        assert f'"$(ls app/*{ending} | wc -l)" -eq 1' in commands, ending
     publish = next(s for s in job["steps"] if "gh-action-pypi-publish" in str(s.get("uses", "")))
     assert "packages-dir" not in (publish.get("with") or {})  # default: dist/
+
+
+def test_git_ignores_no_file_that_the_desktop_app_is_built_from() -> None:
+    """app.spec once fell under ``*.spec``: the build worked here and not from a clone."""
+
+    folder = REPO / "configurator" / "packaging"
+    files = [str(path) for path in folder.rglob("*") if path.is_file() and path.suffix != ".pyc"]
+    assert str(folder / "app.spec") in files
+    found = subprocess.run(
+        ["git", "check-ignore", "--no-index", *files], cwd=REPO, capture_output=True, text=True
+    )
+    assert (found.returncode, found.stdout) == (1, ""), found.stdout + found.stderr
 
 
 def test_pypi_upload_can_be_rerun_after_partial_upload() -> None:

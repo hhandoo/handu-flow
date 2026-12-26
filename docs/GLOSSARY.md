@@ -7,13 +7,13 @@ description: Plain explanations of terms such as change data feed, MERGE, SCD Ty
 
 This page explains in plain words the terms you meet when you load Delta Lake tables with PySpark,
 such as change data feed, `MERGE` and SCD Type 2. It covers the general terms and those of
-[handu-flow](index.md), an open-source Python library that runs such loads from YAML files.
+[handu-flow](index.md) (Framework for Lakehouse Orchestration and Workflows), an open-source Python library that runs such loads from YAML files.
 
 | Topic | Terms |
 |---|---|
 | Delta Lake | [Change Data Feed](#change-data-feed), [column mapping](#column-mapping), [commit](#commit), [Delta version](#delta-version), [MERGE](#merge), [OPTIMIZE](#optimize), [partition](#partition), [retention](#retention), [time travel](#time-travel), [VACUUM](#vacuum), [ZORDER](#zorder) |
 | Loading data | [append-only](#append-only), [backfill](#backfill), [batch](#batch), [business key](#business-key), [composite key](#composite-key), [full load](#full-load), [idempotent](#idempotent), [incremental load](#incremental-load), [SCD Type 1](#scd-type-1), [SCD Type 2](#scd-type-2), [snapshot](#snapshot), [source and target](#source-and-target), [upsert](#upsert) |
-| handu-flow | [chained feed](#chained-feed), [custom selection](#custom-selection), [data quality check](#data-quality-check), [enforce_schema](#enforce_schema), [epoch](#epoch), [feed](#feed), [hold](#hold), [lease](#lease), [load report](#load-report), [load type](#load-type), [managed target](#managed-target), [metadata columns](#metadata-columns), [orchestrator](#orchestrator), [pin](#pin), [project](#project), [restore point](#restore-point), [row hash](#row-hash), [run](#run), [run snapshot](#run-snapshot), [snapshot comparison](#snapshot-comparison), [stage](#stage), [staging table](#staging-table), [threshold](#threshold), [wave](#wave) |
+| handu-flow | [chained feed](#chained-feed), [custom selection](#custom-selection), [data quality check](#data-quality-check), [enforce_schema](#enforce_schema), [epoch](#epoch), [feed](#feed), [handu-flow](#handu-flow), [hold](#hold), [lease](#lease), [load report](#load-report), [load type](#load-type), [managed target](#managed-target), [metadata columns](#metadata-columns), [orchestrator](#orchestrator), [pin](#pin), [project](#project), [restore point](#restore-point), [row hash](#row-hash), [run](#run), [run snapshot](#run-snapshot), [snapshot comparison](#snapshot-comparison), [stage](#stage), [staging table](#staging-table), [threshold](#threshold), [wave](#wave) |
 
 ## Delta Lake terms
 
@@ -172,6 +172,12 @@ older epoch is refused. This is how a stalled run is kept from writing late.
 
 One YAML file under `feed_configuration/`. It describes one load: one source, one target, the load
 type, the key and the checks ([all keys](CONFIGURATION.md#feed-yaml)).
+
+### handu-flow
+
+The library this site describes. FLOW stands for Framework for Lakehouse Orchestration and
+Workflows. The package to install is `handu-flow`, the import is `handuflow`
+([about](about.md)).
 
 ### Hold
 

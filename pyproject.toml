@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "handu-flow"
 dynamic = ["version"]
-description = "Configuration-driven Spark and Delta Lake load workflows: validated YAML feeds, data quality checks, dependency-ordered parallel loads and full, append, CDC and SCD Type 2 load types."
+description = "Framework for Lakehouse Orchestration and Workflows: configuration-driven Spark and Delta Lake loads with validated YAML feeds, data quality checks, dependency-ordered parallel loads and full, append, CDC and SCD Type 2 load types."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"

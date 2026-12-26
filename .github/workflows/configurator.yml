@@ -1,7 +1,7 @@
-name: Configurator (Windows app)
+name: Configurator (desktop app)
 
-# Builds the desktop app in configurator/ and its installer and keeps both as artifacts of
-# the run. Nothing is signed. The release workflow calls this one and attaches the files to
+# Tests the desktop app in configurator/ on Windows, macOS and Linux, builds it on each, and
+# keeps what people download as artifacts of the run. Nothing is signed. The release workflow calls this one and attaches the files to
 # the GitHub Release. The start button in the Actions tab appears only once this file is on
 # the default branch, so pushes to dev that change the app or the parts of handu-flow in it
 # start it too.
@@ -55,12 +55,21 @@ jobs:
           HF_TEST_NEEDS_PYSPARK: "1"
 
   build:
-    name: Test, build and package
-    runs-on: windows-latest
-    timeout-minutes: 30
+    name: Test, build and package (${{ matrix.system }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: windows, runner: windows-latest }
+          - { system: macos-arm64, runner: macos-15 }
+          - { system: macos-x64, runner: macos-15-intel }
+          # The oldest one GitHub offers: a Linux program runs on this and newer systems.
+          - { system: linux, runner: ubuntu-22.04 }
     defaults:
       run:
-        shell: pwsh
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,19 +78,28 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
+      - name: Libraries Qt needs, and a screen for the window test
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends xvfb openbox libasound2 libdbus-1-3 \
+            libegl1 libfontconfig1 libgl1 libnss3 libopengl0 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xinerama0 libxcb-xkb1 libxcomposite1 libxdamage1 libxkbcommon-x11-0 \
+            libxkbfile1 libxrandr2 libxtst6
       - name: Install the pinned build versions and handu-flow from this checkout
         run: |
           python -m pip install -r configurator/packaging/requirements-build.txt pytest==9.2.0
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ($env:RELEASE_VERSION) { $env:SETUPTOOLS_SCM_PRETEND_VERSION = $env:RELEASE_VERSION }
+          if [ -n "$RELEASE_VERSION" ]; then export SETUPTOOLS_SCM_PRETEND_VERSION="$RELEASE_VERSION"; fi
           python -m pip install --no-deps .
-          exit $LASTEXITCODE
         env:
           # Empty except in a release, whose tag does not exist yet when the app is built.
           RELEASE_VERSION: ${{ inputs.version }}
       - name: Tests
         run: python -m pytest -p no:cacheprovider -q configurator/tests -c configurator/pyproject.toml
       - name: Check of the page in Edge, without a window
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
           if (-not (Test-Path $edge)) { Write-Output "::error::Edge is not on this runner image."; exit 1 }
@@ -90,16 +108,20 @@ jobs:
           exit $LASTEXITCODE
         env:
           PYTHONPATH: configurator
-      - name: Build the app folder
-        run: python configurator/packaging/build.py --work "$env:RUNNER_TEMP/app" --out configurator/dist
-      - name: Self-test of the built app (opens no window)
+      - name: Build
+        run: python configurator/packaging/build.py --work "$RUNNER_TEMP/app" --out configurator/dist
+      - name: Check the built app, with its real window
         run: |
-          $report = "$env:RUNNER_TEMP/self-test.json"
-          $exe = "$env:RUNNER_TEMP/app/dist/handu-flow-configurator/handu-flow-configurator.exe"
-          $run = Start-Process $exe -ArgumentList '--self-test', $report -PassThru -Wait
-          Get-Content $report
-          exit $run.ExitCode
+          mkdir "$RUNNER_TEMP/check"
+          case "$RUNNER_OS" in
+            Linux) folder=dist/handu-flow-configurator; screen="xvfb-run -a configurator/packaging/with-desktop.sh" ;;
+            macOS) folder=dist/image; screen= ;;
+            *) folder=dist/handu-flow-configurator; screen= ;;
+          esac
+          $screen python configurator/packaging/check_app.py "$RUNNER_TEMP/app/$folder" "$RUNNER_TEMP/check" examples/handuflow_dir
       - name: Installer
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { Write-Output "::error::Inno Setup 6 is not on this runner image."; exit 1 }
@@ -108,6 +130,28 @@ jobs:
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: handu-flow-configurator-windows
+          name: handu-flow-configurator-${{ matrix.system }}
           path: configurator/dist/*
           if-no-files-found: error
+
+  newer-linux:
+    name: Install and start the Linux app on a newer system
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: handu-flow-configurator-linux
+          path: download
+      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends xvfb openbox libegl1
+      - run: |
+          tar -xJf download/*.tar.xz -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/handu-flow-configurator/install.sh"
+          mkdir "$RUNNER_TEMP/check"
+          xvfb-run -a configurator/packaging/with-desktop.sh python3 configurator/packaging/check_app.py "$HOME/.local/share/handu-flow-configurator" "$RUNNER_TEMP/check" examples/handuflow_dir
+          "$RUNNER_TEMP/handu-flow-configurator/install.sh" --remove
+          test ! -e "$HOME/.local/share/handu-flow-configurator"

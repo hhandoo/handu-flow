@@ -73,7 +73,7 @@ handuflow_dir/
 one feed: one source, one target. The [quick start](https://github.com/hhandoo/handu-flow#quick-start)
 has a complete pair to copy, and [CONFIGURATION.md](CONFIGURATION.md) lists every key.
 
-On Windows you can use the
+On Windows, macOS and Linux you can use the
 [configurator](https://github.com/hhandoo/handu-flow/tree/main/configurator) instead of a text
 editor. It is a desktop app with a form for each setting, and checks your changes with
 handu-flow's own rules before it saves them.

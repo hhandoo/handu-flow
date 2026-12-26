@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -190,14 +191,14 @@ def test_file_links_are_followed_only_inside_the_folder(example: Path, tmp_path:
 def test_new_project_and_new_feed(tmp_path: Path) -> None:
     folder = tmp_path / "fresh"
     folder.mkdir()
-    app = App(lambda: str(folder))
+    app = App()
 
     def call(command: str, **arguments: Any) -> Any:
         answer = json.loads(app.call(command, json.dumps(arguments)))
         assert answer["ok"], answer
         return answer["result"]
 
-    assert call("create_project")["report"]["ok"]
+    assert call("create_project", path=str(folder))["report"]["ok"]
     opened = call("new_feed", folder="sales", name="orders")
     assert opened["new"] and opened["report"]["ok"]
     assert not (folder / "feed_configuration" / "sales").exists()
@@ -205,7 +206,8 @@ def test_new_project_and_new_feed(tmp_path: Path) -> None:
     assert {row["kind"] for row in review["diff"]} == {"added"}
     saved = save(call, review)
     assert len(saved["project"]["feeds"]) == 2
-    assert not json.loads(app.call("create_project"))["ok"]  # it holds a project now
+    again = app.call("create_project", json.dumps({"path": str(folder)}))
+    assert not json.loads(again)["ok"]  # it holds a project now
 
 
 def test_text_edits_carry_over_to_the_form(call: Call, example: Path) -> None:
@@ -279,6 +281,8 @@ def test_deep_or_repeated_yaml_does_not_hang(call: Call, example: Path) -> None:
 def test_self_test_and_start_time(tmp_path: Path) -> None:
     """The whole start (without a window) stays far below a second of processor time."""
 
+    if os.environ.get("HF_TEST_NEEDS_PYSPARK") and importlib.util.find_spec("webview") is None:
+        pytest.skip("the job that compares with PySpark has no window library")
     target = tmp_path / "report.json"
     environment = {**os.environ, "PYTHONPATH": os.pathsep.join(
         [str(REPOSITORY / "configurator"), str(REPOSITORY / "src")])}  # fmt: skip
@@ -347,34 +351,52 @@ def test_a_failed_opening_keeps_the_open_file(
     assert not call("check", **of(a))["changed"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="links need rights on Windows")
+def test_the_feed_list_beside_an_open_file_is_the_whole_one(example: Path) -> None:
+    (example / "shared").mkdir()
+    shutil.copy(example / FEED_A, example / "shared" / "x.yml")
+    (example / "feed_configuration" / "linked").symlink_to("../shared")
+    app = App(folder=str(example))
+
+    def call(command: str, **arguments: Any) -> Any:
+        return json.loads(app.call(command, json.dumps(arguments)))["result"]
+
+    whole = call("start")["project"]["feeds"]
+    assert "feed_configuration/linked/x.yml" in [feed["file"] for feed in whole]
+    opened = call("open_file", file=FEED_A)
+    assert call("check", **of(opened, text=opened["text"]), feeds=True)["feeds"] == whole
+    fresh = call("new_feed", folder="n", name="draft")
+    assert call("check", **of(fresh, text=fresh["text"]), feeds=True)["feeds"] == whole
+
+
 def test_a_folder_with_other_files_can_get_a_project(tmp_path: Path, example: Path) -> None:
     """A fresh git repository: opening says how to go on, and that way works."""
 
     folder = tmp_path / "repository"
     (folder / ".git").mkdir(parents=True)
     (folder / "README.md").write_text("mine")
-    app = App(lambda: str(folder))
+    app = App()
 
-    def call(command: str) -> Any:
-        return json.loads(app.call(command))
+    def call(command: str, path: Path | None = None) -> Any:
+        return json.loads(app.call(command, json.dumps({"path": str(path)} if path else None)))
 
     assert not call("create_here")["ok"]  # nothing was asked yet
     for command in ("open_folder", "create_project"):
-        answer = call(command)
+        answer = call(command, folder)
         assert answer["code"] == "no_project" and "handuflow_dir" in answer["message"]
         assert sorted(p.name for p in folder.iterdir()) == [".git", "README.md"]
     project = call("create_here")["result"]
     assert project["report"]["ok"], project["report"]
     assert Path(project["folder"]) == folder / "handuflow_dir"
     assert (folder / "README.md").read_text() == "mine"
-    call("open_folder")
+    call("open_folder", folder)
     assert "already exists" in call("create_here")["message"]
 
     # Feeds without config.ini: only config.ini is missing.
     feeds = tmp_path / "feeds"
     shutil.copytree(example / "feed_configuration", feeds / "feed_configuration")
-    app = App(lambda: str(feeds))
-    assert call("open_folder")["code"] == "no_project"
+    app = App()
+    assert call("open_folder", feeds)["code"] == "no_project"
     project = call("create_here")["result"]
     assert project["report"]["ok"] and len(project["feeds"]) == 3
 

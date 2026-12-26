@@ -20,6 +20,11 @@ in the [glossary](GLOSSARY.md).
 
 ## Before you start
 
+### What does handu-flow stand for?
+
+handuFLOW is the Framework for Lakehouse Orchestration and Workflows. It is developed by Harsh
+Handoo ([about](about.md)).
+
 ### Does it work on Databricks, or with Unity Catalog?
 
 Not verified. handu-flow is tested on local Spark only. Databricks Runtime, Unity Catalog, Spark
@@ -53,7 +58,7 @@ Python 3.12 or newer, PySpark 4.1 or newer (below 5), delta-spark 4.5 or newer (
 Native Windows is not tested. Use WSL2, where it is a normal Linux installation
 ([installation](INSTALLATION.md#windows)). The separate
 [configurator](https://github.com/hhandoo/handu-flow/blob/main/configurator/README.md), a desktop
-app that edits the YAML files, does run on Windows.
+app that edits the YAML files, does run on Windows, and also on macOS and Linux.
 
 ### What does it cost, and what is the licence?
 

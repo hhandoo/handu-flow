@@ -7,7 +7,8 @@ description: "Open-source Python library for Delta Lake ETL with PySpark: full, 
 
 # handu-flow: Delta Lake loads in PySpark, described in YAML
 
-handu-flow is an open-source Python library that loads Delta Lake tables with Apache Spark.
+handu-flow, the **F**ramework for **L**akehouse **O**rchestration and **W**orkflows, is an
+open-source Python library that loads Delta Lake tables with Apache Spark.
 You describe each feed in a YAML file: its source, target, load type, keys, checks and
 dependencies. handu-flow validates the project, checks the data, loads independent feeds in
 parallel, and writes each target through a staging table in one Delta commit.
@@ -29,6 +30,8 @@ It runs inside your Spark driver. It has no server and sends no telemetry.
 
 **Status: beta.** It is tested on local Spark. Databricks, Unity Catalog, Spark Connect and cloud
 object stores are not verified yet.
+
+Developed by Harsh Handoo ([about](about.md)).
 
 ## What do you want to do?
 

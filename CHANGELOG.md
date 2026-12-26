@@ -10,6 +10,31 @@ starting a release, rename `Unreleased` to the version and date.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-26
+
+This release is about the desktop app. How the library loads data has not changed since 1.1.0.
+
+### Added
+
+- The desktop app (configurator 0.2.0) is built for macOS and Linux as well as Windows.
+- The app exports a project's configuration as a zip file.
+- The app is an MCP server: Claude Code, Claude Desktop and other AI applications can read, check
+  and change a project's configuration. Each change is checked by handu-flow's validation first,
+  and the previous version of the file is kept.
+- The documentation says what the name means, the Framework for Lakehouse Orchestration and
+  Workflows, and has an About page.
+
+### Changed
+
+- The desktop app has a new design. It draws its own title bar, splash screen, dialogs, lists and
+  hints and uses none of the system's.
+- The first log line of a run names the framework in the order of its name.
+
+### Fixed
+
+- The desktop app for Windows of 1.1.0 (configurator 0.1.0) ended at once instead of opening its
+  window. The Python package was not affected.
+
 ## [1.1.0] - 2026-12-26
 
 ### Added

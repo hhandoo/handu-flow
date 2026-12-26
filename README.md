@@ -13,6 +13,8 @@
 
 **Load Delta Lake tables from YAML, with loads that are safe to re-run.**
 
+handuFLOW is the **F**ramework for **L**akehouse **O**rchestration and **W**orkflows.
+
 You describe each feed in a YAML file: source, target, load type, keys, quality checks and
 dependencies. handu-flow validates the whole project, checks the data, works out which
 feeds can run in parallel, and loads each target through a staging table in one Delta
@@ -357,9 +359,12 @@ loads and can never fail or change a run. Settings and details:
 
 ## Desktop app
 
-[configurator/](https://github.com/hhandoo/handu-flow/blob/main/configurator/README.md) is a Windows app that guides you through `config.ini`
-and the feed files and checks them with handu-flow's own rules, without Spark or Java. It is
-built separately and is not part of the Python package.
+[configurator/](https://github.com/hhandoo/handu-flow/blob/main/configurator/README.md) is an app for Windows,
+macOS and Linux that guides you through `config.ini` and the feed files and checks them with
+handu-flow's own rules, without Spark or Java. It exports the configuration as a zip, and Claude
+Code or another AI application can connect to it (MCP) to read, check and change the
+configuration. The app is built separately and is not part of the Python package. Download it from
+the [releases](https://github.com/hhandoo/handu-flow/releases), 1.2.0 or newer.
 
 ## Documentation
 

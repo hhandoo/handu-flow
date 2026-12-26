@@ -1,5 +1,7 @@
 """handu-flow: configuration-driven Spark and Delta Lake load workflows.
 
+FLOW stands for Framework for Lakehouse Orchestration and Workflows.
+
 The distribution is published as ``handu-flow``; the import package is ``handuflow``.
 """
 

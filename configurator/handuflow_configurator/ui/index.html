@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <!-- 'unsafe-eval' is needed by pywebview's bridge. Inline scripts other than ours, and every
      network request, stay blocked. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src {{script_hash}} 'unsafe-eval'; style-src {{style_hash}}; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src {{script_hash}} 'unsafe-eval'; style-src {{style_hash}}; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" id="logo" type="image/png" href="{{logo}}">
@@ -12,9 +12,29 @@
 <style>{{style}}</style>
 </head>
 <body>
-<div id="app" class="app"><p class="loading">Starting…</p></div>
-<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+<header id="titlebar" class="titlebar">
+<span class="titlebar-name" aria-hidden="true"><img src="{{logo}}" width="20" height="20" alt="">handu-flow configurator</span>
+<div class="window-buttons" role="group" aria-label="Window">
+<button type="button" id="window-minimize" aria-label="Minimize"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8"/></svg></button>
+<button type="button" id="window-maximize" aria-label="Maximize"><svg viewBox="0 0 12 12" aria-hidden="true"><path class="one" d="M2.5 2.5h7v7h-7z"/><path class="two" d="M2 4.5h5.5v5.5h-5.5zM4.5 4.5v-2.5h5.5v5.5h-2.5"/></svg></button>
+<button type="button" id="window-close" aria-label="Close"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.500 2.5l-7 7"/></svg></button>
+</div>
+</header>
+<div id="app" class="app"></div>
+<div class="shade"></div>
+<dialog id="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title"></dialog>
+<dialog id="leave" class="narrow" role="alertdialog" aria-modal="true" aria-labelledby="leave-title" aria-describedby="leave-text"></dialog>
+<ul id="popup" class="popup" role="listbox" hidden></ul>
+<div id="tip" class="tip" aria-hidden="true" hidden></div>
+<div id="edges" class="edges" aria-hidden="true"></div>
 <div id="status" class="toast" role="status" aria-live="polite" hidden></div>
+<div id="splash" class="splash" role="status">
+<img src="{{logo}}" width="112" height="112" alt="">
+<p class="splash-name">handu-flow</p>
+<p class="splash-line">Framework for Lakehouse Orchestration and Workflows</p>
+<div class="splash-pipe" aria-hidden="true"><i></i><span></span><i></i></div>
+<p class="hide">Starting</p>
+</div>
 <script>{{script}}</script>
 </body>
 </html>

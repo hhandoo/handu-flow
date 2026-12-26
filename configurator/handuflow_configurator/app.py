@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import configparser
 import datetime
 import difflib
+import hashlib
 import json
 import math
 import os
@@ -19,7 +21,7 @@ from typing import Any
 
 import yaml
 
-from . import __version__, engine, guide, ini_edit, templates, yaml_edit
+from . import __version__, browse, connect, engine, export, guide, ini_edit, templates, yaml_edit
 from .project import Project, ProjectError, digest, recent_folders, remember_folder
 
 _INTEGER = re.compile(r"[-+]?[0-9]+")
@@ -73,25 +75,30 @@ class NoProjectError(ProjectError):
     code = "no_project"
 
 
+class ExistsError(ProjectError):
+    """The file is there already; the page asks whether to replace it."""
+
+    code = "exists"
+
+
 def _nothing(*args: object) -> None:
     return None
 
 
 class App:
-    """The commands. ``pick_folder`` and ``on_dirty`` are given by the window."""
+    """The commands. ``on_dirty`` is given by the window."""
 
     COMMANDS = (
         "start", "open_folder", "create_project", "create_here", "open_recent", "refresh",
-        "open_file", "new_feed", "check", "review", "save", "dirty",
+        "open_file", "new_feed", "check", "review", "save", "dirty", "export", "connection",
+        "browse", "make_folder",
     )  # fmt: skip
 
     def __init__(
         self,
-        pick_folder: Callable[[], str | None] = lambda: None,
         on_dirty: Callable[[bool], None] = _nothing,
         folder: str | None = None,
     ) -> None:
-        self._pick_folder = pick_folder
         self._on_dirty = on_dirty
         self._first_folder = folder
         self._project: Project | None = None
@@ -123,6 +130,12 @@ class App:
             }
         return json.dumps(answer)
 
+    def finish(self) -> None:
+        """Wait for a running command, such as a save, before the program ends."""
+
+        if self._lock.acquire(timeout=30):
+            self._lock.release()
+
     # Folder
 
     def _start(self) -> dict[str, Any]:
@@ -148,11 +161,21 @@ class App:
             "error": error,
         }
 
-    def _open_folder(self) -> dict[str, Any] | None:
-        folder = self._pick_folder()
-        if not folder:
-            return None
-        self._open(folder)
+    def _browse(self, path: str | None = None) -> dict[str, Any]:
+        """The folders in ``path``; without one, beside the open project or at home."""
+
+        if path is None:
+            try:
+                return browse.listing(str(self._project.root.parent if self._project else "~"))
+            except ProjectError:
+                return browse.listing("~")
+        return browse.listing(path)
+
+    def _make_folder(self, parent: str, name: str) -> dict[str, Any]:
+        return browse.make_folder(parent, name)
+
+    def _open_folder(self, path: str) -> dict[str, Any]:
+        self._open(str(browse.folder(path)))
         return self._refresh()
 
     def _open_recent(self, index: int) -> dict[str, Any]:
@@ -196,11 +219,8 @@ class App:
             return project.root
         return project.root / NEW_FOLDER
 
-    def _create_project(self) -> dict[str, Any] | None:
-        folder = self._pick_folder()
-        if not folder:
-            return None
-        project = Project(folder)
+    def _create_project(self, path: str) -> dict[str, Any]:
+        project = Project(browse.folder(path))
         if project.has_config:
             raise ProjectError(f"{project.root} already holds a project. Open it instead.")
         if any(project.root.iterdir()):
@@ -244,7 +264,7 @@ class App:
     def _refresh(self) -> dict[str, Any]:
         project = self._folder
         report = engine.validate(project.root)
-        names = report.feeds or self._feed_names()
+        names = report.feeds or project.feed_names()
         return {
             "name": project.root.name,
             "folder": str(project.root),
@@ -252,19 +272,24 @@ class App:
             "report": report.to_dict(),
         }
 
-    def _feed_names(self) -> list[str]:
-        """The feed files when config.ini cannot be used (the library then lists none)."""
+    def _export(self, folder: str, name: str, replace: bool = False) -> dict[str, Any]:
+        """Save config.ini, the feed files and their SQL files as one zip, as they are on disk."""
 
-        base = self._folder.root
-        found = (base / engine.FEED_FOLDER).rglob("*")
-        return sorted(
-            path.relative_to(base).as_posix()
-            for path in found
-            if path.name.lower().endswith(".yml") and engine.is_inside(base, path)
-        )
+        project = self._folder
+        name = browse.file_name(name)
+        if not name.lower().endswith(".zip"):
+            name += ".zip"
+        target = browse.folder(folder) / name
+        if os.path.lexists(target) and not replace:
+            raise ExistsError(f"{target} already exists.")
+        done = export.export_zip(project, target)
+        return {"path": str(done.path), "files": len(done.files), "skipped": done.skipped_links}
+
+    def _connection(self) -> dict[str, str | None]:
+        return connect.connection(self._folder.root)
 
     def _describe(self, name: str) -> dict[str, Any]:
-        identifier = load_type = None
+        identifier = load_type = source = target = None
         try:
             data = _parse((self._folder.read(name) or b"").decode())
         except (ProjectError, ValueError, yaml.YAMLError, RecursionError):
@@ -272,10 +297,13 @@ class App:
         if isinstance(data, dict):
             identifier = _get(data, "feed_meta", "unique_identifier")
             load_type = _get(data, "load_details", "type")
+            source, target = _table(data, "source"), _table(data, "target")
         return {
             "file": name,
             "identifier": identifier if isinstance(identifier, str) else None,
             "load_type": load_type if isinstance(load_type, str) else None,
+            "source": source,
+            "target": target,
         }
 
     # File
@@ -347,9 +375,22 @@ class App:
             return ini_edit.edit(text, model)
         return yaml_edit.edit(text, _merge(_parse(text), model), _parse)
 
-    def _check(self, file: str, id: str, text: str, model: Any = None) -> dict[str, Any]:
+    def _check(
+        self, file: str, id: str, text: str, model: Any = None, feeds: bool = False
+    ) -> dict[str, Any]:
+        """``feeds``: also list the project's feeds, which another program may have changed."""
+
         document = self._current(file, id)
-        return self._state(document, self._text(document, text, model))
+        state = self._state(document, self._text(document, text, model))
+        if feeds:
+            # As ``_refresh``: the library follows links to folders inside the project. The
+            # report also has the open file, which may not be saved yet.
+            project = self._folder
+            names = state["report"]["feeds"] or project.feed_names()
+            state["feeds"] = [
+                self._describe(name) for name in names if project.read(name) is not None
+            ]
+        return state
 
     def _review(self, file: str, id: str, text: str, model: Any = None) -> dict[str, Any]:
         document = self._current(file, id)
@@ -396,6 +437,16 @@ class App:
 
 def _parse(text: str) -> object:
     return engine.load_library().load_feed_yaml(text)
+
+
+def _table(data: Any, side: str) -> str | None:
+    """``catalog.namespace.name`` as far as the file has it, to show in a list."""
+
+    namespace = _get(data, side, "namespace")
+    parts = [_get(data, side, "catalog")]
+    parts += namespace if isinstance(namespace, list) else [namespace]
+    parts.append(_get(data, side, "name"))
+    return ".".join(str(part) for part in parts if part not in (None, "")) or None
 
 
 def _get(data: Any, *keys: str) -> Any:
@@ -568,18 +619,31 @@ def _lines(text: str) -> list[str]:
     return [part for part in re.split(r"(?<=\n)", text) if part]
 
 
+def _base64(path: Path) -> str:
+    return base64.b64encode(path.read_bytes()).decode()
+
+
 def page() -> str:
     """The whole page as one text: nothing is loaded from a server or from disk."""
-
-    import base64
-    import hashlib
 
     folder = Path(__file__).parent / "ui"
     html, css, script = (
         (folder / name).read_text(encoding="utf-8") for name in ("index.html", "app.css", "app.js")
     )
 
-    logo = base64.b64encode((folder / "logo.png").read_bytes()).decode()
+    logo = _base64(folder / "logo.png")
+
+    # The same letters on every system. The page may load nothing, so they are part of it.
+    fonts = "".join(
+        f"@font-face {{ font-family: {family!r}; font-weight: {weight}; src: "
+        f"url(data:font/woff2;base64,{_base64(folder / 'fonts' / name)}) format('woff2'); }}\n"
+        for family, weight, name in (
+            ("IBM Plex Sans", 400, "IBMPlexSans-Regular.woff2"),
+            ("IBM Plex Sans", 600, "IBMPlexSans-SemiBold.woff2"),
+            ("IBM Plex Mono", 400, "IBMPlexMono-Regular.woff2"),
+        )
+    )
+    css = fonts + css
 
     def source(content: str) -> str:
         return (
