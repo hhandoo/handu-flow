@@ -72,7 +72,11 @@ class Recorder:
                 try:
                     behaviour = recorder.behaviours.get(feed_id)
                     if behaviour is not None:
-                        return behaviour(self.load_manifest)
+                        outcome = behaviour(self.load_manifest)
+                        # A behaviour that only waits or sleeps returns no LoadResult;
+                        # the fake still honours execute() -> LoadResult (QA C53).
+                        if isinstance(outcome, LoadResult):
+                            return outcome
                     return ok_result(load_type)
                 finally:
                     recorder.record(feed_id, "end")
@@ -105,4 +109,8 @@ def fake_context(logger: logging.Logger | None = None) -> Any:
     """A stand-in ConfigurationContext; strategies are fakes, so only logging is real."""
 
     logger = logger or logging.getLogger("HFDispatch.unused")
-    return SimpleNamespace(logging=SimpleNamespace(logger=logger), spark_config=None)
+    return SimpleNamespace(
+        logging=SimpleNamespace(logger=logger),
+        spark_config=None,
+        restore=SimpleNamespace(enabled=False),
+    )

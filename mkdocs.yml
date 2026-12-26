@@ -1,24 +1,83 @@
 site_name: handu-flow
-site_description: Configuration-driven Spark and Delta Lake load workflows
-site_url: https://github.com/hhandoo/handu-flow
+site_description: >-
+  Open-source Python library that loads Delta Lake tables with PySpark from YAML: full, append,
+  incremental CDC and SCD Type 2 loads, data quality checks and restore points.
+site_url: https://hhandoo.github.io/handu-flow/
 
 repo_url: https://github.com/hhandoo/handu-flow
 repo_name: hhandoo/handu-flow
+edit_uri: edit/dev/docs/
 
 theme:
   name: material
+  custom_dir: docs/overrides
+  logo: assets/android-chrome-192x192.png
+  favicon: assets/favicon.ico
+  font: false # no request to a font server
+  palette:
+    primary: custom
+  features:
+    - content.code.copy
+    - navigation.footer
+    - navigation.sections
+    - navigation.top
+    - search.highlight
+    - search.suggest
+
+extra_css:
+  - assets/docs.css
+
+exclude_docs: |
+  overrides/
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - tables
+  - toc:
+      permalink: true
+
+# A broken link or anchor is a warning, and the build with --strict then fails.
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
 
 nav:
   - Home: index.md
-  - Installation: INSTALLATION.md
-  - Configuration: CONFIGURATION.md
-  - Load types: load-types.md
-  - Architecture: ARCHITECTURE.md
-  - API reference: API_REFERENCE.md
-  - Error codes: ERROR_CODES.md
-  - Development: DEVELOPMENT.md
-  - Testing: TESTING.md
-  - Release process: RELEASE_PROCESS.md
-  - Security: SECURITY.md
-  - Changelog: CHANGELOG.md
-  - System restore (design, not implemented): restore.md
+  - Get started:
+      - Installation: INSTALLATION.md
+      - "Tutorial: a layered pipeline": guides/tutorial.md
+      - User guide: USER_GUIDE.md
+  - Guides:
+      - SCD Type 2 on Delta Lake: guides/scd-type-2-delta-lake.md
+      - Incremental loads with the change feed: guides/incremental-load-change-data-feed.md
+      - Loading only new rows: guides/append-only-load.md
+      - Data quality checks: guides/data-quality-checks.md
+      - Feed recipes: guides/feed-recipes.md
+      - Scheduling and CI: guides/scheduling-and-ci.md
+      - Operations: guides/operations.md
+      - Cloud platforms: guides/cloud-platforms.md
+      - System restore: restore.md
+  - Reference:
+      - Configuration: CONFIGURATION.md
+      - Load types: load-types.md
+      - Load report: RUN_REPORT.md
+      - API reference: API_REFERENCE.md
+      - Error codes: ERROR_CODES.md
+      - Architecture: ARCHITECTURE.md
+      - Glossary: GLOSSARY.md
+  - Help:
+      - Questions and troubleshooting: FAQ.md
+      - Security: SECURITY.md
+      - Changelog: CHANGELOG.md
+  - Contributing:
+      - Development: DEVELOPMENT.md
+      - Testing: TESTING.md
+      - Release process: RELEASE_PROCESS.md

@@ -1,8 +1,18 @@
 # The source distribution ships the library, its tests and docs; repository tooling
-# and local artefacts stay out.
+# and local artefacts (including QA documents under artifacts/ and audit_reports/) stay out.
 prune .github
 prune examples
+prune configurator
 prune tests/scale
 prune tests/reports
+prune artifacts
+prune audit_reports
+# Tests that need a pruned directory stay out with it, so the shipped suite runs from
+# the extracted sdist: the example-sandbox check needs examples/, and the packaging QA
+# checks read .github/workflows and the repository's dist/.
+exclude tests/integration/platform/validation/rules/test_validation_examples_sandbox.py
+prune tests/qa/packaging
+prune tests/integration/examples
+exclude tests/unit/test_example_files.py
 global-exclude *.py[cod] __pycache__ *.log derby.log
 recursive-exclude * metastore_db spark-warehouse logs

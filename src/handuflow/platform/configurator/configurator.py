@@ -18,13 +18,22 @@ from ...dataclasses.address import normalize_catalog, normalize_namespace
 from ...dataclasses.staging_layer import StagingLayerConfiguration
 from ..exceptions import ConfigurationError, ConfigurationErrors, HanduflowError
 from ..logging import StorageFileHandler, StorageRotatingFileHandler
+from ..logging._paths import log_directory_name_problem, log_file_name_problem
 from ..storage import StorageManager, StoragePath, StorageProvider
 from .dataclasses import (
     ConfigurationContext,
     DefaultConfiguration,
+    LoadLeaseConfiguration,
     LoggingConfiguration,
+    OrchestrationConfiguration,
+    OutboundConfiguration,
     SparkConfiguration,
 )
+from .dataclasses.load_lease import LOAD_LEASE_SECTION, parse_load_lease_section
+from .dataclasses.orchestration import ORCHESTRATION_SECTION, parse_orchestration_section
+from .dataclasses.outbound import OUTBOUND_SECTION, parse_outbound_section
+from .dataclasses.restore import RESTORE_SECTION, RestoreConfiguration, parse_restore_section
+from .feed_files import FEED_CONFIGURATION_DIR, discover_feed_files
 
 CONFIG_FILE_NAME = "config.ini"
 DEFAULT_SECTION = "DEFAULT"
@@ -105,12 +114,11 @@ class SystemConfigurator:
         return StoragePath(f"{self._base_directory.uri}/{CONFIG_FILE_NAME}")
 
     def _read_list_of_feed_ymls(self) -> tuple[StoragePath, ...]:
-        feed_config_path = StoragePath(f"{self._base_directory.uri}/feed_configuration")
-        self._list_of_feed_ymls = tuple(
-            self._storage_manager.provider.read_all_files_by_extension_recursively(
-                feed_config_path,
-                ".yml",
-            )
+        # The one feed discovery of the run: validation, data quality and
+        # loading all use this list.
+        self._list_of_feed_ymls = discover_feed_files(
+            self._storage_manager.provider,
+            self._base_directory,
         )
         return self._list_of_feed_ymls
 
@@ -151,6 +159,49 @@ class SystemConfigurator:
             storage_manager=self._storage_manager,
             spark_config=self._build_spark_configuration(),
             list_of_feed_ymls=self._read_list_of_feed_ymls(),
+            load_lease=self._build_load_lease_configuration(),
+            outbound=self._build_outbound_configuration(logging_config.log_directory_name),
+            orchestration=self._build_orchestration_configuration(),
+            restore=self._build_restore_configuration(),
+        )
+
+    def _build_load_lease_configuration(self) -> LoadLeaseConfiguration:
+        """The optional [LOAD_LEASE] section; defaults when config.ini has none."""
+
+        if not self._config.has_section(LOAD_LEASE_SECTION):
+            return parse_load_lease_section(None)
+        return parse_load_lease_section(
+            self._config[LOAD_LEASE_SECTION],
+            ignored_keys=self._config.defaults().keys(),
+        )
+
+    def _build_outbound_configuration(self, log_directory_name: str) -> OutboundConfiguration:
+        """The optional [OUTBOUND] section; defaults when config.ini has none."""
+
+        has_section = self._config.has_section(OUTBOUND_SECTION)
+        return parse_outbound_section(
+            self._config[OUTBOUND_SECTION] if has_section else None,
+            ignored_keys=self._config.defaults().keys(),
+            reserved_directories=(FEED_CONFIGURATION_DIR, log_directory_name),
+        )
+
+    def _build_orchestration_configuration(self) -> OrchestrationConfiguration:
+        """The optional [ORCHESTRATION] section; defaults when config.ini has none."""
+
+        if not self._config.has_section(ORCHESTRATION_SECTION):
+            return parse_orchestration_section(None)
+        return parse_orchestration_section(
+            self._config[ORCHESTRATION_SECTION],
+            ignored_keys=self._config.defaults().keys(),
+        )
+
+    def _build_restore_configuration(self) -> RestoreConfiguration:
+        """The optional [RESTORE] section; defaults when config.ini has none."""
+
+        if not self._config.has_section(RESTORE_SECTION):
+            return parse_restore_section(None)
+        return parse_restore_section(
+            self._config[RESTORE_SECTION], ignored_keys=self._config.defaults().keys()
         )
 
     def _build_spark_configuration(self):
@@ -166,6 +217,11 @@ class SystemConfigurator:
         backup_count = section.getint("backup_count", fallback=5)
         default_log_level = int(section["default_log_level"])
         log_retention_days = section.getint("log_retention_days", fallback=10)
+
+        # Checked before anything touches storage: a log directory outside the project
+        # must neither receive the run log nor be walked by the retention purge.
+        self._check_log_location("log_directory_name", log_directory_name)
+        self._check_log_location("log_file_name", log_file_name)
 
         log_directory = StoragePath(f"{self._base_directory.uri}/{log_directory_name}")
         file_handler = self._create_file_handler(
@@ -194,6 +250,20 @@ class SystemConfigurator:
             log_retention_days=log_retention_days,
             logger=logger,
         )
+
+    @staticmethod
+    def _check_log_location(parameter: str, value: str) -> None:
+        if parameter == "log_directory_name":
+            problem = log_directory_name_problem(value)
+        else:
+            problem = log_file_name_problem(value)
+        if problem is not None:
+            raise ConfigurationError(
+                ConfigurationErrors.INVALID_LOG_LOCATION,
+                parameter=parameter,
+                value=value,
+                reason=problem,
+            )
 
     def _create_file_handler(
         self,
@@ -228,16 +298,33 @@ class SystemConfigurator:
         log_format: str,
         file_handler: logging.Handler,
     ) -> logging.Logger:
+        """Return this run's own logger, named ``name`` (the system_name).
+
+        The logger is a new ``logging.Logger`` that is not registered in the process-wide
+        logging registry, so two runs with the same system_name in one process (threads
+        of a notebook or a scheduler) each keep their own handlers and their own run log,
+        and ``system_name = root`` never reconfigures the host application's root logger.
+
+        For code that looks the logger up by name, the same handlers are also installed
+        on ``logging.getLogger(name)`` (the last configured run wins there, as before),
+        except when that name is the root logger, which is never touched.
+        """
         formatter = logging.Formatter(log_format)
         file_handler.setFormatter(formatter)
 
         console_handler = logging.StreamHandler(sys.stdout)
         console_handler.setFormatter(formatter)
 
-        logger = logging.getLogger(name)
-        logger.setLevel(level)
-        logger.handlers.clear()
+        logger = logging.Logger(name, level)
         logger.propagate = False
         logger.addHandler(file_handler)
         logger.addHandler(console_handler)
+
+        named = logging.getLogger(name)
+        if named is not logging.getLogger():
+            named.setLevel(level)
+            named.handlers.clear()
+            named.propagate = False
+            named.addHandler(file_handler)
+            named.addHandler(console_handler)
         return logger

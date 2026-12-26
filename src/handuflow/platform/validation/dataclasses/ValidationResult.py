@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True, slots=True)
@@ -11,3 +11,5 @@ class ValidationResult:
     validation_name: str
     passed: bool
     message: str = ""
+    #: Of a failed rule. Not compared, so results made without it stay equal.
+    error_code: str | None = field(default=None, compare=False)

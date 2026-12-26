@@ -6,6 +6,7 @@ day directories can be removed automatically via ``log_retention_days``.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 from datetime import datetime, timedelta
@@ -13,10 +14,11 @@ from pathlib import Path
 
 from handuflow.platform.exceptions.domains.configuration import ConfigurationError
 from handuflow.platform.exceptions.domains.storage import StorageError
+from handuflow.platform.exceptions.errors.configuration import ConfigurationErrors
 from handuflow.platform.storage.base import StorageProvider
 from handuflow.platform.storage.path import StoragePath
 
-from ._paths import parent_of
+from ._paths import log_file_name_problem, parent_of
 
 DEFAULT_LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 
@@ -41,6 +43,14 @@ def _build_standard_log_path(
     *,
     run_date: datetime | None = None,
 ) -> StoragePath:
+    problem = log_file_name_problem(log_file_name)
+    if problem is not None:
+        raise ConfigurationError(
+            ConfigurationErrors.INVALID_LOG_LOCATION,
+            parameter="log_file_name",
+            value=log_file_name,
+            reason=problem,
+        )
     when = run_date or datetime.now()
     date_path = when.strftime("%Y/%m/%d")
     filename = f"{log_file_name}_{run_id}.log"
@@ -60,7 +70,11 @@ def _purge_expired_standard_logs(
     if not storage.exists(log_directory):
         return
 
-    cutoff_date = (now or datetime.now()).date() - timedelta(days=log_retention_days)
+    try:
+        cutoff_date = (now or datetime.now()).date() - timedelta(days=log_retention_days)
+    except OverflowError:
+        # Further back than the calendar goes: no log is that old.
+        return
 
     for year_path in _list_directories(storage, log_directory):
         year_name = Path(year_path.uri).name
@@ -94,7 +108,16 @@ def _list_directories(
     storage: StorageProvider,
     path: StoragePath,
 ) -> list[StoragePath]:
-    return [child for child in storage.list(path) if storage.is_directory(child)]
+    """Return the real sub-directories of ``path``.
+
+    Symbolic links are skipped: the purge never descends through a link, and never
+    deletes a linked folder or what it points to, so it cannot leave the log tree.
+    """
+    return [
+        child
+        for child in storage.list(path)
+        if not storage.is_symlink(child) and storage.is_directory(child)
+    ]
 
 
 class StorageFileHandler(logging.Handler):
@@ -121,18 +144,20 @@ class StorageFileHandler(logging.Handler):
         self.encoding = encoding
         self._lock = threading.Lock()
 
-        _purge_expired_standard_logs(
-            log_directory,
-            storage,
-            log_retention_days,
-            now=run_date,
-        )
-
+        # Build (and so check) the log path first: a rejected log_file_name must not
+        # trigger the retention purge.
         self.path = _build_standard_log_path(
             log_directory,
             log_file_name,
             run_id,
             run_date=run_date,
+        )
+
+        _purge_expired_standard_logs(
+            log_directory,
+            storage,
+            log_retention_days,
+            now=run_date,
         )
 
     def emit(self, record: logging.LogRecord) -> None:
@@ -145,16 +170,12 @@ class StorageFileHandler(logging.Handler):
 
     def _append(self, data: bytes) -> None:
         self._ensure_parent_exists()
-
-        current = self._read_current()
-        self._storage.write_safe(self.path, current + data)
-
-    def _read_current(self) -> bytes:
-        if self._storage.exists(self.path) and self._storage.is_file(self.path):
-            return self._storage.read(self.path)
-        return b""
+        # One append per record: the I/O is proportional to the record, not to the file.
+        self._storage.append(self.path, data)
 
     def _ensure_parent_exists(self) -> None:
         parent = parent_of(self.path)
         if not self._storage.exists(parent):
-            self._storage.create_directory(parent, parents=True)
+            # Another run of the project may create the folder at the same moment.
+            with contextlib.suppress(FileExistsError):
+                self._storage.create_directory(parent, parents=True)

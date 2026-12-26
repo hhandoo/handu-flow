@@ -13,6 +13,7 @@ from handuflow.platform.exceptions.errors.dispatch import DispatchErrors
 from handuflow.platform.exceptions.errors.load import LoadErrors
 from handuflow.platform.exceptions.errors.manifest import ManifestErrors
 from handuflow.platform.exceptions.errors.planning import PlanningErrors
+from handuflow.platform.exceptions.errors.restore import RestoreErrors
 from handuflow.platform.exceptions.errors.storage import StorageErrors
 from handuflow.platform.exceptions.errors.validation import ValidationErrors
 
@@ -23,6 +24,7 @@ CATALOGS = (
     LoadErrors,
     ManifestErrors,
     PlanningErrors,
+    RestoreErrors,
     StorageErrors,
     ValidationErrors,
 )

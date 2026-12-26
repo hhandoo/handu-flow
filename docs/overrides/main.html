@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{#- What search engines and link previews read. No tracking and no external request. -#}
+{% block extrahead %}
+  {% set page_title = (page.meta.title if page and page.meta and page.meta.title else config.site_name) %}
+  {% set page_text = (page.meta.description if page and page.meta and page.meta.description else config.site_description) %}
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="{{ config.site_name }}">
+  <meta property="og:title" content="{{ page_title | e }}">
+  <meta property="og:description" content="{{ page_text | e }}">
+  {% if page and page.canonical_url %}<meta property="og:url" content="{{ page.canonical_url }}">{% endif %}
+  <meta property="og:image" content="{{ config.site_url }}assets/load-report.png">
+  <meta property="og:image:alt" content="A handu-flow load report: feeds as connected blocks">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="manifest" href="{{ 'assets/site.webmanifest' | url }}">
+  {% if page and page.is_homepage %}
+  <script type="application/ld+json">
+  {{ {
+    "@context": "https://schema.org",
+    "@type": "SoftwareSourceCode",
+    "name": config.site_name,
+    "description": config.site_description,
+    "url": config.site_url,
+    "codeRepository": config.repo_url,
+    "programmingLanguage": "Python",
+    "runtimePlatform": "Apache Spark, Delta Lake",
+    "license": "https://opensource.org/license/mit",
+    "image": config.site_url ~ "assets/android-chrome-512x512.png"
+  } | tojson }}
+  </script>
+  {% endif %}
+{% endblock %}

@@ -3,17 +3,29 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, cast
 
-from ....dataclasses.address import normalize_catalog, normalize_namespace
+from ....dataclasses.address import (
+    TableIdentity,
+    normalize_catalog,
+    normalize_namespace,
+    table_identity,
+)
 from ...configurator.dataclasses.context import ConfigurationContext
 from ...exceptions.definition import ErrorDefinition
 from ...exceptions.errors.validation import ValidationErrors
 from ...storage import StoragePath
 from ...storage.base import StorageProvider
 from ..dataclasses import ValidationResult
-from ._common import FeedConfigurationValidation, require_mapping
+from ._common import (
+    ADDRESS_KEYS,
+    FeedConfigurationValidation,
+    reject_unknown_keys,
+    require_mapping,
+)
 
 # Read the same way the load manager and the data quality manager read them:
 # catalog is optional, namespace is a list of names (or one name).
@@ -35,6 +47,27 @@ _FIELD_ERRORS: dict[str, ErrorDefinition] = {
     "target": ValidationErrors.TARGET_FIELD_MISSING,
 }
 
+_IDENTIFIER_ERRORS: dict[str, ErrorDefinition] = {
+    "source": ValidationErrors.SOURCE_IDENTIFIER_INVALID,
+    "target": ValidationErrors.TARGET_IDENTIFIER_INVALID,
+}
+
+# Spark's built-in session catalog; also the default of spark.sql.defaultCatalog.
+SESSION_CATALOG = "spark_catalog"
+_CATALOG_CONF_PREFIX = "spark.sql.catalog."
+
+# The names Spark's session catalog accepts for a schema or table (SessionCatalog
+# validateName: ASCII letters, digits and underscores; INVALID_SCHEMA_OR_RELATION_NAME).
+SESSION_CATALOG_NAME_PATTERN = re.compile(r"[A-Za-z0-9_]+")
+
+
+@dataclass(frozen=True, slots=True)
+class _Catalogs:
+    """The catalogs a feed address can resolve to in this Spark session."""
+
+    current: str
+    known: frozenset[str]
+
 
 class EnforceSourceAndTarget(FeedConfigurationValidation):
     """Validate source and target in handu-flow feed configuration files."""
@@ -54,7 +87,11 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
         """Validate source and target in all feed configuration YAML files."""
 
         # Target table -> the feed file that writes it, for the cross-feed check.
-        targets: dict[tuple[str | None, tuple[str, ...], str], StoragePath] = {}
+        targets: dict[TableIdentity, StoragePath] = {}
+        catalogs = _session_catalogs(configuration_context)
+        staging_catalog = (
+            normalize_catalog(configuration_context.staging_layer.catalog) or catalogs.current
+        ).lower()
 
         return self._run_feed_configuration_validation(
             configuration_context,
@@ -66,6 +103,8 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
                 yml_file,
                 logger,
                 targets,
+                catalogs,
+                staging_catalog,
             ),
         )
 
@@ -74,7 +113,9 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
         provider: StorageProvider,
         yml_file: StoragePath,
         logger: logging.Logger,
-        targets: dict[tuple[str | None, tuple[str, ...], str], StoragePath],
+        targets: dict[TableIdentity, StoragePath],
+        catalogs: _Catalogs,
+        staging_catalog: str,
     ) -> None:
         """Validate source and target in one YAML file."""
 
@@ -100,8 +141,37 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
                 logger,
             )
 
+        identities = {
+            section_name: self.__table_identity(
+                data[section_name],
+                section_name,
+                catalogs,
+                yml_file,
+                logger,
+            )
+            for section_name in ("source", "target")
+        }
+
+        self.__validate_target_names(
+            identities["target"],
+            staging_catalog,
+            yml_file,
+            logger,
+        )
+
+        if identities["source"] == identities["target"]:
+            logger.warning(
+                "Target table %s is the feed's own source: %s",
+                _display(identities["target"]),
+                yml_file.uri,
+            )
+
+            self._raise_validation_error(
+                ValidationErrors.TARGET_IS_SOURCE,
+            )
+
         self.__validate_target_has_one_feed(
-            data["target"],
+            identities["target"],
             yml_file,
             logger,
             targets,
@@ -112,31 +182,100 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
             yml_file.uri,
         )
 
-    def __validate_target_has_one_feed(
+    def __table_identity(
         self,
-        target: dict[str, Any],
+        section: dict[str, Any],
+        section_name: str,
+        catalogs: _Catalogs,
         yml_file: StoragePath,
         logger: logging.Logger,
-        targets: dict[tuple[str | None, tuple[str, ...], str], StoragePath],
+    ) -> TableIdentity:
+        """Return the table a source or target section names, as Spark resolves it.
+
+        Blanks around names are ignored and one pair of backticks around a
+        name is removed (CONFIGURATION.md); any other backtick is rejected, as
+        it would end the quoted identifier early. Names are compared
+        case-insensitively. A missing or blank catalog is the session's current
+        catalog, and a namespace whose first part is a catalog of the session
+        (``[spark_catalog, sales]`` with no catalog) names that catalog.
+        """
+
+        try:
+            return table_identity(
+                section.get("catalog"),
+                section.get("namespace"),
+                str(section.get("name")),
+                current_catalog=catalogs.current,
+                known_catalogs=catalogs.known,
+            )
+        except ValueError:
+            logger.warning(
+                "%s catalog, namespace or name contains a backtick: %s",
+                section_name,
+                yml_file.uri,
+            )
+
+            self._raise_validation_error(_IDENTIFIER_ERRORS[section_name])
+
+    def __validate_target_names(
+        self,
+        identity: TableIdentity,
+        staging_catalog: str,
+        yml_file: StoragePath,
+        logger: logging.Logger,
+    ) -> None:
+        """Reject target names the session catalog cannot create.
+
+        A target in the session catalog needs a namespace and a name Spark's session
+        catalog accepts. The target name is also part of the staging table's name
+        (CONFIGURATION.md, [STAGING_LAYER]), so it needs the same characters when
+        the staging tables are in the session catalog. Other catalogs have their own
+        rules and are not checked here.
+        """
+
+        catalog, namespace, name = identity
+        names: tuple[str, ...] = ()
+
+        if catalog == SESSION_CATALOG:
+            names = (*namespace, name)
+        elif staging_catalog == SESSION_CATALOG:
+            names = (name,)
+
+        for part in names:
+            if SESSION_CATALOG_NAME_PATTERN.fullmatch(part):
+                continue
+
+            logger.warning(
+                "Target %s: '%s' is not a name the session catalog accepts "
+                "(letters, digits and underscores only): %s",
+                _display(identity),
+                part,
+                yml_file.uri,
+            )
+
+            self._raise_validation_error(
+                ValidationErrors.TARGET_NAME_INVALID,
+                detail=f"'{part}' in target {_display(identity)}.",
+            )
+
+    def __validate_target_has_one_feed(
+        self,
+        identity: TableIdentity,
+        yml_file: StoragePath,
+        logger: logging.Logger,
+        targets: dict[TableIdentity, StoragePath],
     ) -> None:
         """Reject a target table that another feed file already writes.
 
-        Tables are compared by catalog, namespace and name, ignoring case and
-        surrounding blanks, as Spark resolves them.
+        Tables are compared as Spark resolves them; see ``__table_identity``.
         """
 
-        catalog = normalize_catalog(target.get("catalog"))
-        identity = (
-            catalog.lower() if catalog is not None else None,
-            tuple(part.lower() for part in normalize_namespace(target.get("namespace"))),
-            str(target.get("name")).strip().lower(),
-        )
         existing = targets.get(identity)
 
         if existing is not None:
             logger.warning(
                 "Target table %s is written by both %s and %s",
-                ".".join(part for part in (identity[0], *identity[1], identity[2]) if part),
+                _display(identity),
                 existing.uri,
                 yml_file.uri,
             )
@@ -181,6 +320,8 @@ class EnforceSourceAndTarget(FeedConfigurationValidation):
                 logger,
             )
 
+        reject_unknown_keys(section, ADDRESS_KEYS, section_name, yml_file, logger)
+
     def __validate_field(
         self,
         section: dict[str, Any],
@@ -218,3 +359,42 @@ def _is_valid(normalize: Callable[[object], object], value: object) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _display(identity: TableIdentity) -> str:
+    catalog, namespace, name = identity
+    return ".".join((catalog, *namespace, name))
+
+
+def _session_catalogs(configuration_context: ConfigurationContext) -> _Catalogs:
+    """Return the current catalog and the catalog names of the run's Spark session.
+
+    The names are the session catalog, the current catalog, the catalogs Spark
+    has loaded and those configured with ``spark.sql.catalog.<name>``. Without a
+    Spark session (a context built for tests), Spark's default ``spark_catalog``
+    is used.
+    """
+
+    spark = cast(Any, configuration_context.spark_config.spark)
+    spark_catalog = getattr(spark, "catalog", None)
+
+    if spark_catalog is None:
+        configuration_context.logging.logger.info(
+            "No Spark session in the context; feed addresses without a catalog are compared as %s.",
+            SESSION_CATALOG,
+        )
+        return _Catalogs(current=SESSION_CATALOG, known=frozenset({SESSION_CATALOG}))
+
+    current = str(spark_catalog.currentCatalog())
+    names = {SESSION_CATALOG, current}
+    names.update(str(entry.name) for entry in spark_catalog.listCatalogs())
+    names.update(
+        key[len(_CATALOG_CONF_PREFIX) :]
+        for key in cast(dict[str, str], spark.conf.getAll)
+        if key.startswith(_CATALOG_CONF_PREFIX) and "." not in key[len(_CATALOG_CONF_PREFIX) :]
+    )
+
+    return _Catalogs(
+        current=current.lower(),
+        known=frozenset(name.lower() for name in names if name),
+    )

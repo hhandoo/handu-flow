@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from functools import reduce
 from pathlib import Path
 
+from hf_qa_helpers import latest_data_version
 from pyspark.sql import Column, DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
@@ -172,6 +173,12 @@ class World:
     def version(self, table: str) -> int:
         history = self.spark.sql(f"DESCRIBE HISTORY {table}")
         return int(history.selectExpr("max(version)").first()[0])
+
+    def data_version(self, table: str) -> int:
+        """The newest version that is not a lease commit. Each lease commit is proven to
+        change nothing first; one that does fails the calling test."""
+
+        return latest_data_version(self.spark, table)
 
     def snapshot(self, table: str, version: int) -> DataFrame:
         return self.spark.sql(f"SELECT * FROM {table} VERSION AS OF {version}")

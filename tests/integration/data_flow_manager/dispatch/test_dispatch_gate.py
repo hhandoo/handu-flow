@@ -10,12 +10,15 @@ from hf_dispatch_helpers import fake_context
 
 import handuflow.orchestrator.orchestrator as orchestrator_module
 from handuflow.orchestrator.orchestrator import Orchestrator
+from handuflow.orchestrator.run_guard import RunGuard
 
 
 @pytest.fixture
 def dispatched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     calls: list[str] = []
     context = fake_context(logging.getLogger("HFDispatch.gate"))
+    # No lease and no run snapshot: the loads behave as before the run guard.
+    context.run_snapshot = None
 
     class RecordingLoadManager:
         def __init__(self, config_context: Any) -> None:
@@ -28,12 +31,33 @@ def dispatched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         def __init__(self, context: Any) -> None:
             pass
 
+        run_snapshot = None
+
+        def feeds_with_checks(self, run_type: str) -> list[str]:
+            return []
+
         def run(self, run_type: str) -> list[Any]:
             calls.append(f"dq:{run_type}")
             return []
 
     monkeypatch.setattr(orchestrator_module, "LoadManager", RecordingLoadManager)
     monkeypatch.setattr(orchestrator_module, "DataQualityManager", RecordingDQ)
+
+    class NoRestores:
+        """No tables here, so runs are not on hold (tested in tests/qa/restore)."""
+
+        def __init__(self, context: Any) -> None:
+            pass
+
+        def hold(self) -> None:
+            return None
+
+    monkeypatch.setattr(orchestrator_module, "RestoreManager", NoRestores)
+    monkeypatch.setattr(
+        orchestrator_module,
+        "open_run_guard",
+        lambda run_context, _feeds: RunGuard(context=run_context, manifests=[]),
+    )
     monkeypatch.setattr(
         Orchestrator, "_Orchestrator__get_configuration_context", lambda self: context
     )

@@ -92,6 +92,32 @@ class DataQualityErrors:
         ),
     )
 
+    INVALID_RUN_TYPE = ErrorDefinition(
+        code="HF-DATA-QUALITY-016",
+        message="Unsupported data quality run type; expected PRE_LOAD or POST_LOAD.",
+    )
+
+    # C30/C18 lease and run snapshot (numbers may be renumbered at merge)
+    SOURCE_CHANGED_DURING_CHECK = ErrorDefinition(
+        code="HF-DATA-QUALITY-017",
+        message=(
+            "A table a data quality check reads moved away from the version this run pinned "
+            "(a commit landed or the table was replaced) before or while the check ran, so "
+            "the check may not have seen the pinned version. Run the checks again."
+        ),
+        recoverable=True,
+    )
+
+    CUSTOM_CHECK_NOT_A_QUERY = ErrorDefinition(
+        code="HF-DATA-QUALITY-018",
+        message=(
+            "A custom_check holds a statement, not a read-only query: sql_query_full_dataset "
+            "and sql_query_fail_dataset must each hold exactly one query (SELECT, WITH, "
+            "VALUES, TABLE or FROM ... SELECT). Statements such as INSERT, DELETE, DROP, "
+            "CREATE or SET are refused before anything runs."
+        ),
+    )
+
     UNKNOWN = ErrorDefinition(
         code="HF-DATA-QUALITY-999",
         message="An unexpected error occurred while executing data quality checks.",

@@ -1,10 +1,15 @@
+---
+title: "Install handu-flow with PySpark and Delta Lake"
+description: "Install handu-flow from PyPI with or without PySpark and Delta Lake, build a Spark session with Delta enabled, and verify the setup."
+---
+
 # Installation
 
 ## Requirements
 
-- Python 3.13
+- Python 3.12 or newer (3.13 is what the releases are tested with most)
 - Java 17 or 21 on `PATH` or in `JAVA_HOME` (Spark runs on the JVM)
-- PySpark 4.1+ and delta-spark 4.5+ (installed by the `spark` extra)
+- PySpark 4.1 or newer and delta-spark 4.5 or newer, both below 5 (installed by the `spark` extra)
 
 ## From PyPI
 
@@ -58,6 +63,15 @@ spark = configure_spark_with_delta_pip(builder).getOrCreate()
 ```
 
 The first start downloads the Delta jars from Maven Central.
+
+On one computer, small loads can be slow because Spark plans for a cluster: each load ends with a
+`VACUUM` that uses up to 10,000 tasks. For local work with small tables, add:
+
+```python
+    .config("spark.sql.sources.parallelPartitionDiscovery.parallelism", "4")
+    .config("spark.sql.shuffle.partitions", "4")
+    .config("spark.databricks.delta.snapshotPartitions", "2")
+```
 
 ## Windows
 

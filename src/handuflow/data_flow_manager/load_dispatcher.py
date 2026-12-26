@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from logging import Logger
 
+from pyspark import inheritable_thread_target
+from pyspark.sql import SparkSession
+
 from ..platform.configurator import ConfigurationContext
+from ..platform.configurator.dataclasses import OrchestrationConfiguration
 from ..platform.exceptions import DataFlowError, DispatchErrors
 from .dataclass.feed_load_result import FeedLoadResult
 from .dataclass.load_manifest import LoadManifest
@@ -25,6 +30,10 @@ class LoadDispatcher:
         """Initialize the load strategy registry."""
         self._strategies: dict[str, type[LoadStrategy]] = dict(STRATEGIES)
         self._context = context
+        # Kept while the plan runs, so that a run that is interrupted (which no exception
+        # with results reports) still knows which targets were loaded.
+        self.started: set[str] = set()
+        self.finished: dict[str, FeedLoadResult] = {}
 
     @property
     def _logger(self) -> Logger:
@@ -58,6 +67,7 @@ class LoadDispatcher:
                 raise LoadExecutionError(
                     failed_results=failed,
                     cause=cause,
+                    completed_results=plan_result.results,
                     wave=wave.index,
                     feeds=[result.unique_identifier for result in failed],
                 ) from cause
@@ -80,24 +90,70 @@ class LoadDispatcher:
         return [self._run_feed(manifest, wave.index) for manifest in wave]
 
     def _run_parallel_wave(self, wave: LoadWave) -> list[FeedLoadResult]:
-        """Execute all manifests in a wave concurrently and wait for all of them."""
+        """Execute all manifests in a wave concurrently and wait for all of them.
+
+        At most [ORCHESTRATION] max_parallel_feeds feeds load at the same time; the others
+        of the wave wait for a free thread. When the run is interrupted (KeyboardInterrupt,
+        SystemExit) the feeds that still wait are not started.
+
+        Each feed runs with the calling thread's Spark local properties (scheduler
+        pool, job group, job description) and session tags, captured when the wave
+        starts, exactly as a feed of a one-feed wave that runs in the calling
+        thread. So fair-scheduler pools apply, and cancelling the caller's job
+        group also cancels the Spark jobs of parallel feeds.
+        """
+        settings = getattr(self._context, "orchestration", None) or OrchestrationConfiguration()
         with ThreadPoolExecutor(
-            max_workers=len(wave),
+            max_workers=min(len(wave), settings.max_parallel_feeds),
             thread_name_prefix=f"handuflow-wave-{wave.index}",
         ) as executor:
-            futures = [executor.submit(self._run_feed, manifest, wave.index) for manifest in wave]
-            return [future.result() for future in futures]
+            futures = [
+                executor.submit(self._inheriting_spark_state(self._run_feed), manifest, wave.index)
+                for manifest in wave
+            ]
+            try:
+                return [future.result() for future in futures]
+            except BaseException:
+                # _run_feed reports every load failure in its result: this is an interrupt.
+                executor.shutdown(wait=False, cancel_futures=True)
+                raise
+
+    def _inheriting_spark_state(
+        self, target: Callable[[LoadManifest, int], FeedLoadResult]
+    ) -> Callable[[LoadManifest, int], FeedLoadResult]:
+        """Wrap a thread target so it runs with the caller's Spark thread state.
+
+        PySpark only carries local properties into another thread through
+        ``inheritable_thread_target`` (pinned-thread mode, the default; without
+        it the wrapper changes nothing). Must be called in the calling thread.
+        """
+        spark_config = getattr(self._context, "spark_config", None)
+        session = getattr(spark_config, "spark", None)
+        if not isinstance(session, SparkSession):
+            return target
+        wrapped: Callable[[LoadManifest, int], FeedLoadResult] = inheritable_thread_target(session)(
+            target
+        )
+        return wrapped
 
     def _run_feed(self, manifest: LoadManifest, wave_index: int) -> FeedLoadResult:
+        """Execute a single feed manifest and note its result."""
+        feed_id = manifest.feed_meta.unique_identifier
+        self.started.add(feed_id)
+        result = self.finished[feed_id] = self._execute(manifest, wave_index)
+        return result
+
+    def _execute(self, manifest: LoadManifest, wave_index: int) -> FeedLoadResult:
         """Execute a single feed manifest; never raises, failures go in the result."""
         feed_id: str = manifest.feed_meta.unique_identifier
         self._logger.info(f"[Wave {wave_index}] Starting feed: {feed_id}")
 
         started_at = datetime.now()
         try:
-            result = self._strategies[manifest.load_type](
+            strategy = self._strategies[manifest.load_type](
                 load_manifest=manifest, configuration_context=self._context
-            ).execute()
+            )
+            result = strategy.execute()
         except Exception as error:  # noqa: BLE001 - reported in the wave's LoadExecutionError
             self._logger.error(
                 f"[Wave {wave_index}] Feed failed: {feed_id}: {error!r}", exc_info=error
@@ -116,15 +172,24 @@ class LoadDispatcher:
             )
 
         if not isinstance(result, LoadResult):
-            self._logger.warning(
-                f"[Wave {wave_index}] Strategy for feed {feed_id} returned "
-                f"{type(result).__name__}, not a LoadResult; treating the load as successful."
+            # The strategy broke its contract (execute() -> LoadResult): nothing
+            # says the load happened, so the feed failed and no later wave starts.
+            error = TypeError(
+                f"Strategy {type(strategy).__name__} for feed {feed_id} returned "
+                f"{type(result).__name__}, not a LoadResult."
             )
-            result = LoadResult(
-                success=True,
-                load_type=manifest.load_type,
-                started_at=started_at,
-                completed_at=datetime.now(),
+            self._logger.error(f"[Wave {wave_index}] Feed failed: {feed_id}: {error}")
+            return FeedLoadResult(
+                unique_identifier=feed_id,
+                wave_index=wave_index,
+                result=LoadResult(
+                    success=False,
+                    load_type=manifest.load_type,
+                    started_at=started_at,
+                    completed_at=datetime.now(),
+                    error_message=str(error),
+                ),
+                error=error,
             )
 
         if result.success:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 
@@ -33,8 +34,10 @@ class StorageRotatingFileHandler(logging.Handler):
     Rotation follows the standard pattern:
     ``app.log`` -> ``app.log.1`` -> ``app.log.2``, and so on.
 
-    A lock is used because loggers may be called from multiple threads and
-    each emit performs a read-modify-write cycle on the same file.
+    Each record is appended to the file (``StorageProvider.append``); the file is never
+    re-read or rewritten per record. A lock is used because loggers may be called from
+    multiple threads and the size check, rotation and append of one record must not
+    interleave with another thread's.
     """
 
     def __init__(
@@ -64,22 +67,30 @@ class StorageRotatingFileHandler(logging.Handler):
     def _append(self, data: bytes) -> None:
         self._ensure_parent_exists()
 
-        current = self._read_current()
-        if current and 0 < self.max_bytes < len(current) + len(data):
+        current_size = self._read_current()
+        if current_size and 0 < self.max_bytes < current_size + len(data):
             self._rotate()
-            current = b""
 
-        self._storage.write_safe(self.path, current + data)
+        # One append per record: the I/O is proportional to the record, not to the file,
+        # and a line another process appended meanwhile is kept (no read-modify-write).
+        self._storage.append(self.path, data)
 
-    def _read_current(self) -> bytes:
+    def _read_current(self) -> int:
+        """Return the current size of the log file in bytes (0 if it does not exist yet).
+
+        Only the size is read (a metadata call on providers that implement ``size``),
+        not the content: it decides whether the next record triggers a rotation.
+        """
         if self._storage.exists(self.path) and self._storage.is_file(self.path):
-            return self._storage.read(self.path)
-        return b""
+            return self._storage.size(self.path)
+        return 0
 
     def _ensure_parent_exists(self) -> None:
         parent = parent_of(self.path)
         if not self._storage.exists(parent):
-            self._storage.create_directory(parent, parents=True)
+            # Another run of the project may create the folder at the same moment.
+            with contextlib.suppress(FileExistsError):
+                self._storage.create_directory(parent, parents=True)
 
     def _backup_path(self, index: int) -> StoragePath:
         return StoragePath(f"{self.path.uri}.{index}")

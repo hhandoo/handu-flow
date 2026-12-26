@@ -18,6 +18,7 @@ import pytest
 import handuflow.orchestrator.orchestrator as orchestrator_module
 from handuflow.data_quality.dataclass.result import CheckResult
 from handuflow.orchestrator.orchestrator import Orchestrator
+from handuflow.orchestrator.run_guard import RunGuard
 
 LOGGER_PREFIX = "HFFinish"
 CLOSING = "Thank you for using handu-flow"
@@ -51,6 +52,7 @@ class Run:
     validation_passes: bool = True
     dq_results: dict[str, list[CheckResult]] = field(default_factory=dict)
     load_error: Exception | None = None
+    guard_error: Exception | None = None
     calls: list[str] = field(default_factory=list)
     orchestrator: Orchestrator | None = None
 
@@ -63,9 +65,14 @@ class Run:
             def __init__(self, context: Any) -> None:
                 self.context = context
 
+            run_snapshot = None
+
             def run(self, run_type: str = "PRE_LOAD") -> list[CheckResult]:
                 run.calls.append(f"dq:{run_type}")
                 return run.dq_results.get(run_type, [])
+
+            def feeds_with_checks(self, run_type: str) -> set[str]:
+                return set()
 
         class StandInLoadManager:
             def __init__(self, config_context: Any) -> None:
@@ -78,8 +85,21 @@ class Run:
                     raise run.load_error
                 self.context.logging.logger.info("stand-in: loads finished")
 
+        def stand_in_guard(context: Any, _feeds: Any) -> RunGuard:
+            if run.guard_error is not None:
+                raise run.guard_error
+            return RunGuard(context=context, manifests=[])
+
         self.monkeypatch.setattr(orchestrator_module, "DataQualityManager", StandInDQ)
         self.monkeypatch.setattr(orchestrator_module, "LoadManager", StandInLoadManager)
+        # No real tables: no leases and no run snapshot (tested in ../lease_snapshot).
+        # No real tables: runs are not on hold (tested in tests/qa/restore).
+        self.monkeypatch.setattr(orchestrator_module.RestoreManager, "hold", lambda _self: None)
+        self.monkeypatch.setattr(
+            orchestrator_module,
+            "open_run_guard",
+            stand_in_guard,
+        )
         self.monkeypatch.setattr(
             Orchestrator,
             "_Orchestrator__run_validation",

@@ -49,6 +49,10 @@ def test_valid_feed_meta_passes(
         pytest.param({"feed_meta.depends_on": []}, id="depends_on_empty"),
         pytest.param({"feed_meta.pipeline": None}, id="pipeline_null"),
         pytest.param({"feed_meta.pipeline": "nightly_ingest"}, id="pipeline_set"),
+        pytest.param({"feed_meta.lease_wait_seconds": None}, id="lease_wait_null"),
+        pytest.param({"feed_meta.lease_wait_seconds": 0}, id="lease_wait_min"),
+        pytest.param({"feed_meta.lease_wait_seconds": 2.5}, id="lease_wait_float"),
+        pytest.param({"feed_meta.lease_wait_seconds": 86400}, id="lease_wait_max"),
     ],
 )
 def test_valid_optional_values_pass(
@@ -137,6 +141,26 @@ def test_valid_optional_values_pass(
             {"feed_meta.pipeline": 5},
             VE.FEED_META_PIPELINE_INVALID,
             id="pipeline_number",
+        ),
+        pytest.param(
+            {"feed_meta.lease_wait_seconds": -1},
+            VE.FEED_META_LEASE_WAIT_SECONDS_INVALID,
+            id="lease_wait_negative",
+        ),
+        pytest.param(
+            {"feed_meta.lease_wait_seconds": 86401},
+            VE.FEED_META_LEASE_WAIT_SECONDS_INVALID,
+            id="lease_wait_above_max",
+        ),
+        pytest.param(
+            {"feed_meta.lease_wait_seconds": "30"},
+            VE.FEED_META_LEASE_WAIT_SECONDS_INVALID,
+            id="lease_wait_string",
+        ),
+        pytest.param(
+            {"feed_meta.lease_wait_seconds": True},
+            VE.FEED_META_LEASE_WAIT_SECONDS_INVALID,
+            id="lease_wait_bool",
         ),
     ],
 )

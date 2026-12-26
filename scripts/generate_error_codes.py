@@ -19,6 +19,7 @@ from handuflow.platform.exceptions.errors import (  # noqa: E402
     load,
     manifest,
     planning,
+    restore,
     storage,
     validation,
 )
@@ -32,11 +33,18 @@ CATALOGS = [
     (planning.PlanningErrors, "DataFlowError"),
     (dispatch.DispatchErrors, "DataFlowError"),
     (load.LoadErrors, "DataFlowError"),
+    (restore.RestoreErrors, "RestoreError"),
 ]
 
 
 def main() -> None:
     lines = [
+        "---",
+        'title: "Error codes: every HF-* code explained"',
+        'description: "Every error code of handu-flow (configuration, validation, quality '
+        'checks, loads, restore): the message, its meaning and how to recover."',
+        "---",
+        "",
         "# Error codes",
         "",
         "Every error handu-flow raises carries a stable code `HF-<AREA>-<NNN>`, a message and",

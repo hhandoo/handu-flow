@@ -1,3 +1,8 @@
+---
+title: "Changelog"
+description: "Where to find the changes in each handu-flow release: the changelog in the repository and the notes of each GitHub Release."
+---
+
 # Changelog
 
 The changelog is kept in

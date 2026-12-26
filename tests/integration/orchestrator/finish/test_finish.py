@@ -8,7 +8,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from hf_finish_helpers import CLOSING, Run, check_result, drop_loggers, write_hf_dir
+
+from handuflow.platform.exceptions import DataFlowError, LoadErrors
 
 # ------------------------------------------------------------------ the run log
 
@@ -79,6 +82,42 @@ def test_a_load_failure_reaches_the_caller(run: Run) -> None:
     _, error = run.start_expecting_failure()
 
     assert error is not None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(DataFlowError(LoadErrors.TARGET_LEASE_UNSUPPORTED), id="handuflow_error"),
+        pytest.param(RuntimeError("history is unreadable"), id="unexpected_error"),
+    ],
+)
+def test_a_failure_to_take_the_leases_is_logged_and_raised(run: Run, error: Exception) -> None:
+    """
+    An error of the lease / snapshot step other than HF-LOAD-023 reaches the caller and is
+    in the run log at ERROR with its traceback, like a load error; nothing is loaded.
+    """
+    run.guard_error = error
+
+    result, raised = run.start_expecting_failure()
+
+    assert result is None
+    assert raised is error
+    index = run.line_index("Taking the target leases or pinning the sources failed")
+    assert run.log_lines()[index].startswith("ERROR|")
+    assert "Traceback (most recent call last):" in run.log_lines()[index + 1 :]
+    assert run.calls == []
+
+
+def test_a_held_lease_is_returned_not_raised(run: Run) -> None:
+    """HF-LOAD-023 is a RunResult at stage LOAD_LEASE with its error code; nothing loads."""
+    run.guard_error = DataFlowError(LoadErrors.TARGET_LEASE_HELD)
+
+    result, raised = run.start_expecting_failure()
+
+    assert raised is None
+    assert (result.success, result.stage) == (False, "LOAD_LEASE")
+    assert result.error_code == LoadErrors.TARGET_LEASE_HELD.code
+    assert run.calls == []
 
 
 def test_the_caller_can_tell_a_good_run_from_a_failed_validation(

@@ -1,3 +1,8 @@
+---
+title: "Error codes: every HF-* code explained"
+description: "Every error code of handu-flow (configuration, validation, quality checks, loads, restore): the message, its meaning and how to recover."
+---
+
 # Error codes
 
 Every error handu-flow raises carries a stable code `HF-<AREA>-<NNN>`, a message and
@@ -16,6 +21,11 @@ Raised as `ConfigurationError`.
 | `HF-CONFIGURATION-002` | `READ_CONFIGURATION_ERROR` | Something went wrong while reading configuration file. |
 | `HF-CONFIGURATION-003` | `LOGGER_ERROR` | Something went wrong while creating the logger. |
 | `HF-CONFIGURATION-004` | `UNKNOWN_CONFIGURATION_ERROR` | Unknown configuration error. |
+| `HF-CONFIGURATION-005` | `INVALID_LOG_LOCATION` | Invalid log location: log_directory_name must be a relative folder under the project directory and log_file_name a plain file name. |
+| `HF-CONFIGURATION-006` | `INVALID_LOAD_LEASE` | Invalid [LOAD_LEASE] section in config.ini: a key is unknown or a value is not a valid boolean or whole number in its allowed range. |
+| `HF-CONFIGURATION-007` | `INVALID_OUTBOUND` | Invalid [OUTBOUND] section in config.ini: a key is unknown, enabled is not a boolean, or directory_name is not a folder of its own under the project directory. |
+| `HF-CONFIGURATION-008` | `INVALID_ORCHESTRATION` | Invalid [ORCHESTRATION] section in config.ini: a key is unknown or max_parallel_feeds is not a whole number in its allowed range. |
+| `HF-CONFIGURATION-009` | `INVALID_RESTORE` | Invalid [RESTORE] section in config.ini: a key is unknown or enabled is not a boolean. |
 
 ## StorageErrors
 
@@ -33,6 +43,7 @@ Raised as `StorageError`.
 | `HF-STORAGE-008` | `MOVE_FAILED` | Failed to move storage object. |
 | `HF-STORAGE-009` | `INVALID_PATH` | Invalid storage path. |
 | `HF-STORAGE-010` | `PROVIDER_ERROR` | Storage provider error. |
+| `HF-STORAGE-011` | `UNSAFE_TEMP_DIRECTORY` | The private temporary directory cannot be used: it must be a real directory owned by the current user and closed to group and others. |
 
 ## ValidationErrors
 
@@ -62,9 +73,12 @@ Raised as `ValidationError`.
 | `HF-VALIDATION-020` | `CONFIGURATION_LOG_FILE_MISSING` | log_file_name is mandatory. |
 | `HF-VALIDATION-021` | `CONFIGURATION_DEFAULT_LOG_LEVEL_MISSING` | default_log_level is mandatory. |
 | `HF-VALIDATION-022` | `CONFIGURATION_VALUE_INVALID` | Configuration value is invalid. |
+| `HF-VALIDATION-109` | `CONFIGURATION_STAGING_LAYER_MISSING` | STAGING_LAYER section is mandatory. |
+| `HF-VALIDATION-110` | `CONFIGURATION_STAGING_LAYER_VALUE_INVALID` | STAGING_LAYER needs catalog, namespace_comma_separated, table_prefix, table_suffix and format; namespace_comma_separated must list non-blank parts and format must not be blank. |
 | `HF-VALIDATION-064` | `FEED_CONFIGURATION_FILE_READ_FAILED` | Failed to read feed configuration YAML file. |
 | `HF-VALIDATION-065` | `FEED_CONFIGURATION_INVALID_YML` | Feed configuration YAML file is invalid. |
 | `HF-VALIDATION-099` | `FEED_CONFIGURATION_INVALID_ENCODING` | Feed configuration YAML file is not valid UTF-8. |
+| `HF-VALIDATION-111` | `FEED_CONFIGURATION_UNKNOWN_KEY` | Feed configuration contains a key that is not part of its section. |
 | `HF-VALIDATION-023` | `FEED_META_MISSING` | feed_meta section is missing. |
 | `HF-VALIDATION-024` | `FEED_META_INVALID` | feed_meta section is invalid. |
 | `HF-VALIDATION-025` | `FEED_META_UNIQUE_IDENTIFIER_MISSING` | feed_meta.unique_identifier is mandatory. |
@@ -73,8 +87,10 @@ Raised as `ValidationError`.
 | `HF-VALIDATION-027` | `FEED_META_VACUUM_HOURS_INVALID` | feed_meta.vacuum_hours must be an integer. |
 | `HF-VALIDATION-028` | `FEED_META_VACUUM_HOURS_OUT_OF_RANGE` | feed_meta.vacuum_hours is outside the allowed range. |
 | `HF-VALIDATION-062` | `FEED_META_PIPELINE_INVALID` | feed_meta.pipeline must be a non-blank string when provided. |
+| `HF-VALIDATION-115` | `FEED_META_LEASE_WAIT_SECONDS_INVALID` | feed_meta.lease_wait_seconds must be a number of seconds between 0 and 86400 when provided. |
 | `HF-VALIDATION-063` | `FEED_META_DEPENDS_ON_INVALID` | feed_meta.depends_on must be a list of non-blank strings when provided. |
 | `HF-VALIDATION-101` | `FEED_META_DEPENDS_ON_UNKNOWN` | feed_meta.depends_on must name the unique_identifier of an existing feed. |
+| `HF-VALIDATION-112` | `FEED_META_DEPENDS_ON_CYCLE` | feed_meta.depends_on must not form a cycle. |
 | `HF-VALIDATION-029` | `FEED_META_LOAD_DETAILS_MISSING` | load_details section is missing. |
 | `HF-VALIDATION-030` | `FEED_META_LOAD_DETAILS_INVALID` | load_details section is invalid. |
 | `HF-VALIDATION-031` | `FEED_META_LOAD_DETAILS_TYPE_MISSING` | load_details.type is mandatory. |
@@ -88,13 +104,17 @@ Raised as `ValidationError`.
 | `HF-VALIDATION-037` | `TARGET_INVALID` | target section is invalid. |
 | `HF-VALIDATION-038` | `TARGET_FIELD_MISSING` | A mandatory target field is missing or blank. |
 | `HF-VALIDATION-105` | `TARGET_WRITTEN_BY_SEVERAL_FEEDS` | Each target table must be written by only one feed; several feeds name it. |
+| `HF-VALIDATION-106` | `SOURCE_IDENTIFIER_INVALID` | source catalog, namespace and name may be wrapped in backticks but must not contain any other backtick. |
+| `HF-VALIDATION-107` | `TARGET_IDENTIFIER_INVALID` | target catalog, namespace and name may be wrapped in backticks but must not contain any other backtick. |
+| `HF-VALIDATION-108` | `TARGET_IS_SOURCE` | A feed's target table must not be its own source table. |
+| `HF-VALIDATION-113` | `TARGET_NAME_INVALID` | target namespace and name must contain only letters, digits and underscores when the table or its staging table is in the session catalog. |
 | `HF-VALIDATION-039` | `FEED_SPECS_MISSING` | feed_specs section is missing. |
 | `HF-VALIDATION-040` | `FEED_SPECS_INVALID` | feed_specs section is invalid. |
 | `HF-VALIDATION-041` | `FEED_SPECS_PRIMARY_KEY_MISSING` | feed_specs.primary_key is mandatory. |
 | `HF-VALIDATION-042` | `FEED_SPECS_COLUMN_LIST_INVALID` | Feed specification column list must be a non-empty list of non-blank strings. |
 | `HF-VALIDATION-043` | `FEED_SPECS_OPTIMIZE_COMMAND_INVALID` | feed_specs.optimize_command must be a mapping. |
 | `HF-VALIDATION-044` | `FEED_SPECS_OPTIMIZE_ENABLED_INVALID` | feed_specs.optimize_command.enabled must be a boolean. |
-| `HF-VALIDATION-045` | `FEED_SPECS_OPTIMIZE_WHERE_INVALID` | feed_specs.optimize_command.where must be a non-empty mapping of column names to values. |
+| `HF-VALIDATION-045` | `FEED_SPECS_OPTIMIZE_WHERE_INVALID` | feed_specs.optimize_command.where must be a non-empty mapping of column names to values; each value is one text, number, boolean or date of at most 1024 characters (not a list, mapping or null). |
 | `HF-VALIDATION-046` | `FEED_SPECS_ZORDER_BY_INVALID` | feed_specs.optimize_command.zorder_by must be a non-empty list of column names. |
 | `HF-VALIDATION-047` | `FEED_SPECS_CUSTOM_SELECTION_INVALID` | feed_specs.custom_selection must be a mapping. |
 | `HF-VALIDATION-048` | `FEED_SPECS_CUSTOM_SELECTION_ENABLED_INVALID` | feed_specs.custom_selection.enabled must be a boolean. |
@@ -105,6 +125,7 @@ Raised as `ValidationError`.
 | `HF-VALIDATION-053` | `FEED_SPECS_SCHEMA_FIELD_INVALID` | Each enforce_schema field must be a mapping. |
 | `HF-VALIDATION-054` | `FEED_SPECS_SCHEMA_FIELD_NAME_MISSING` | Each enforce_schema field must have a non-blank name. |
 | `HF-VALIDATION-055` | `FEED_SPECS_SCHEMA_FIELD_TYPE_INVALID` | Each enforce_schema field must have a valid Spark data type. |
+| `HF-VALIDATION-114` | `FEED_SPECS_SCHEMA_FIELD_NAME_DUPLICATE` | enforce_schema field names must be unique (compared case-insensitively). |
 | `HF-VALIDATION-056` | `FEED_SPECS_SCHEMA_FIELD_NULLABLE_INVALID` | Each enforce_schema field nullable value must be true or false. |
 | `HF-VALIDATION-057` | `FEED_SPECS_SCHEMA_FIELD_METADATA_INVALID` | Each enforce_schema field metadata must be a mapping. |
 | `HF-VALIDATION-066` | `DATA_QUALITY_CHECKS_MISSING` | data_quality_checks section is missing. |
@@ -167,6 +188,9 @@ Raised as `DataQualityError`.
 | `HF-DATA-QUALITY-013` | `CHECK_EXECUTION_FAILED` | The data quality check execution failed. |
 | `HF-DATA-QUALITY-014` | `INVALID_DEPENDENCY_DATASET` | Dependency dataset configuration is invalid or missing required fields. |
 | `HF-DATA-QUALITY-015` | `INVALID_FEED_TARGET_CONFIGURATION` | The feed target configuration specified in YML is invalid, please check the YML file and ensure that the target configuration is correct. |
+| `HF-DATA-QUALITY-016` | `INVALID_RUN_TYPE` | Unsupported data quality run type; expected PRE_LOAD or POST_LOAD. |
+| `HF-DATA-QUALITY-017` | `SOURCE_CHANGED_DURING_CHECK` | A table a data quality check reads moved away from the version this run pinned (a commit landed or the table was replaced) before or while the check ran, so the check may not have seen the pinned version. Run the checks again. |
+| `HF-DATA-QUALITY-018` | `CUSTOM_CHECK_NOT_A_QUERY` | A custom_check holds a statement, not a read-only query: sql_query_full_dataset and sql_query_fail_dataset must each hold exactly one query (SELECT, WITH, VALUES, TABLE or FROM ... SELECT). Statements such as INSERT, DELETE, DROP, CREATE or SET are refused before anything runs. |
 | `HF-DATA-QUALITY-999` | `UNKNOWN` | An unexpected error occurred while executing data quality checks. |
 
 ## ManifestErrors
@@ -216,14 +240,40 @@ Raised as `DataFlowError`.
 | `HF-LOAD-007` | `OPTIMIZE_FAILED` | OPTIMIZE of the target table failed. |
 | `HF-LOAD-008` | `VACUUM_FAILED` | VACUUM of the target table failed. |
 | `HF-LOAD-009` | `SOURCE_UNREADABLE` | The source table of the feed could not be read. |
-| `HF-LOAD-010` | `SOURCE_VERSION_REGRESSED` | The source went back in time: its Delta version is older than the version the target was last loaded from, or the source table was recreated. To recover, drop the target table so the next run does an initial load. |
+| `HF-LOAD-010` | `SOURCE_VERSION_REGRESSED` | The source went back in time: its Delta version is older than the version the target was last loaded from, or (APPEND_LOAD, INCREMENTAL_CDC, SCD_TYPE_2) the source table was recreated. FULL_LOAD reloads a recreated source instead. To recover, drop the target table so the next run does an initial load. |
 | `HF-LOAD-011` | `CHANGE_FEED_NOT_ENABLED` | The source has no Delta Change Data Feed (delta.enableChangeDataFeed is not true). Enable it with ALTER TABLE <source> SET TBLPROPERTIES (delta.enableChangeDataFeed = true). |
-| `HF-LOAD-012` | `CHANGE_FEED_UNAVAILABLE` | The source's change data for the versions to load is not available (vacuumed, recorded before the change feed was enabled, or no longer readable). To recover, drop the target table so the next run does an initial load. |
+| `HF-LOAD-012` | `CHANGE_FEED_UNAVAILABLE` | The source's change data for the versions to load does not exist (vacuumed, recorded before the change feed was enabled, or not readable across a schema change), or Delta refuses to read it for its age: then the reason below says what to do. Otherwise, to recover without losing anything, set the target property handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON' so the next run compares source snapshots instead of reading the change feed. Do not drop an APPEND_LOAD or SCD_TYPE_2 target: it holds rows or history the source no longer has. Only for INCREMENTAL_CDC, or when the files of the older snapshot are gone as well, drop the target so the next run does an initial load from the current source. |
 | `HF-LOAD-013` | `LOAD_TYPE_MISMATCH` | The target was loaded by a different load type (handuflow.loadType). |
-| `HF-LOAD-014` | `TARGET_NOT_MANAGED` | The target exists but was not created by this handu-flow load type (handuflow.loadType or handuflow.sourceVersion is missing); it is not reused. |
+| `HF-LOAD-014` | `TARGET_NOT_MANAGED` | The target exists but was not created by this handu-flow load type (handuflow.loadType or handuflow.sourceVersion is missing, or it is not a Delta table); it is not reused. |
 | `HF-LOAD-015` | `RESERVED_COLUMN` | A source column uses a reserved name: names starting with __x_, _change_type, _commit_version and _commit_timestamp are reserved. |
 | `HF-LOAD-016` | `KEY_COLUMN_MISSING` | A key column (feed_specs.composite_key or primary_key) is missing from the source. |
 | `HF-LOAD-017` | `NULL_KEY` | A key column of the change set holds a null. |
-| `HF-LOAD-018` | `DUPLICATE_KEY` | The same key appears twice in the initial-load snapshot, or twice in one source commit. |
-| `HF-LOAD-019` | `SCHEMA_CHANGE_INCOMPATIBLE` | The type of an existing column changed in the source; the target was not changed. |
+| `HF-LOAD-018` | `DUPLICATE_KEY` | The same key appears twice in the initial-load snapshot, twice in one source commit, or twice in the source snapshot at the pinned version. |
+| `HF-LOAD-019` | `SCHEMA_CHANGE_INCOMPATIBLE` | The type of an existing column changed in the source, or (INCREMENTAL_CDC, SCD_TYPE_2) a source column was renamed, or dropped and added again, within the versions to load; the target was not changed. For a rename or a drop and re-add, set the target table property handuflow.nextLoadMode = 'SNAPSHOT_COMPARISON' so the next run compares the source snapshot with the target. |
 | `HF-LOAD-020` | `CUSTOM_SELECTION_NOT_SUPPORTED` | feed_specs.custom_selection cannot be enabled for this load type. |
+| `HF-LOAD-021` | `CHANGE_FEED_READ_FAILED` | Reading the source's change data or an older source snapshot failed for a reason other than missing change data (for example a network, storage or cluster error). Nothing was written; the change data may still exist. Run the load again; do not drop the target. |
+| `HF-LOAD-022` | `CONCURRENT_LOAD` | Another run loaded the same target while this run was loading it (the target's handuflow.sourceVersion or this run's staging table changed under it). This run did not record progress. Run the load again, and do not run the same feed twice at the same time. |
+| `HF-LOAD-023` | `TARGET_LEASE_HELD` | Another run holds the lease on the target table, so this run did not load it. Nothing was written. Run the load again once the other run has finished; if that run is known to be gone, the lease expires on its own, or an operator can break it with handuflow.break_target_lease (see the error context). |
+| `HF-LOAD-024` | `TARGET_LEASE_LOST` | This run lost its lease on the target table (it expired, another run took it over, or an operator broke it). No data commit of this run landed after the loss; the target's recorded progress may be lower than its data, and the next run re-applies that range safely. Run the load again. |
+| `HF-LOAD-025` | `TARGET_LEASE_UNSUPPORTED` | The target table cannot hold a handu-flow lease: it sets delta.setTransactionRetentionDuration (Delta would forget the lease), or a lease commit cannot be written to it. Nothing was written. Unset the property or fix the table's permissions, or set [LOAD_LEASE] enabled = false. |
+| `HF-LOAD-026` | `SOURCE_CHANGED_SINCE_CHECKS` | The source changed after this run pinned the version its PRE_LOAD checks checked: the source table was replaced (its Delta table id changed), or feed_specs.custom_selection would read or read a different source version than the pinned one. Nothing was written. Run the load again. |
+| `HF-LOAD-027` | `PARTITIONING_FAILED` | Applying feed_specs.partition_columns to the target table failed (for example a partition column the target does not have). The load's data and progress were already committed; fix partition_columns, and the next run that loads a source change partitions the target. |
+| `HF-LOAD-028` | `CUSTOM_SELECTION_NOT_A_QUERY` | The custom selection SQL file holds a statement, not a read-only query: it must hold exactly one query (SELECT, WITH, VALUES, TABLE or FROM ... SELECT). Statements such as INSERT, DELETE, DROP, CREATE or SET are refused before anything runs. |
+| `HF-LOAD-029` | `LOAD_TIME_NOT_AFTER_TARGET` | The load time (the driver's clock, UTC) is not later than the newest validity time already in the SCD_TYPE_2 target, so the new versions would break the target's history. Nothing was written. Check the driver's clock and run the load again. |
+| `HF-LOAD-030` | `PARTITION_VALUE_EMPTY` | A row to load has an empty value (or the text __HIVE_DEFAULT_PARTITION__) or text that is not valid UTF-8 in a partition column of the target. Delta stores the first as NULL and replaces bytes of the second, so the target would not equal the source. Nothing was written to the target. Map it to another value in the source. An APPEND_LOAD, or a target already partitioned on that column, needs one more step: see "Empty partition values" in docs/load-types.md. |
+
+## RestoreErrors
+
+Raised as `RestoreError`.
+
+| Code | Name | Message |
+|---|---|---|
+| `HF-RESTORE-001` | `RUNS_ON_HOLD` | Runs of this system are on hold because of a restore: {reason} |
+| `HF-RESTORE-002` | `RESTORE_POINT_NOT_FOUND` | There is no such restore point for this system; list_restore_points() shows the ones there are. |
+| `HF-RESTORE-003` | `NOT_RESTORABLE` | Nothing was changed: not every table can be put back to the wanted version. |
+| `HF-RESTORE-004` | `RESTORE_ROLLED_BACK` | The restore failed. Every table is back in the state it had before the restore, and nothing else changed. |
+| `HF-RESTORE-005` | `RESTORE_INCOMPLETE` | The restore failed and left some tables restored and others not. Runs stay on hold until restore() or undo_restore() succeeds. |
+| `HF-RESTORE-006` | `NOTHING_TO_UNDO` | There is no restore to undo: none was made, or runs were allowed again since. Restore a restore point instead. |
+| `HF-RESTORE-007` | `RESTORE_UNFINISHED` | The hold cannot be released: the last restore did not finish, so the tables may not fit together. Finish it with restore() or undo_restore() first; release_restore_hold(force=True) accepts the tables as they are. |
+| `HF-RESTORE-008` | `METADATA_UNUSABLE` | The restore metadata of the staging schema could not be used. |
+| `HF-RESTORE-009` | `CHANGED_MEANWHILE` | Nothing was changed: another restore, undo or release was made while this call waited for it. Look at restore_history(), then call again if it is still wanted. |

@@ -62,11 +62,11 @@ def test_02_updates_deletes_inserts_and_null_flips(world: World) -> None:
 def test_03_unchanged_source_writes_nothing(world: World) -> None:
     """A run with no source change leaves every target's data and Delta version as is."""
     problems: list[str] = []
-    before = {feed: world.version(world.target(feed)) for feed in FEEDS}
+    before = {feed: world.data_version(world.target(feed)) for feed in FEEDS}
 
     if world.run(problems):
         for feed, version in before.items():
-            after = world.version(world.target(feed))
+            after = world.data_version(world.target(feed))
             if after != version:
                 problems.append(f"{feed}: target moved from version {version} to {after}")
         check_all(world, problems)
@@ -101,6 +101,7 @@ def test_04_mixed_commits_in_one_range(world: World) -> None:
         "WHEN MATCHED THEN UPDATE SET t.name = s.name, t.amount = s.amount "
         "WHEN NOT MATCHED THEN INSERT *"
     )
+    spark.catalog.dropTempView("hf_scale_merge_rows")
     # The MERGE inserted the rows whose id was not in the source before it.
     world.appended.append(
         merge_rows.join(world.snapshot(world.source, before_merge), "id", "left_anti")
@@ -119,7 +120,7 @@ def test_05_rerun_after_lost_progress_changes_nothing(world: World) -> None:
     problems: list[str] = []
     assert len(world.loaded_versions) >= 2, "needs the earlier tests to have loaded"
     previous = world.loaded_versions[-2]
-    before = {feed: world.version(world.target(feed)) for feed in FEEDS}
+    before = {feed: world.data_version(world.target(feed)) for feed in FEEDS}
     for feed in FEEDS:
         world.set_property(world.target(feed), "handuflow.sourceVersion", str(previous))
 
@@ -159,11 +160,11 @@ def test_06_added_column_and_more_changes(world: World) -> None:
 def test_07_second_unchanged_run_after_schema_change(world: World) -> None:
     """No source change after a schema change: nothing is written, data still matches."""
     problems: list[str] = []
-    before = {feed: world.version(world.target(feed)) for feed in FEEDS}
+    before = {feed: world.data_version(world.target(feed)) for feed in FEEDS}
 
     if world.run(problems):
         for feed, version in before.items():
-            after = world.version(world.target(feed))
+            after = world.data_version(world.target(feed))
             if after != version:
                 problems.append(f"{feed}: target moved from version {version} to {after}")
         check_all(world, problems)

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import configparser
 import logging
+import re
+from pathlib import PurePath
 
 from ...configurator.dataclasses.context import ConfigurationContext
 from ...exceptions.domains.validation import ValidationError
@@ -21,6 +23,23 @@ from ._common import (
 )
 
 __all__ = ["EnforceHFDirStructure"]
+
+
+# <report folder>/<YYYY-MM-DD>/<run id>/load_report.html, as reporting/writer.py names them.
+_REPORT = re.compile(r"[^/]+(/[^/]+)*/\d{4}-\d{2}-\d{2}(/[^/]+(/load_report\.(html|json))?)?")
+
+
+def _is_report(root: StoragePath, path: StoragePath) -> bool:
+    """Whether a path belongs to the load reports of an earlier [OUTBOUND] directory_name."""
+
+    try:
+        inside = PurePath(path.uri).relative_to(PurePath(root.uri))
+    except ValueError:
+        return False
+    return (
+        inside.parts[:1] != (FEED_CONFIGURATION_DIR,)
+        and _REPORT.fullmatch(inside.as_posix()) is not None
+    )
 
 
 class EnforceHFDirStructure(Validation):
@@ -140,9 +159,12 @@ class EnforceHFDirStructure(Validation):
             )
 
         try:
+            # utf-8-sig, as SystemConfigurator reads it: a leading byte order
+            # mark is accepted (and dropped) by both.
             content = self._read_text(
                 provider,
                 config_path,
+                encoding="utf-8-sig",
             )
         except UnicodeDecodeError:
             logger.warning(
@@ -300,7 +322,16 @@ class EnforceHFDirStructure(Validation):
         ignored_files: set[str],
         logger: logging.Logger,
     ) -> None:
-        """Validate directory and file names."""
+        """Validate directory and file names.
+
+        Names of other tools that start with a dot (.git, .gitignore) are left alone in the
+        project folder itself, and so are the load reports in a former report folder.
+        """
+
+        hidden = {
+            child.uri for child in provider.list(root) if self._path_name(child).startswith(".")
+        }
+        ignored_directories = ignored_directories | hidden
 
         directories = self._recursive_directory_lookup(
             provider,
@@ -308,9 +339,16 @@ class EnforceHFDirStructure(Validation):
             ignored_directories,
             logger,
         )
+        reports = [PurePath(path.uri) for path in directories if _is_report(root, path)]
+        report_folders = {str(path) for path in reports}.union(
+            *({str(parent) for parent in path.parents} for path in reports)
+        )
 
         for directory in directories:
-            if self._is_snake_case_directory(directory):
+            if (
+                self._is_snake_case_directory(directory)
+                or str(PurePath(directory.uri)) in report_folders
+            ):
                 continue
 
             logger.warning(
@@ -331,7 +369,11 @@ class EnforceHFDirStructure(Validation):
         )
 
         for file_path in files:
-            if self._is_snake_case_file(file_path):
+            if (
+                file_path.uri in hidden
+                or self._is_snake_case_file(file_path)
+                or _is_report(root, file_path)
+            ):
                 continue
 
             logger.warning(

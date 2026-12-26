@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -29,13 +30,15 @@ class LoadManager:
     def __init__(self, config_context: ConfigurationContext) -> None:
         """Initialize the load manager."""
         self.config_context = config_context
+        #: The dispatcher of the running (or last) load, for the load report.
+        self.dispatcher: LoadDispatcher | None = None
 
     def dispatch_load(self) -> PlanResult:
         """Plan and run every configured feed; return each feed's LoadResult."""
-        dispatcher = LoadDispatcher(self.config_context)
+        dispatcher = self.dispatcher = LoadDispatcher(self.config_context)
 
         planner = LoadPlanner()
-        plan = planner.build_plan(self.__generate_manifest_collection())
+        plan = planner.build_plan(self.build_manifests())
         self.__log_execution_tree(plan)
         return dispatcher.dispatch_plan(plan)
 
@@ -45,7 +48,8 @@ class LoadManager:
         for line in str(plan).splitlines():
             logger.info(line)
 
-    def __generate_manifest_collection(self) -> list[LoadManifest]:
+    def build_manifests(self) -> list[LoadManifest]:
+        """Read every configured feed file and return one LoadManifest per feed."""
         list_of_feed_ymls = self.config_context.list_of_feed_ymls
 
         load_manifest_list: list[LoadManifest] = []
@@ -81,6 +85,11 @@ class LoadManager:
             vacuum_hours=fields.integer(feed_meta_raw, "vacuum_hours", "feed_meta.vacuum_hours"),
             depends_on=depends_on,
             pipeline=feed_meta_raw.get("pipeline"),
+            lease_wait_seconds=fields.convert(
+                _lease_wait_seconds,
+                feed_meta_raw.get("lease_wait_seconds"),
+                "feed_meta.lease_wait_seconds",
+            ),
         )
 
         return LoadManifest(
@@ -113,7 +122,7 @@ class LoadManager:
             feed_specs_raw, "optimize_command", "feed_specs.optimize_command"
         )
         if optimize_command_raw is not None:
-            optimize_command = self.__parse_optimize_command(optimize_command_raw)
+            optimize_command = self.__parse_optimize_command(optimize_command_raw, fields)
 
         custom_selection = None
         custom_selection_raw = fields.optional_mapping(
@@ -140,12 +149,20 @@ class LoadManager:
 
     @staticmethod
     def __parse_optimize_command(
-        optimize_command_raw: dict[str, Any],
+        optimize_command_raw: dict[str, Any], fields: _FeedFields
     ) -> OptimizeCommand:
         where: list[dict[str, str]] = []
         where_raw = optimize_command_raw.get("where")
         if isinstance(where_raw, dict):
             where_raw_dict = cast(dict[str, Any], where_raw)
+            for key, value in where_raw_dict.items():
+                # One scalar per column (validation checks the same): str() of a
+                # list or mapping, such as a YAML alias chain, is not a value.
+                if not isinstance(value, _WHERE_VALUE_TYPES):
+                    raise fields.invalid(
+                        f"feed_specs.optimize_command.where.{key}",
+                        "must be a single value (text, number, boolean or date)",
+                    )
             where = [{str(key): str(value) for key, value in where_raw_dict.items()}]
 
         return OptimizeCommand(
@@ -194,7 +211,8 @@ class LoadManager:
     def __read_yaml(self, file_path: StoragePath) -> dict[str, Any]:
         """Read a feed YAML file through the configured storage provider."""
         try:
-            raw = self.config_context.storage_manager.provider.read(file_path)
+            # The bytes validation checked (read once per run), not a fresh read.
+            raw = self.config_context.read_feed_file(file_path)
             data: Any = yaml.safe_load(raw.decode("utf-8"))
         except HanduflowError:
             raise
@@ -210,6 +228,10 @@ class LoadManager:
             raise DataFlowError(ManifestErrors.INVALID_FEED_DOCUMENT, file=file_path.uri)
 
         return cast(dict[str, Any], data)
+
+
+# The YAML scalars an optimize_command.where value may be (bool is an int).
+_WHERE_VALUE_TYPES: tuple[type, ...] = (str, int, float, datetime.date)
 
 
 class _FeedFields:
@@ -264,3 +286,16 @@ class _FeedFields:
             field=path,
             reason=reason,
         )
+
+
+def _lease_wait_seconds(value: Any) -> float | None:
+    """feed_meta.lease_wait_seconds: None (unset) or seconds in 0..86400."""
+
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"{value!r} is not a number of seconds")
+    seconds = float(value)
+    if not 0 <= seconds <= 86400:
+        raise ValueError(f"{value!r} is not between 0 and 86400 seconds")
+    return seconds

@@ -3,8 +3,8 @@ from __future__ import annotations
 import logging
 import re
 from abc import ABC, abstractmethod
-from pathlib import Path
-from typing import NoReturn
+from pathlib import Path, PurePath
+from typing import Any, NoReturn
 
 from ..configurator.dataclasses.context import ConfigurationContext
 from ..exceptions.definition import ErrorDefinition
@@ -39,10 +39,11 @@ class Validation(ABC):
     @staticmethod
     def _raise_validation_error(
         error: ErrorDefinition,
+        **context: Any,
     ) -> NoReturn:
-        """Raise a validation error."""
+        """Raise a validation error; ``context`` is kept on it (``detail`` joins the message)."""
 
-        raise ValidationError(error)
+        raise ValidationError(error, **context)
 
     @staticmethod
     def _directory_exists(
@@ -50,13 +51,6 @@ class Validation(ABC):
         path: StoragePath,
     ) -> bool:
         return provider.exists(path) and provider.is_directory(path)
-
-    @staticmethod
-    def _file_exists(
-        provider: StorageProvider,
-        path: StoragePath,
-    ) -> bool:
-        return provider.exists(path) and not provider.is_directory(path)
 
     @staticmethod
     def _path_name(
@@ -70,30 +64,19 @@ class Validation(ABC):
         path: StoragePath,
         ignored_directories: set[str],
     ) -> bool:
-        """Return whether a directory matches an ignored name or relative path.
+        """Return whether a directory is one of the ignored directory paths.
 
-        An entry without a separator (``logs``) matches any directory of that
-        name; an entry with separators (``var/logs``) matches a directory whose
-        path ends with it.
+        Entries are full paths (see ``ignored_paths``: the run's log directory).
+        Only that exact directory matches, compared with ``./``, repeated and
+        trailing slashes normalised; a folder elsewhere with the same name does
+        not, so no folder name can exempt a feed from validation.
         """
 
-        uri = path.uri.rstrip("/")
+        candidate = PurePath(path.uri)
 
-        for entry in ignored_directories:
-            normalized = entry.strip("/")
-
-            if not normalized:
-                continue
-
-            if "/" not in normalized:
-                if cls._path_name(path) == normalized:
-                    return True
-                continue
-
-            if uri.endswith(f"/{normalized}"):
-                return True
-
-        return False
+        return any(
+            entry.strip() and candidate == PurePath(entry.strip()) for entry in ignored_directories
+        )
 
     @staticmethod
     def _read_text(
