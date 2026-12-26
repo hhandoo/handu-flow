@@ -118,7 +118,10 @@ function pickPopup(index) {
 function popupKey(event, owner) {
   if (popup.owner !== owner) return false;
   const last = popup.items.length - 1;
-  const to = { ArrowDown: Math.min(last, popup.active + 1), ArrowUp: Math.max(0, popup.active - 1) }[event.key];
+  const [down, up] = [(by) => Math.min(last, popup.active + by), (by) => Math.max(0, popup.active - by)];
+  const to = { ArrowDown: down(1), ArrowUp: up(1), PageDown: down(8), PageUp: up(8),
+    // In a text field these two move the cursor. Elsewhere they would scroll the page away.
+    ...(owner.tagName === "INPUT" ? {} : { Home: 0, End: last }) }[event.key];
   if (to !== undefined) movePopup(to);
   else if (event.key === "Enter" && popup.active >= 0) pickPopup(popup.active);
   else if (event.key === "Escape") closePopup();

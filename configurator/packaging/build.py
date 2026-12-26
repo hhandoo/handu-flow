@@ -45,6 +45,16 @@ EXCLUDED = (
 )  # fmt: skip
 
 
+# These packages hold no licence text. That of proxy_tools is in the notices file. The others are
+# parts of PyObjC, whose one text (the same file in its sources) comes with the Cocoa package.
+WITHOUT_LICENCE_FILE = {
+    "proxy_tools": None,
+    "pyobjc-core": "pyobjc-framework-Cocoa",
+    "pyobjc-framework-security": "pyobjc-framework-Cocoa",
+    "pyobjc-framework-UniformTypeIdentifiers": "pyobjc-framework-Cocoa",
+}
+
+
 def library_modules() -> list[str]:
     """handu-flow's configuration and validation modules, found without importing it."""
 
@@ -98,7 +108,11 @@ def copy_licences(target: Path) -> None:
             for file in distribution(name).files or []
             if ".dist-info" in str(file) and re.search(r"licen[cs]e|copying", file.name, re.I)
         ]
-        if not found and name != "proxy_tools":  # its text is in the notices file
+        if not found and name in WITHOUT_LICENCE_FILE:
+            same = WITHOUT_LICENCE_FILE[name]
+            if same is None or same in BUNDLED:  # a package that is copied, or stops the build
+                continue
+        if not found:
             raise SystemExit(f"No licence file in {name}")
         for file in found:
             shutil.copy(str(file.locate()), target / f"{name}-{file.name}")

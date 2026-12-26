@@ -25,7 +25,9 @@ typing_extensions       PSF-2.0                 Python Software Foundation
 PyInstaller start       GPL-2.0-or-later with   the PyInstaller Development Team. The
 program (bootloader)    Bootloader-exception    exception allows programs of any licence
                                                 to be distributed with it.
-PyObjC (macOS)          MIT                     Ronald Oussoren and contributors
+PyObjC (macOS)          MIT                     Ronald Oussoren and contributors. One text for
+                                                all its parts:
+                                                pyobjc-framework-Cocoa-LICENSE.txt.
 QtPy (Linux)            MIT                     the QtPy contributors
 packaging (Linux)       Apache-2.0 or BSD-2     Donald Stufft and contributors
 Qt, PySide6, Shiboken   LGPL-3.0                The Qt Company Ltd. and contributors; see

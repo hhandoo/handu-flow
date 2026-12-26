@@ -464,7 +464,13 @@ try {
     await look("list");
     const names = await run("[...document.querySelectorAll('#popup li')].map((l) => l.textContent)");
     equal(names, await run("info.options.check_names"));
-    await key("Home", 36);
+    const marked = () => run("[popup.active, document.getElementById('main').scrollTop]");
+    const [, place] = await marked();
+    for (const [name, code, to] of [["End", 35, names.length - 1], ["PageUp", 33, Math.max(0, names.length - 9)], ["PageDown", 34, names.length - 1], ["Home", 36, 0]]) {
+      await key(name, code);
+      await wait(200); // the page would scroll slowly
+      equal(await marked(), [to, place], `${name} in the list`);
+    }
     await key("Escape", 27);
     equal(await run("document.getElementById('popup').hidden"), true, "Escape closes it");
     const before = await run(`${first}.value`);
