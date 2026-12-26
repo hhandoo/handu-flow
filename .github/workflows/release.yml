@@ -177,7 +177,8 @@ jobs:
           test "$(ls app/*-macos-arm64.dmg | wc -l)" -eq 1
           test "$(ls app/*-macos-x64.dmg | wc -l)" -eq 1
           test "$(ls app/*-linux-x64.tar.xz | wc -l)" -eq 1
-          test "$(ls app | wc -l)" -eq 5
+          test "$(ls app/*-linux-x64.deb | wc -l)" -eq 1
+          test "$(ls app | wc -l)" -eq 6
           (cd dist && sha256sum *) > SHA256SUMS.txt
           (cd app && sha256sum *) >> SHA256SUMS.txt
           cat SHA256SUMS.txt

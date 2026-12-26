@@ -101,7 +101,7 @@ These cannot be done from the repository and must be set up by a maintainer.
 5. When `verify` passes, the release is complete:
 
     - tag `vX.Y.Z` and a GitHub Release with the wheel, the sdist, the desktop app
-        (not signed: a Windows installer and zip, two macOS disk images, a Linux archive), and `SHA256SUMS.txt`;
+        (not signed: a Windows installer and zip, two macOS disk images, a Debian package, a Linux archive), and `SHA256SUMS.txt`;
     - `pip install handu-flow==X.Y.Z` works.
 
 ## If something fails

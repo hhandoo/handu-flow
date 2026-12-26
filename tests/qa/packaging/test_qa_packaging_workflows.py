@@ -260,6 +260,7 @@ def test_release_carries_the_desktop_app_but_pypi_does_not() -> None:
         "-macos-arm64.dmg",
         "-macos-x64.dmg",
         "-linux-x64.tar.xz",
+        "-linux-x64.deb",
     ):
         assert f'"$(ls app/*{ending} | wc -l)" -eq 1' in commands, ending
     publish = next(s for s in job["steps"] if "gh-action-pypi-publish" in str(s.get("uses", "")))

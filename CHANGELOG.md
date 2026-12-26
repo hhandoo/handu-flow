@@ -10,6 +10,17 @@ starting a release, rename `Unreleased` to the version and date.
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-26
+
+This release adds a package of the desktop app. The library is the same as in 1.2.0.
+
+### Added
+
+- The desktop app (configurator 0.2.1) comes as a Debian package too, for Debian 12, Ubuntu 22.04
+  and later. The `tar.xz` stays for other Linux systems. If you installed the app of 1.2.0 with
+  `./install.sh`, run `./install.sh --remove` first, and connect your AI applications again
+  afterwards, because the app is then in another folder.
+
 ## [1.2.0] - 2026-12-26
 
 This release is about the desktop app. How the library loads data has not changed since 1.1.0.

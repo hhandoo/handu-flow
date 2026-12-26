@@ -31,13 +31,20 @@ only and does not open its window.
 | Windows | `…-win64.zip` | Unpack it and start `handu-flow-configurator.exe`. |
 | macOS, Apple chip | `…-macos-arm64.dmg` | Open it and drag the app to Applications. |
 | macOS, Intel | `…-macos-x64.dmg` | The same. |
-| Linux, x64 | `…-linux-x64.tar.xz` | Unpack it and start `handu-flow-configurator`, or run `./install.sh` to put it into your applications menu (no administrator rights; `./install.sh --remove` takes it out again). |
+| Debian, Ubuntu and relatives, x64 | `…-linux-x64.deb` | Install it with `sudo apt install ./…-linux-x64.deb`, for all users of the computer. It is then in the applications menu; `sudo apt remove handu-flow-configurator` takes it out again. |
+| Other Linux, x64 | `…-linux-x64.tar.xz` | Unpack it and start `handu-flow-configurator`, or run `./install.sh` to put it into your applications menu (no administrator rights; `./install.sh --remove` takes it out again). |
 
 The app is not signed yet, so the first start needs your consent:
 
 - **Windows** may show "Windows protected your PC". Choose More info, then Run anyway.
 - **macOS** refuses the first start. Then open System Settings, Privacy & Security, and choose
   Open Anyway.
+
+On Linux, take one of the two packages. The menu entry made by `install.sh` hides that of the deb,
+so before you install the deb, run `~/.local/share/handu-flow-configurator/install.sh --remove`.
+That moves the app to `/opt/handu-flow-configurator`: connect your AI applications again with
+**Connect AI** and replace their old entry. A new version is a new download; `apt` does not look
+for one.
 
 What it needs: on Windows the Microsoft Edge WebView2 Runtime, which Windows 11 includes; on Linux
 glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or later) and a desktop with OpenGL (`libegl1`). On macOS it is
