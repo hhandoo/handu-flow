@@ -1,0 +1,94 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/prefix-dev/recipe-format/main/schema.json
+#
+# Conda package of handu-flow, built with rattler-build. How to build, test and publish it:
+# docs/CONDA_PACKAGING.md.
+#
+# pyproject.toml is the source of truth. tests/unit/test_conda_recipe.py fails when a
+# dependency, the Python version or the licence here no longer matches it.
+schema_version: 1
+
+context:
+  # No default on purpose: without a version the build stops instead of guessing one.
+  version: ${{ env.get("HANDU_FLOW_VERSION") }}
+
+package:
+  name: handu-flow
+  version: ${{ version }}
+
+source:
+  # This checkout, without the files Git ignores. For a release, check out its tag.
+  path: ..
+
+build:
+  number: 0
+  noarch: python
+  script:
+    env:
+      # The source is copied without .git, so setuptools-scm is told the version.
+      SETUPTOOLS_SCM_PRETEND_VERSION: ${{ version }}
+    content:
+      # Installing the folder itself would record its path on this computer in the package.
+      - python -m pip wheel . --no-deps --no-build-isolation --wheel-dir wheels
+      - python -m pip install --no-deps --no-index --find-links wheels handu-flow==${{ version }}
+
+requirements:
+  host:
+    - python >=3.12
+    - pip
+    - setuptools >=83
+    - setuptools-scm >=10
+    - wheel >=0.45
+  run:
+    - python >=3.12
+    - pyyaml >=6,<7
+  # The `spark` extra. As on PyPI, Spark is not installed with handu-flow, because managed
+  # platforms bring their own. These lines only stop conda from putting an incompatible one
+  # next to it, such as delta-spark 3.0.0, the newest on conda-forge.
+  run_constraints:
+    - pyspark >=4.1,<5
+    - delta-spark >=4.5,<5
+
+tests:
+  - package_contents:
+      site_packages:
+        - handuflow/__init__.py
+        - handuflow/_version.py
+        - handuflow/py.typed
+        - handuflow/reporting/assets/report.html
+  # `import handuflow` needs Spark and Delta Lake, and no conda channel has a delta-spark
+  # that fits. So this checks the package without them, and scripts/test_conda_package.py
+  # checks it with them.
+  - script:
+      - python check_installed.py ${{ version }}
+    requirements:
+      run:
+        - python 3.12.*
+        - pip
+    files:
+      recipe:
+        - check_installed.py
+  - script:
+      - python check_installed.py ${{ version }}
+    requirements:
+      run:
+        - python 3.13.*
+        - pip
+    files:
+      recipe:
+        - check_installed.py
+
+about:
+  homepage: https://hhandoo.github.io/handu-flow/
+  repository: https://github.com/hhandoo/handu-flow
+  documentation: https://hhandoo.github.io/handu-flow/
+  license: MIT
+  license_file: LICENSE
+  summary: Load Delta Lake tables with Spark from YAML, with data quality checks and safe re-runs
+  description: |
+    Framework for Lakehouse Orchestration and Workflows: configuration-driven Spark and
+    Delta Lake loads with validated YAML feeds, data quality checks, dependency-ordered
+    parallel loads and full, append, CDC and SCD Type 2 load types.
+
+    The import name is `handuflow`. PySpark and delta-spark are not installed with this
+    package: managed Spark platforms provide them, and elsewhere
+    `pip install "handu-flow[spark]"` adds them to the environment.

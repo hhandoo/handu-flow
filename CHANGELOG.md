@@ -10,6 +10,11 @@ starting a release, rename `Unreleased` to the version and date.
 
 ## [Unreleased]
 
+### Added
+
+- A recipe, tests and a release workflow for a conda package. Nothing has been published to
+  Anaconda.org yet. See `docs/CONDA_PACKAGING.md`.
+
 ## [1.2.1] - 2026-12-26
 
 This release adds a package of the desktop app. The library is the same as in 1.2.0.

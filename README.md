@@ -198,6 +198,8 @@ loads. Details: [performance report](https://github.com/hhandoo/handu-flow/blob/
 
 ## Installation
 
+**From PyPI:**
+
 ```bash
 python3.13 -m venv .venv
 source .venv/bin/activate
@@ -206,6 +208,22 @@ pip install "handu-flow[spark]"
 
 On a managed Spark platform that already ships PySpark and Delta Lake, install without
 the extra so the platform's own Spark is used: `pip install handu-flow`.
+
+**From Anaconda.org:** not published yet. The conda package is ready to build, and once it is in a
+channel, this will install it, with the owner of the channel for `YOUR_USERNAME`:
+
+```bash
+conda create -n handu-flow -c YOUR_USERNAME -c conda-forge python=3.13 handu-flow openjdk=21
+conda activate handu-flow
+pip install "handu-flow[spark]"     # PySpark and Delta Lake; not on a managed platform
+```
+
+In an existing environment: `conda install -c YOUR_USERNAME handu-flow`. No conda channel has a
+delta-spark that fits, so Spark comes from PyPI:
+[docs/CONDA_PACKAGING.md](https://github.com/hhandoo/handu-flow/blob/main/docs/CONDA_PACKAGING.md).
+
+**For development:** `pip install -e ".[dev]"` in a clone, see
+[docs/DEVELOPMENT.md](https://github.com/hhandoo/handu-flow/blob/main/docs/DEVELOPMENT.md).
 
 More options (extras, from source, from a wheel): [docs/INSTALLATION.md](https://github.com/hhandoo/handu-flow/blob/main/docs/INSTALLATION.md).
 

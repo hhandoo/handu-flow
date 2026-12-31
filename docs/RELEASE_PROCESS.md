@@ -104,6 +104,9 @@ These cannot be done from the repository and must be set up by a maintainer.
         (not signed: a Windows installer and zip, two macOS disk images, a Debian package, a Linux archive), and `SHA256SUMS.txt`;
     - `pip install handu-flow==X.Y.Z` works.
 
+The conda package is separate: start `conda.yml` on the new tag, see
+[Conda package](CONDA_PACKAGING.md#publish-a-version).
+
 ## If something fails
 
 - **Before approval:** nothing was tagged or published. Fix on `dev`, merge to `main`
