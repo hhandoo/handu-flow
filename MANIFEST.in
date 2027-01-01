@@ -3,6 +3,7 @@
 prune .github
 prune examples
 prune configurator
+prune conda-recipe
 prune tests/scale
 prune tests/reports
 prune artifacts
@@ -14,5 +15,6 @@ exclude tests/integration/platform/validation/rules/test_validation_examples_san
 prune tests/qa/packaging
 prune tests/integration/examples
 exclude tests/unit/test_example_files.py
+exclude tests/unit/test_conda_recipe.py
 global-exclude *.py[cod] __pycache__ *.log derby.log
 recursive-exclude * metastore_db spark-warehouse logs

@@ -87,7 +87,9 @@ These cannot be done from the repository and must be set up by a maintainer.
 ## Cutting a release
 
 1. On `dev`, in `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` (the day of the
-    release) and add a new empty `## [Unreleased]` above it.
+    release) and add a new empty `## [Unreleased]` above it. Set `__version__` in
+    `configurator/handuflow_configurator/__init__.py` to `X.Y.Z`: the desktop app has the version of the
+    release, and `validate` stops when it does not.
 2. Merge the release pull request `dev` → `main`.
 3. Start the workflow:
 
@@ -103,6 +105,9 @@ These cannot be done from the repository and must be set up by a maintainer.
     - tag `vX.Y.Z` and a GitHub Release with the wheel, the sdist, the desktop app
         (not signed: a Windows installer and zip, two macOS disk images, a Debian package, a Linux archive), and `SHA256SUMS.txt`;
     - `pip install handu-flow==X.Y.Z` works.
+
+The conda package is separate: start `conda.yml` on the new tag, see
+[Conda package](CONDA_PACKAGING.md#publish-a-version).
 
 ## If something fails
 

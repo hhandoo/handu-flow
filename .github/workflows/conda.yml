@@ -1,0 +1,237 @@
+name: Conda package
+
+# Builds, tests and publishes the conda package of a released version. It only accepts a tag
+# vMAJOR.MINOR.PATCH whose commit is on main, and the upload waits for a reviewer of the
+# `anaconda` environment. Setup and use: docs/CONDA_PACKAGING.md.
+#
+# GitHub starts no workflow for a tag that another workflow made with the repository's token, as
+# release.yml does. After such a release, start this one on the tag:
+#     gh workflow run conda.yml --ref vX.Y.Z
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conda-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash -leo pipefail {0}
+
+jobs:
+  validate:
+    name: Validate tag, version and recipe
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Only from a release tag
+        id: tag
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF_TYPE" != "tag" ] || ! [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Start this on a tag vMAJOR.MINOR.PATCH (got $GITHUB_REF)."
+            exit 1
+          fi
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tagged commit is on main
+        shell: bash
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$GITHUB_REF_NAME is not on main; releases come from main only."
+            exit 1
+          fi
+      - uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+        with:
+          environment-file: conda-recipe/environment.yml
+      - name: pyproject.toml gives the version of the tag
+        run: |
+          found=$(python -m setuptools_scm)
+          if [ "$found" != "$VERSION" ]; then
+            echo "::error::setuptools-scm gives $found, the tag is v$VERSION."
+            exit 1
+          fi
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+      - name: The recipe matches pyproject.toml
+        run: python -m pytest -p no:cacheprovider -q --confcutdir=tests/unit tests/unit/test_conda_recipe.py
+      - name: The recipe is valid and its dependencies resolve
+        run: rattler-build build --recipe conda-recipe/recipe.yaml --channel conda-forge --render-only --with-solve
+        env:
+          HANDU_FLOW_VERSION: ${{ steps.tag.outputs.version }}
+
+  build:
+    name: Build and test the package
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HANDU_FLOW_VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+        with:
+          environment-file: conda-recipe/environment.yml
+      - name: Build, and run the tests in the recipe
+        run: rattler-build build --recipe conda-recipe/recipe.yaml --channel conda-forge --output-dir build/conda
+      - name: Test with Spark in a clean environment
+        run: python scripts/test_conda_package.py build/conda "$HANDU_FLOW_VERSION"
+      - name: One package, of exactly this version, with its checksum
+        run: |
+          mkdir conda-package
+          cp build/conda/noarch/*.conda conda-package/
+          cd conda-package
+          test "$(ls | wc -l)" -eq 1
+          test -f "$(ls "handu-flow-${HANDU_FLOW_VERSION}"-py*_0.conda)"
+          sha256sum -- *.conda | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conda-package
+          path: conda-package/
+          if-no-files-found: error
+          retention-days: 30
+
+  install:
+    name: Install on ${{ matrix.runner }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The same file serves every system. Only the install is tested here, not Spark.
+        runner: [macos-15, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+        with:
+          environment-file: conda-recipe/environment.yml
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: conda-package
+          path: conda-package
+      - run: rattler-build test --channel conda-forge --package-file conda-package/*.conda
+
+  publish:
+    name: Publish to Anaconda.org (needs approval)
+    needs: [validate, build, install]
+    # Off until the repository variable ANACONDA_OWNER names the account to publish to.
+    if: vars.ANACONDA_OWNER != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: anaconda
+      url: https://anaconda.org/${{ vars.ANACONDA_OWNER }}/handu-flow
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      OWNER: ${{ vars.ANACONDA_OWNER }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+        with:
+          environment-file: conda-recipe/environment.yml
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: conda-package
+          path: conda-package
+      - name: The file is the one that was tested
+        run: cd conda-package && sha256sum --check --strict SHA256SUMS.txt
+      - name: Version is not on Anaconda.org yet
+        run: |
+          status() { curl -s -o /dev/null -w "%{http_code}" "https://api.anaconda.org/$1"; }
+          account=$(status "user/$OWNER")
+          if [ "$account" != "200" ]; then
+            echo "::error::Could not find the Anaconda.org account in ANACONDA_OWNER (HTTP $account)."
+            exit 1
+          fi
+          # Only a 404 proves the version is unused; any other answer (5xx, 429, ...) stops here.
+          release=$(status "release/$OWNER/handu-flow/$VERSION")
+          if [ "$release" = "200" ]; then
+            echo "::error::handu-flow $VERSION is already on Anaconda.org."
+            exit 1
+          elif [ "$release" != "404" ]; then
+            echo "::error::Could not check Anaconda.org for handu-flow $VERSION (HTTP $release); re-run later."
+            exit 1
+          fi
+      - name: Upload
+        run: |
+          if [ -z "$ANACONDA_API_TOKEN" ]; then
+            echo "::error::The anaconda environment has no secret ANACONDA_API_TOKEN."
+            exit 1
+          fi
+          # --fail: never replace a file that is already there.
+          anaconda upload --fail --user "$OWNER" conda-package/*.conda
+        env:
+          # Read by the Anaconda CLI, so the token is on no command line.
+          ANACONDA_API_TOKEN: ${{ secrets.ANACONDA_API_TOKEN }}
+
+  verify:
+    name: Install the published package
+    needs: [validate, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      OWNER: ${{ vars.ANACONDA_OWNER }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+      - name: Install handu-flow ${{ needs.validate.outputs.version }} from Anaconda.org
+        run: |
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if "$MAMBA_EXE" create --yes --prefix "$RUNNER_TEMP/published" --override-channels \
+              --channel "https://conda.anaconda.org/$OWNER" --channel conda-forge \
+              --repodata-ttl 0 python=3.13 pip "handu-flow=$VERSION"; then
+              break
+            fi
+            echo "not in the channel yet (attempt $attempt); waiting"
+            sleep 60
+          done
+          "$RUNNER_TEMP/published/bin/python" conda-recipe/check_installed.py "$VERSION"
+
+  report:
+    name: Publication status
+    needs: [validate, build, install, publish, verify]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        run: |
+          case "$PUBLISH/$VERIFY" in
+            success/success) text="Published to https://anaconda.org/$OWNER/handu-flow and installed from there." ;;
+            success/*) text="Published to https://anaconda.org/$OWNER/handu-flow, but installing it from there was not confirmed." ;;
+            skipped/*)
+              if [ "$BUILD/$INSTALL" != "success/success" ]; then text="Not published: an earlier job did not pass."
+              else text="Not published: the repository variable ANACONDA_OWNER is not set. The tested package is an artifact of this run."
+              fi ;;
+            *) text="The publish job did not succeed ($PUBLISH). Read its log before trying again." ;;
+          esac
+          echo "**handu-flow ${VERSION:-?} for conda.** $text" >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::$text"
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          BUILD: ${{ needs.build.result }}
+          INSTALL: ${{ needs.install.result }}
+          PUBLISH: ${{ needs.publish.result }}
+          VERIFY: ${{ needs.verify.result }}
+          OWNER: ${{ vars.ANACONDA_OWNER }}

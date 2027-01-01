@@ -1,0 +1,13 @@
+# Tools that build, test and publish the conda package, for people and for GitHub Actions:
+#     conda env create -f conda-recipe/environment.yml
+name: handu-flow-packaging
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.13
+  - rattler-build=0.82.0
+  - anaconda-client=1.17.0
+  - setuptools-scm>=10
+  - pytest>=8
+  - pyyaml>=6,<7

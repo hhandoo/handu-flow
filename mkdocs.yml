@@ -86,3 +86,4 @@ nav:
       - Development: DEVELOPMENT.md
       - Testing: TESTING.md
       - Release process: RELEASE_PROCESS.md
+      - Conda package: CONDA_PACKAGING.md

@@ -332,6 +332,20 @@ def test_release_validate_rejects_malformed_and_existing_versions(tmp_path: Path
         assert not passed, (version, log)
 
 
+def test_release_refuses_a_desktop_app_of_another_version(tmp_path: Path) -> None:
+    """1.2.1 was released with app 0.2.1; since 1.3.0 both have the same version."""
+    step = _step(
+        _workflow("release.yml")["jobs"]["validate"], "The desktop app has this version too"
+    )
+    sandbox = _release_sandbox(tmp_path, "notes", [], "404")
+    folder = Path(sandbox["cwd"]) / "configurator" / "handuflow_configurator"
+    folder.mkdir(parents=True)
+    for app, accepted in (("1.3.0", True), ("0.2.1", False), ("1.3.01", False), ("1x3.0", False)):
+        (folder / "__init__.py").write_text(f'"""App."""\n\n__version__ = "{app}"\n')
+        result = _run_step(step["run"], sandbox, "1.3.0")
+        assert (result.returncode == 0) == accepted, (app, result.stdout)
+
+
 def test_release_refuses_a_version_below_the_latest_tag(tmp_path: Path) -> None:
     """Regression for QA defect C72 (fixed). docs/RELEASE_PROCESS.md: "handu-flow follows Semantic Versioning"; a
     PATCH/MINOR/MAJOR release moves the version forward ("release `X.Y.(Z+1)`"). Invariant,
@@ -424,6 +438,118 @@ def test_github_release_shows_the_tested_library_versions(tmp_path: Path) -> Non
     assert f"release-label/{pins}" in args
     assert (repo / args[args.index("--notes-file") + 1]).read_text() == "the versions\nthe notes\n"
     assert [p.name for p in (repo / "dist").iterdir()] == ["handu_flow-1.1.0-py3-none-any.whl"]
+
+
+# ------------------------------------------------------------------------------ conda package
+
+
+def _run_conda_step(
+    tmp_path: Path, job: str, name: str, statuses: dict[str, str] | None = None, **env: str
+) -> subprocess.CompletedProcess[str]:
+    """Run one step of conda.yml. The fake ``curl`` answers by the path after the host."""
+    if shutil.which("bash") is None:
+        pytest.skip("bash is needed to run the steps")
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    curl = tmp_path / "curl"
+    cases = "".join(f"*/{path}) printf {code} ;;\n" for path, code in (statuses or {}).items())
+    curl.write_text(f'#!/bin/sh\nfor url; do :; done\ncase "$url" in\n{cases}*) exit 7 ;;\nesac\n')
+    curl.chmod(0o755)
+    return subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c"]
+        + [_step(_workflow("conda.yml")["jobs"][job], name)["run"]],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
+            "GITHUB_OUTPUT": str(tmp_path / "output"),
+            "GITHUB_REF": "ref",
+            **env,
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def test_conda_workflow_accepts_only_release_tags(tmp_path: Path) -> None:
+    triggers = _triggers(_workflow("conda.yml"))
+    assert triggers == {
+        "push": {"tags": ["v[0-9]+.[0-9]+.[0-9]+"]},
+        "workflow_dispatch": None,
+    }
+    for kind, name, accepted in (
+        ("tag", "v1.3.0", True),
+        ("branch", "v1.3.0", False),
+        ("branch", "main", False),
+        ("tag", "1.3.0", False),
+        ("tag", "v1.3", False),
+        ("tag", "v01.3.0", False),
+        ("tag", "v1.3.0rc1", False),
+    ):
+        result = _run_conda_step(
+            tmp_path / f"{kind}-{name}",
+            "validate",
+            "Only from a release tag",
+            GITHUB_REF_TYPE=kind,
+            GITHUB_REF_NAME=name,
+        )
+        assert (result.returncode == 0) == accepted, (kind, name, result.stdout)
+    assert (tmp_path / "tag-v1.3.0" / "output").read_text() == "version=1.3.0\n"
+
+
+def test_conda_publishing_stops_unless_the_version_is_surely_unused(tmp_path: Path) -> None:
+    for account, release, accepted in (
+        ("200", "404", True),
+        ("200", "200", False),
+        ("200", "503", False),
+        ("200", "429", False),
+        ("404", "404", False),
+        ("503", "404", False),
+    ):
+        result = _run_conda_step(
+            tmp_path / f"{account}-{release}",
+            "publish",
+            "Version is not on Anaconda.org yet",
+            {"user/someone": account, "release/someone/handu-flow/1.3.0": release},
+            OWNER="someone",
+            VERSION="1.3.0",
+        )
+        assert (result.returncode == 0) == accepted, (account, release, result.stdout)
+    offline = _run_conda_step(
+        tmp_path / "offline",
+        "publish",
+        "Version is not on Anaconda.org yet",
+        OWNER="someone",
+        VERSION="1.3.0",
+    )
+    assert offline.returncode != 0
+
+
+def test_conda_token_reaches_only_the_upload_step() -> None:
+    workflow = _workflow("conda.yml")
+    assert workflow["permissions"] == {"contents": "read"}
+    assert not [name for name, job in workflow["jobs"].items() if "permissions" in job]
+    with_secret = [
+        (name, step.get("name"))
+        for name, job in workflow["jobs"].items()
+        for step in job["steps"]
+        if "secrets." in str(step)
+    ]
+    assert with_secret == [("publish", "Upload")]
+    assert (WORKFLOWS / "conda.yml").read_text(encoding="utf-8").count("secrets.") == 1
+    publish = workflow["jobs"]["publish"]
+    assert publish["environment"]["name"] == "anaconda"
+    assert set(publish["needs"]) == {"validate", "build", "install"}
+    upload = _step(publish, "Upload")["run"]
+    assert "anaconda upload --fail " in upload and "--force" not in upload
+    for job in workflow["jobs"].values():
+        for step in job["steps"]:
+            assert "${{" not in str(step.get("run", "")), step  # no script injection
+
+
+def test_conda_upload_without_a_token_fails(tmp_path: Path) -> None:
+    result = _run_conda_step(tmp_path, "publish", "Upload", ANACONDA_API_TOKEN="", OWNER="someone")
+    assert result.returncode != 0
+    assert "ANACONDA_API_TOKEN" in result.stdout
 
 
 def _actionlint() -> str | None:
