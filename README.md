@@ -209,16 +209,15 @@ pip install "handu-flow[spark]"
 On a managed Spark platform that already ships PySpark and Delta Lake, install without
 the extra so the platform's own Spark is used: `pip install handu-flow`.
 
-**From Anaconda.org:** not published yet. The conda package is ready to build, and once it is in a
-channel, this will install it, with the owner of the channel for `YOUR_USERNAME`:
+**From [Anaconda.org](https://anaconda.org/hhandoo/handu-flow)**, 1.3.0 and newer:
 
 ```bash
-conda create -n handu-flow -c YOUR_USERNAME -c conda-forge python=3.13 handu-flow openjdk=21
+conda create -n handu-flow -c hhandoo -c conda-forge python=3.13 handu-flow openjdk=21
 conda activate handu-flow
 pip install "handu-flow[spark]"     # PySpark and Delta Lake; not on a managed platform
 ```
 
-In an existing environment: `conda install -c YOUR_USERNAME handu-flow`. No conda channel has a
+In an existing environment: `conda install -c hhandoo handu-flow`. No conda channel has a
 delta-spark that fits, so Spark comes from PyPI:
 [docs/CONDA_PACKAGING.md](https://github.com/hhandoo/handu-flow/blob/main/docs/CONDA_PACKAGING.md).
 

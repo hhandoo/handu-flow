@@ -10,6 +10,10 @@ starting a release, rename `Unreleased` to the version and date.
 
 ## [Unreleased]
 
+### Changed
+
+- The documentation says how to install the conda package, which Anaconda.org has since 1.3.0.
+
 ## [1.3.0] - 2027-01-01
 
 This release prepares handu-flow for conda. How the library loads data has not changed since 1.1.0.
