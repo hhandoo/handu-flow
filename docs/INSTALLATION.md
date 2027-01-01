@@ -1,6 +1,6 @@
 ---
 title: "Install handu-flow with PySpark and Delta Lake"
-description: "Install handu-flow from PyPI with or without PySpark and Delta Lake, build a Spark session with Delta enabled, and verify the setup."
+description: "Install handu-flow from PyPI or as a conda package, with or without PySpark and Delta Lake, build a Spark session with Delta enabled, and verify the setup."
 ---
 
 # Installation
@@ -31,12 +31,10 @@ Importing `handuflow` without PySpark fails with a message naming the `spark` ex
 
 ## From Anaconda.org
 
-!!! note "Not published yet"
-    The conda package can be built and tested, but no channel has it. `YOUR_USERNAME` stands for the
-    owner of the future channel.
+The channel [hhandoo](https://anaconda.org/hhandoo/handu-flow) has handu-flow 1.3.0 and newer:
 
 ```bash
-conda create -n handu-flow -c YOUR_USERNAME -c conda-forge python=3.13 handu-flow openjdk=21
+conda create -n handu-flow -c hhandoo -c conda-forge python=3.13 handu-flow openjdk=21
 conda activate handu-flow
 pip install "handu-flow[spark]"
 ```
@@ -44,7 +42,7 @@ pip install "handu-flow[spark]"
 The first command installs handu-flow, PyYAML and Java. The last one adds PySpark and
 delta-spark from PyPI, because no conda channel has a delta-spark that fits, and keeps the handu-flow
 that conda installed. Leave it out on a platform that provides Spark and Delta Lake. In an existing
-environment with Python 3.12 or newer, `conda install -c YOUR_USERNAME handu-flow` is enough for
+environment with Python 3.12 or newer, `conda install -c hhandoo handu-flow` is enough for
 handu-flow itself.
 
 Name a Python version: without one, conda takes the newest, which handu-flow and Spark may

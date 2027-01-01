@@ -5,9 +5,10 @@ description: "How the handu-flow conda package is built with rattler-build, test
 
 # Conda package
 
-handu-flow can be published as a conda package to a channel on Anaconda.org, next to PyPI.
-**No conda version has been published yet.** In the commands below, `YOUR_USERNAME` stands for the
-Anaconda.org user or organization that will own the package.
+handu-flow is published as a conda package in the channel
+[hhandoo](https://anaconda.org/hhandoo/handu-flow) on Anaconda.org, next to PyPI, from version 1.3.0
+on. How to install it: [Installation](INSTALLATION.md#from-anacondaorg). In the commands below,
+`YOUR_USERNAME` stands for the Anaconda.org user or organization that owns the channel.
 
 | File | What it is for |
 |---|---|
@@ -42,9 +43,8 @@ Packaging delta-spark in the same channel would avoid pip, but then its updates 
 would be our work. If conda-forge gets a delta-spark 4.5, a second package that depends on both
 is the better way.
 
-The package is `noarch`: one file for every system. It has been built and tested with Spark on
-Linux x86-64. The workflow also installs it on macOS and Windows, without Spark, before
-it publishes.
+The package is `noarch`: one file for every system. Each version is built and tested with Spark on
+Linux x86-64, and installed on macOS and Windows, without Spark, before it is published.
 
 ## Set up the tools
 
@@ -74,8 +74,7 @@ rattler-build build --recipe conda-recipe/recipe.yaml --channel conda-forge --ou
 - The version comes from the Git tag, as for PyPI: `X.Y.Z` on the tag `vX.Y.Z`, and a development
     version, which must not be published, after a later commit or a change to a tracked file. Without
     `HANDU_FLOW_VERSION` the build stops.
-- The first tag that can be built this way is the first one that has `conda-recipe/`; 1.2.1 and
-    earlier do not.
+- The first tag that can be built this way is `v1.3.0`. Earlier ones have no `conda-recipe/`.
 - The recipe takes the files of the folder except those Git ignores. A new file you have not
     committed goes into the package but does not change the version, hence the new folder for a release.
 - Two builds of one commit install the same files. The package files themselves differ, because they
@@ -219,6 +218,3 @@ python scripts/test_conda_package.py YOUR_USERNAME X.Y.Z
 
 The second command runs the whole test with Spark on the published package. The page of the package is
 `https://anaconda.org/YOUR_USERNAME/handu-flow`.
-
-After the first publication, put the real channel name into the README and
-[Installation](INSTALLATION.md), and remove the notes that nothing has been published.
