@@ -87,7 +87,9 @@ These cannot be done from the repository and must be set up by a maintainer.
 ## Cutting a release
 
 1. On `dev`, in `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` (the day of the
-    release) and add a new empty `## [Unreleased]` above it.
+    release) and add a new empty `## [Unreleased]` above it. Set `__version__` in
+    `configurator/handuflow_configurator/__init__.py` to `X.Y.Z`: the desktop app has the version of the
+    release, and `validate` stops when it does not.
 2. Merge the release pull request `dev` → `main`.
 3. Start the workflow:
 

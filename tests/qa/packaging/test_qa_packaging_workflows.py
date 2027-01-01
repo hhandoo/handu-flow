@@ -332,6 +332,20 @@ def test_release_validate_rejects_malformed_and_existing_versions(tmp_path: Path
         assert not passed, (version, log)
 
 
+def test_release_refuses_a_desktop_app_of_another_version(tmp_path: Path) -> None:
+    """1.2.1 was released with app 0.2.1; since 1.3.0 both have the same version."""
+    step = _step(
+        _workflow("release.yml")["jobs"]["validate"], "The desktop app has this version too"
+    )
+    sandbox = _release_sandbox(tmp_path, "notes", [], "404")
+    folder = Path(sandbox["cwd"]) / "configurator" / "handuflow_configurator"
+    folder.mkdir(parents=True)
+    for app, accepted in (("1.3.0", True), ("0.2.1", False), ("1.3.01", False), ("1x3.0", False)):
+        (folder / "__init__.py").write_text(f'"""App."""\n\n__version__ = "{app}"\n')
+        result = _run_step(step["run"], sandbox, "1.3.0")
+        assert (result.returncode == 0) == accepted, (app, result.stdout)
+
+
 def test_release_refuses_a_version_below_the_latest_tag(tmp_path: Path) -> None:
     """Regression for QA defect C72 (fixed). docs/RELEASE_PROCESS.md: "handu-flow follows Semantic Versioning"; a
     PATCH/MINOR/MAJOR release moves the version forward ("release `X.Y.(Z+1)`"). Invariant,

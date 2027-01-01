@@ -10,10 +10,20 @@ starting a release, rename `Unreleased` to the version and date.
 
 ## [Unreleased]
 
+## [1.3.0] - 2027-01-01
+
+This release prepares handu-flow for conda. How the library loads data has not changed since 1.1.0.
+
 ### Added
 
-- A recipe, tests and a release workflow for a conda package. Nothing has been published to
-  Anaconda.org yet. See `docs/CONDA_PACKAGING.md`.
+- A recipe, tests and a workflow for a conda package. The package is published to Anaconda.org
+  separately, after this release. PySpark and delta-spark are not part of it: install them with
+  `pip install "handu-flow[spark]"`. See `docs/CONDA_PACKAGING.md`.
+
+### Changed
+
+- The desktop app now has the version of the release it comes with: 1.3.0 follows configurator 0.2.1.
+  The app itself has not changed.
 
 ## [1.2.1] - 2026-12-26
 

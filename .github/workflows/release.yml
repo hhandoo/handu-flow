@@ -67,6 +67,12 @@ jobs:
             echo "::error::Could not check PyPI for handu-flow $VERSION (HTTP $status); re-run later."
             exit 1
           fi
+      - name: The desktop app has this version too
+        run: |
+          if ! grep -qxF "__version__ = \"$VERSION\"" configurator/handuflow_configurator/__init__.py; then
+            echo "::error::Set __version__ in configurator/handuflow_configurator/__init__.py to $VERSION."
+            exit 1
+          fi
       - name: Changelog has a section for this version
         run: |
           python3 - <<'PY'
